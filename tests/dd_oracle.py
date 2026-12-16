@@ -1,4 +1,4 @@
-"""DD reference behavior, isolated from the candidate. Only B2 exercises its reader."""
+"""DD reference behavior, isolated from the candidate. Live DD statements run only on stock SQLite."""
 import base64
 from contextlib import closing
 from hashlib import sha256

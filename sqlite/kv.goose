@@ -203,12 +203,13 @@ struct Cell {
 
 fn stage_kv(tx: ChangeSet&, expected: i64, op: Mutation) -> const u8[:] {
     let ops = [op];
-    return stage_batch(tx, Batch { ops: ops[..], floor: expected, exact: true });
+    var reserved = 0;
+    return stage_batch(tx, Batch { ops: ops[..], floor: expected, exact: true }, reserved);
 }
 
-fn stage_batch(tx: ChangeSet&, batch: Batch) -> const u8[:] {
+fn stage_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
     if tx.ready || tx.numbers.len != 0 { return "discard previous changes first"; }
-    let err = prepare_batch(tx, batch);
+    let err = prepare_batch(tx, batch, reserved);
     if err.len != 0 { discard(tx); return err; }
     bump_generation(tx);
     tx.ready = true;
@@ -224,7 +225,7 @@ fn validate_mutation(op: Mutation) -> const u8[:] {
     return "";
 }
 
-fn prepare_batch(tx: ChangeSet&, batch: Batch) -> const u8[:] {
+fn prepare_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
     if batch.ops.len == 0 || batch.ops.len > 256 { return "invalid batch size"; }
     let db = tx.db;
     if !shard_layout(db) { return "unsupported shard layout"; }
@@ -314,5 +315,30 @@ fn prepare_batch(tx: ChangeSet&, batch: Batch) -> const u8[:] {
         let err = insert_leaf(data, 0, cell.rowid, cell.payload);
         if err.len != 0 { return err; }
     }
+    reserved = version;
     return "";
+}
+
+// The fixed-layout gate bounds this scan to one table leaf.
+fn get_kv(db: Database, key: Key, value: u8[>..]&, encoding: u8[>..]&) -> i64 {
+    if !shard_layout(db) { return -1; }
+    var cur = Cursor { db: db, .. };
+    var row = Row {};
+    if start(cur, 3).len != 0 { return -1; }
+    loop {
+        let more, err = next(cur, row);
+        if err.len != 0 { return -1; }
+        if !more { return 0; }
+        let v = row.values[..];
+        if v.len != 7 || v[0].kind != Kind.Text || v[1].kind != Kind.Text
+            || v[2].kind != Kind.Text || v[3].kind != Kind.Blob || v[4].kind != Kind.Text
+            || v[5].kind != Kind.Integer || v[6].kind != Kind.Integer { return -1; }
+        if bytes(row, v[0]) == key.worker && bytes(row, v[1]) == key.binding
+            && bytes(row, v[2]) == key.key {
+            if v[5].integer != 0 { return 0; }
+            value.append(bytes(row, v[3]));
+            encoding.append(bytes(row, v[4]));
+            return 1;
+        }
+    }
 }

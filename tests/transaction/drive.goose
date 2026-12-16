@@ -113,8 +113,10 @@ fn main() {
         value: "candidate", encoding: "text", .. };
     let ops = [op];
     let batch = sqlite::Batch { ops: ops[..], floor: 0, exact: true };
+    var committed = -1;
     let rc = if argv[1] == "recover" { sqlite::recover(disk) }
-        else { sqlite::commit_batch(disk, batch, 123456) };
+        else { sqlite::commit_batch(disk, batch, 123456, committed) };
+    if (rc == sqlite::Outcome.Committed) != (committed > 0) { abort("floor outcome"); }
     print(status(rc));
     if !write_file("visible.db", disk.data[..]) || !write_file("synced.db", disk.stable[..])
         || (disk.linked && !write_file("visible.db-journal", disk.log[..]))

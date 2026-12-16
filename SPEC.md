@@ -102,3 +102,13 @@ Both profiles build [the same coordinator against goose-linux](PAGER.md#linux-ro
 | kernel_faults | Inject fcntl EIO, pread64 EINTR, pwrite64 ENOSPC, unlinkat EIO and EIO at each of five fsync calls. Require no success acknowledgement and independently reopen. |
 
 The driver does not implement DD retry scheduling, automatic recovery of cold sidecars, growth, truncation, WAL or a production VFS. B7 stays blocked. A successful Linux test is scoped to these exact operations.
+
+## Opt-in DD rollback KV differential · partial B1, B2, B3 and B7
+
+Run `./scripts/check.sh fast` and `./scripts/check.sh release`. The focused invocation is `./build.sh && ./scripts/dd.sh -O2`. [CandidateContract.test_routed_group](tests/dd_candidate.py) is mandatory in a separate gate. The pinned DD consumer first creates a populated six-table shard in WAL mode via the stock transport. Online Backup makes an independent candidate copy and only the destination switches to DELETE. Both start with the same rows and schema.
+
+The two binaries execute [one shared trace](tests/dd/kv_trace.goose). The stock build uses DD's synchronous statements through the oracle. The direct memory64 candidate uses the pinned DD storage struct, crypto module and unmodified state_kv_put and state_kv_delete functions. The [test-only typed adapter](tests/dd/candidate.goose) replaces group storage and get, opens only existing shard-NN.db files in a granted directory, and commits through the Linux pager. No SQL strings or oracle transport are included in this build. The adapter copies queued fields, resolves the persisted version inside the writer lock and publishes the resulting floor to the caller only after a successful commit and release.
+
+Require identical get, tombstone, replacement, grouped binary insert and repeated-key behavior. Compare all six tables with rowids, schema, counters, versions 8 and 9, integrity and inode continuity. Reopen the exact candidate database through stock DD in WAL mode. Verify the binary value, Memory replay, unchanged Memory tables and floor 10 after another stock write.
+
+This is a test-only source integration with synchronous KV entry points on an existing shard. DD startup, async workers, automatic shard initialization, write lock acquisition at group begin, recovery of invalid pre-existing floors, full retry scheduling, WAL and candidate Memory/cache behavior remain outside it. Candidate reads conservatively report a conflict during a reserved write. The unmodified build probe and the full replacement gate remain blocked.

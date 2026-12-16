@@ -75,25 +75,28 @@ fn write_locked<S>(s: S&, tx: const ChangeSet&, nonce: u32) -> Outcome {
     return finalize_delete(s, Outcome.Committed);
 }
 
-fn prepare_locked<S>(s: S&, batch: Batch, nonce: u32) -> Outcome {
+fn prepare_locked<S>(s: S&, batch: Batch, nonce: u32, reserved: i64&) -> Outcome {
     let shared = s.step(Step.Shared, 0, "");
     if shared != Io.Ok { return lock_result(shared); }
     let inspect = s.step(Step.Inspect, 0, "");
     if inspect != Io.Ok { return lock_result(inspect); }
-    let reserved = s.step(Step.Reserved, 0, "");
-    if reserved != Io.Ok { return lock_result(reserved); }
+    let lock = s.step(Step.Reserved, 0, "");
+    if lock != Io.Ok { return lock_result(lock); }
     var original: u8[>..] = [];
     if s.read_base(original) != Io.Ok { return Outcome.Failed; }
     let db, err = open(original[..]);
     if err.len != 0 { return Outcome.Rejected; }
     var tx = ChangeSet { db: db, .. };
-    if stage_batch(tx, batch).len != 0 { return Outcome.Rejected; }
+    if stage_batch(tx, batch, reserved).len != 0 { return Outcome.Rejected; }
     return write_locked(s, tx, nonce);
 }
 
-fn commit_batch<S>(s: S&, batch: Batch, nonce: u32) -> Outcome {
-    let result = prepare_locked(s, batch, nonce);
-    return release(s, result);
+fn commit_batch<S>(s: S&, batch: Batch, nonce: u32, committed_floor: i64&) -> Outcome {
+    var reserved = 0;
+    let status = prepare_locked(s, batch, nonce, reserved);
+    let result = release(s, status);
+    if result == Outcome.Committed { committed_floor = reserved; }
+    return result;
 }
 
 // Inspect must distinguish a writer holding RESERVED from an abandoned
@@ -134,4 +137,15 @@ fn recover_locked<S>(s: S&) -> Outcome {
 fn recover<S>(s: S&) -> Outcome {
     let result = recover_locked(s);
     return release(s, result);
+}
+
+// Read a pinned rollback snapshot under SHARED. Conservatively surface Busy
+// for an active RESERVED writer until a read-only inspect policy is provided.
+fn read_snapshot<S>(s: S&, out: u8[>..]&) -> Io {
+    var rc = s.step(Step.Shared, 0, "");
+    if rc == Io.Ok { rc = s.step(Step.Inspect, 0, ""); }
+    if rc == Io.Ok { rc = s.read_base(out); }
+    if s.step(Step.Release, 0, "") != Io.Ok { rc = Io.Error; }
+    if rc != Io.Ok { out.clear(); }
+    return rc;
 }

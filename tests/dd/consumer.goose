@@ -1,12 +1,19 @@
 import os;
 import dd_storage;
 import dd_crypto;
+import kv_trace;
 
 // All KV and Memory operations use the same length-prefixed identity so the
 // exact six-table shard is populated through DD's own routing and SQL paths.
 fn main() {
     var st = DdStorage {};
     if !storage_init(st, "fixture", false) { abort("init"); }
+    var argv = args();
+    if argv.len == 3 && argv[1] == "kv" {
+        kv_trace(st, argv[2]);
+        print("DONE ", state_shard_index("w", "b", "k"));
+        return;
+    }
     if arg_count() >= 2 {
         var saved: u8[>..] = [];
         var encoding: u8[>..] = [];

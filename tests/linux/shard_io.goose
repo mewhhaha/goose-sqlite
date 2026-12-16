@@ -57,8 +57,10 @@ fn main() {
     let batch = if argv[2] == "put" {
         sqlite::Batch { ops: ops[..], floor: 0, exact: true }
     } else { sqlite::Batch { ops: group[..], floor: 7, .. } };
+    var committed = -1;
     let rc = if argv[2] == "recover" { sqlite::recover(s) }
-        else { sqlite::commit_batch(s, batch, binary::u32be(nonce[..], 0)) };
+        else { sqlite::commit_batch(s, batch, binary::u32be(nonce[..], 0), committed) };
+    if (rc == sqlite::Outcome.Committed) != (committed > 0) { abort("floor outcome"); }
     if rc == sqlite::Outcome.Committed { write_stdout("committed\n"); }
     else if rc == sqlite::Outcome.Recovered { write_stdout("recovered\n"); }
     else if rc == sqlite::Outcome.Uncertain { exit(5); }

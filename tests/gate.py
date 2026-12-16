@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group"}),
     "linux": ("linux_io", {
         "TestLinuxIO": """commit batch batch_rollback stock_owners goose_owners kill_reopen interrupted_recovery
                           killed_stock_writer refusals kernel_faults""",

@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   verify:
-    name: Offline, Linux rollback and stock reference (${{ matrix.profile }})
+    name: Offline, Linux rollback and DD differential (${{ matrix.profile }})
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     strategy:
@@ -37,10 +37,10 @@ jobs:
         run: ./scripts/check.sh "${{ matrix.profile }}"
       - name: Publish scope and timings
         run: |
-          echo "::warning::DD replacement is BLOCKED. DD operations used stock SQLite."
+          echo "::warning::DD replacement is BLOCKED. Only synchronous rollback KV has DD candidate coverage."
           {
             echo 'Gate A passed. Gate B remains **blocked**.'
-            echo 'The DD consumer trace used the stock SQLite reference.'
+            echo 'DD rollback KV ran against both engines. Memory and cache use the stock reference.'
             echo '```json'
             cat "out/metrics-${{ matrix.profile }}.json"
             echo '```'
