@@ -188,3 +188,9 @@ Use the same test commands. [The cache](sqlite/cache.goose) is an independent th
 | test_cache_renewal | A stock writer replaces the expired bytes and clears the expiry while the candidate observes the old committed miss. Release the writer after observing contention. The conditional cleanup must preserve the renewed value. This race protection is a candidate invariant. |
 
 These runs use precreated files. The cache and state transactions have no shared atomicity guarantee. They exercise a test-only opt-in source integration. The complete DD application, worker scheduling and WAL cutover remain blocked.
+
+## DD Memory group contract
+
+Use the pinned [DD group code](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose#L1349-L1382) and [SQLite savepoint semantics](https://sqlite.org/lang_savepoint.html). The [shared fixture](tests/dd/group_trace.goose) calls DD's add_memory_commit to pack the worker, key boundaries, expected revision and commit JSON. StockContract.test_memory_group runs unmodified apply_memory_group, memory_step, SQL savepoints and command handling against stock SQLite within BEGIN IMMEDIATE. It captures only committed replies. Compare the entire length-prefixed byte sequence, including a four-byte FFFFFFFF failure sentinel, and check stock reopen and integrity.
+
+The fixture starts at revision 4. Item 1 stages repeated-entity state, command g1 and two effects at 5. Item 2 fails after staging state, metadata and command g2 when parsing a late invalid effect. Item 3 must reuse g2 and revision 6, remove the prior y and write x twice. Item 4 replays g1 despite a stale expectation, without republishing actions. Item 5 writes z at 7. Require three commits in the result counter, ordered replies, four new outbox rows and no leaked failure effects. A second group after reopen must replay g1 and reject a stale write, leaving the floor at 7. This reference alone does not admit the candidate.

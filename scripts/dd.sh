@@ -40,7 +40,7 @@ sed -i '/^thread_fn sql_worker()/,$d' "$src/dd_storage.goose"
 echo 'fn db_drain_workers() { abort("async worker outside oracle scope"); }' >> "$src/dd_storage.goose"
 sed -n '/^fn dd_db_open(/,$p' "$src/sqlite/host.goose" > "$stage/open.goose"
 cat tests/dd/transport.goose "$stage/open.goose" > "$src/sqlite/host.goose"
-cp tests/dd/state_trace.goose "$src"
+cp tests/dd/{state_trace,group_trace}.goose "$src"
 cp tests/dd/consumer.goose "$src/consumer.goose"
 "$goosew" "$src/consumer.goose" --target wasm-direct "${1:--O2}" -o out/dd.wasm
 "$aot" out/dd.wasm --backend x64 -o out/dd-consumer

@@ -69,6 +69,22 @@ def route(*parts):
     return sha256(buf).digest()[0] & 31
 
 
+def group_result(line):
+    tag, floor, committed, data = line.rstrip(b"\n").split(b" ")
+    if tag != b"GROUP":
+        raise ValueError("unexpected group result")
+    return int(floor), int(committed), base64.b64decode(data, validate=True)
+
+
+def replies(*items):
+    return b"".join(b"\xff"*4 if item is None else struct.pack("<I", len(item))+item
+                    for item in items)
+
+
+GROUP = (7, 3, replies(b'[{"seq":1}]', None, b'["next"]', b'{"replay":"saved"}', b'{}'))
+REPLAY = (7, 0, replies(b'{"replay":"saved"}', None))
+
+
 class StockContract(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -85,6 +101,7 @@ class StockContract(unittest.TestCase):
         return db
 
     def run_consumer(self, *args):
+        self.group = None
         all_shards = args[:1] == ("routes",)
         cache = args[:1] in (("cache",), ("cache-reopen",))
         # Only this stock oracle receives SQL. The CLI receives a DELETE snapshot.
@@ -92,6 +109,11 @@ class StockContract(unittest.TestCase):
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
             try:
                 for line in p.stdout:
+                    if line.startswith(b"GROUP "):
+                        self.assertIsNone(self.group)
+                        self.assertFalse(self.handles[3].in_transaction)
+                        self.group = group_result(line)
+                        continue
                     if line.startswith(b"DONE "):
                         self.assertEqual(int(line[5:]), self.shard)
                         break
@@ -129,6 +151,23 @@ class StockContract(unittest.TestCase):
         self.db = self.handles[2 if cache else 3 + self.shard if all_shards else 3]
         self.assertEqual(self.db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
         self.assertEqual(self.db.execute("PRAGMA synchronous").fetchone(), (2,))
+
+    def test_memory_group(self):
+        for mode, expected in [("group", GROUP), ("replay-group", REPLAY)]:
+            for conn in self.handles.values():
+                conn.close()
+            self.handles.clear()
+            self.run_consumer(mode)
+            self.assertEqual(self.group, expected)
+            self.assertEqual(self.db.execute("SELECT * FROM state_floor").fetchall(), [(1,7)])
+            self.assertEqual(self.db.execute("SELECT item_key,value,version FROM memory_state ORDER BY item_key").fetchall(),
+                             [("x",b"final",6), ("z",b"last",7)])
+            self.assertEqual(self.db.execute("SELECT idempotency_key,result_blob,revision FROM memory_commands ORDER BY revision").fetchall(),
+                             [("id",b"ok",4), ("g1",b"saved",5), ("g2",b"second",6), ("g3",b"third",7)])
+            self.assertEqual(self.db.execute("SELECT effect_id,payload_blob FROM memory_outbox ORDER BY revision,ordinal").fetchall(),
+                             [("4:0",b"a"), ("4:1",b"b"), ("5:0",b"A"), ("5:1",b"B"),
+                              ("6:0",b"C"), ("7:0",b"D")])
+            self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
 
     def test_dd_operations(self):
         self.check_dd_operations()

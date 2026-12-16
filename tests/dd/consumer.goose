@@ -2,6 +2,8 @@ import os;
 import dd_storage;
 import dd_crypto;
 import state_trace;
+import group_trace;
+import sqlite.host;
 
 // All KV and Memory operations use the same length-prefixed identity so the
 // exact six-table shard is populated through DD's own routing and SQL paths.
@@ -9,6 +11,22 @@ fn main() {
     var st = DdStorage {};
     if !storage_init(st, "fixture", false) { abort("init"); }
     var argv = args();
+    if argv.len == 2 && (argv[1] == "group" || argv[1] == "replay-group") {
+        let idx = state_shard_index("w", "b", "k");
+        let db = ensure_state_shard(st, idx);
+        if db < 0 { abort("open group"); }
+        var job = SqlJob { db: db, token: idx, write: true, floor: st.shard_versions[idx], batch: [], .. };
+        fill_group(job, argv[1]);
+        var result = MemoryResult {};
+        var rows: u8[>..] = [];
+        if dd_db_exec(db, "BEGIN IMMEDIATE", "") < 0 { abort("begin group"); }
+        if !apply_memory_group(job, result, rows) || dd_db_exec(db, "COMMIT", "") < 0 {
+            let _ = dd_db_exec(db, "ROLLBACK", "");
+            abort("commit group");
+        }
+        publish_group(result, rows[..]);
+        return;
+    }
     if argv.len == 2 && argv[1] == "cache-reopen" {
         var body: u8[>..] = [];
         if cache_get_json(st, "ns", "old", body) != 0 || cache_get_json(st, "ns", "live", body) != 1

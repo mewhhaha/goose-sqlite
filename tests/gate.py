@@ -24,7 +24,7 @@ REQUIRED = {
                          invalid_arguments_emit_no_image""",
     }),
     "reference": ("dd_oracle", {
-        "StockContract": """dd_operations goose_shard_reopen stage_stock_shard backup_snapshot busy_rollback_and_retry
+        "StockContract": """dd_operations memory_group goose_shard_reopen stage_stock_shard backup_snapshot busy_rollback_and_retry
                             process_kill_and_legacy_reopen""",
     }),
 }
