@@ -155,6 +155,35 @@ fn floor_covers(db: Database, root_page: i64, column: i64, floor: i64) -> bool {
     }
 }
 
+// The caller already verified the old index against the table. Locate one
+// insertion point in that order. Repack only if the free space is fragmented.
+fn insert_index(data: u8[:], keys: const IndexKey[:], item: IndexKey) -> const u8[:] {
+    var lo = 0;
+    var hi = keys.len;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if key_less(keys[mid].identity, item.identity) { lo = mid + 1; }
+        else { hi = mid; }
+    }
+    if lo < keys.len && !key_less(item.identity, keys[lo].identity) { return "duplicate KV key"; }
+    var record: u8[>..] = [];
+    index_record(record, item);
+    let err = insert_leaf_at(data, 0, 0, record[..], lo);
+    if err != LEAF_FULL || (binary::u16be(data, 1) == 0 && data[7] == 0) {
+        return err;
+    }
+    clear_leaf(data, 10);
+    for i in 0..(keys.len + 1) {
+        record.clear();
+        if i == lo { index_record(record, item); }
+        else if i < lo { index_record(record, keys[i]); }
+        else { index_record(record, keys[i - 1]); }
+        let why = insert_leaf(data, 0, 0, record[..]);
+        if why.len != 0 { return why; }
+    }
+    return "";
+}
+
 fn stage_kv(tx: ChangeSet&, expected: i64, op: Mutation) -> const u8[:] {
     if tx.ready || tx.numbers.len != 0 { return "discard previous changes first"; }
     let err = prepare_kv(tx, expected, op);
@@ -237,15 +266,5 @@ fn prepare_kv(tx: ChangeSet&, expected: i64, op: Mutation) -> const u8[:] {
     kv_record(record, op, version);
     let insert_err = insert_leaf(data, 0, last + 1, record[..]);
     if insert_err.len != 0 { return insert_err; }
-    keys.push(IndexKey { identity: k, rowid: last + 1 });
-    sort(keys[..]) { a, b => key_less(a.identity, b.identity) };
-    let index = edit(tx, 4);
-    clear_leaf(index, 10);
-    for item in keys {
-        record.clear();
-        index_record(record, item);
-        let err = insert_leaf(index, 0, 0, record[..]);
-        if err.len != 0 { return err; }
-    }
-    return "";
+    return insert_index(edit(tx, 4), keys[..], IndexKey { identity: k, rowid: last + 1 });
 }

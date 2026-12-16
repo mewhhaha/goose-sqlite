@@ -322,6 +322,36 @@ class TestPager(unittest.TestCase):
                          FROM worker_kv WHERE key='z'"""),
                          [dict(rowid=1, deleted=0, v="AB00FF", version=n+2)])
 
+    def test_fragmented_index(self):
+        self.path.write_bytes(self.base)
+        # Leave three noncontiguous freeblocks on a stock primary index leaf.
+        keys = [str(i) + "k"*420 for i in range(9)]
+        sql = "".join(f"INSERT INTO worker_kv VALUES('w','b','{key}',X'00','raw',0,0);"
+                      for key in keys)
+        sqlite(self.path, "BEGIN;" + sql + "DELETE FROM worker_kv WHERE rowid IN (2,4,6); COMMIT;")
+        before = self.path.read_bytes()
+        old = before[3*4096:4*4096]
+        self.assertNotEqual(old[1:3], b"\x00\x00")
+        self.assertLess(int.from_bytes(old[5:7], "big"), 300)
+        for key in ("3", "3" + "y"*400):
+            updated = self.stage(before, 0, "w", "b", key, "raw", "00ff")
+            self.verify(updated, 1)
+            index = updated[3*4096:4*4096]
+            if len(key) == 1:
+                # The short insertion changes only two header fields, the slot
+                # array and the new cell. The existing cell area stays verbatim.
+                start = int.from_bytes(old[5:7], "big")
+                self.assertEqual(index[start:], old[start:])
+                self.assertEqual(index[1:3], old[1:3])
+                self.assertEqual(index[8:12], old[8:12])
+                self.assertEqual(index[14:22], old[12:20])
+            else:
+                self.assertEqual(index[1:3], b"\x00\x00")  # compaction
+            actual = query(self.path, """SELECT key FROM worker_kv
+                          INDEXED BY sqlite_autoindex_worker_kv_1 ORDER BY worker,binding,key""")
+            self.assertEqual([r["key"] for r in actual],
+                             sorted([keys[i] for i in (0,2,4,6,7,8)] + [key]))
+
     def test_stock_round_trip(self):
         self.path.write_bytes(self.base)
         for width in (7, 15, 23, 31, 47, 62):

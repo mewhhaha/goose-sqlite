@@ -4,6 +4,7 @@ import std;
 import sqlite.record;
 
 const PAGE_SIZE: i64 = 4096;
+const LEAF_FULL: const u8[:] = "table leaf is full";
 const ENTRIES_SQL: const u8[:] = "CREATE TABLE entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)";
 
 struct Entry {
@@ -47,6 +48,12 @@ fn init_leaf(page: u8[:], h: i64) {
 
 // The pointer array grows forward and packed cells grow backward.
 fn insert_leaf(page: u8[:], h: i64, id: i64, record: const u8[:]) -> const u8[:] {
+    return insert_leaf_at(page, h, id, record, binary::u16be(page, h + 3));
+}
+
+// Shift only the pointer array when the central gap can accommodate the
+// new cell. Existing cell and freeblock offsets remain page-relative.
+fn insert_leaf_at(page: u8[:], h: i64, id: i64, record: const u8[:], slot: i64) -> const u8[:] {
     let index = page[h] == 10;
     let limit = if index { (PAGE_SIZE - 12) * 64 / 255 - 23 } else { PAGE_SIZE - 35 };
     if record.len > limit { return "record needs overflow pages"; }
@@ -56,8 +63,16 @@ fn insert_leaf(page: u8[:], h: i64, id: i64, record: const u8[:]) -> const u8[:]
     let count: i64 = binary::u16be(page, h + 3);
     let end: i64 = binary::u16be(page, h + 5);
     let start = end - prefix.len - record.len;
-    let ptr = h + 8 + count * 2;
-    if start < ptr + 2 { return "table leaf is full"; }
+    let ptr = h + 8 + slot * 2;
+    let tail = h + 8 + count * 2;
+    if slot < 0 || slot > count || end > page.len { return "bad leaf slot"; }
+    if start < tail + 2 { return LEAF_FULL; }
+    var i = tail;
+    while i > ptr {
+        i -= 2;
+        page[i + 2] = page[i];
+        page[i + 3] = page[i + 1];
+    }
     put16(page, h + 3, count + 1);
     put16(page, h + 5, start);
     put16(page, ptr, start);
