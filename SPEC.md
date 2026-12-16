@@ -125,6 +125,7 @@ The DD test adapter acquires RESERVED at group begin, copies inputs through fini
 
 - **test_busy_schedule** traces a pinned stock CLI locked out of BEGIN IMMEDIATE with its 500 ms busy timeout. Compare the exact nanosleep requests from the candidate against eight copies of that independent sequence with 5, 10, 15, 20, 25, 30 and 35 ms between attempts per DD. Require no writes after exhaustion. Inject an actual fcntl EIO and require zero retry sleeps and unchanged bytes.
 - **test_reserve_and_upgrade** holds a stock writer, waits for a candidate lock conflict, advances the persisted version to 20 and releases. While the candidate holds RESERVED a new stock writer must fail and a reader must see the previous committed value. Observe a blocked upgrade before releasing the reader, then require exactly revision 21 and passing integrity.
+- **test_mixed_writers** starts four independent candidate writer streams and four stock SQLite streams at a barrier. Require 40 successful commits from initial floor 4, distinct stock reservations and the exact final floor, row version, winning value and stock integrity on reopen.
 
 This is a comparison of requested sleep intervals on Linux. Scheduling, interrupted sleeps and OS latency can change elapsed time. The test does not cover WAL contention or asynchronous DD retry accounting.
 

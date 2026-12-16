@@ -415,3 +415,41 @@ class CandidateContract(unittest.TestCase):
         self.run_consumer("cache-reopen")
         self.assertEqual(self.db.execute(query).fetchall(), actual)
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
+    def test_mixed_writers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        path = self.snapshot()
+        self.close_stock()
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "put"]
+        barrier = threading.Barrier(8, timeout=15)
+
+        def writer(i):
+            barrier.wait()
+            versions = []
+            for _ in range(5):
+                if i < 4:
+                    subprocess.run(cmd, cwd=path.parent, capture_output=True, check=True, timeout=12)
+                else:
+                    with closing(sqlite3.connect(path, timeout=6, isolation_level=None)) as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        prior = db.execute("SELECT version FROM state_floor").fetchone()[0]
+                        version = db.execute("UPDATE state_floor SET version=version+1 RETURNING version").fetchone()[0]
+                        self.assertEqual(version, prior+1)
+                        db.execute("UPDATE worker_kv SET version=?,value=?", (version,b"stock"))
+                        db.commit()
+                        versions.append(version)
+            return versions
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(writer,range(8)))
+        stock = [version for versions in results for version in versions]
+        self.assertEqual(len(set(stock)), 20)
+        self.assertTrue(all(5 <= version <= 44 for version in stock))
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT version FROM state_floor").fetchall(), [(44,)])
+            value = b"stock" if 44 in stock else b"winner"
+            self.assertEqual(db.execute("SELECT value,version FROM worker_kv").fetchall(), [(value,44)])
+            self.contents(db)
+        self.assertEqual(list(path.parent.iterdir()), [path])
