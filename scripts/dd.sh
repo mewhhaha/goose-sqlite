@@ -46,3 +46,6 @@ cp tests/dd/consumer.goose "$src/consumer.goose"
 "$aot" out/dd.wasm --backend x64 -o out/dd-consumer
 timeout 60 /usr/bin/python3 -B tests/gate.py reference
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-candidate
+if [[ -n "${2:-}" ]]; then
+    /usr/bin/python3 -B tests/state_metrics.py "$kv/state_candidate.goose" "$2"
+fi

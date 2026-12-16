@@ -1,6 +1,6 @@
 # Pager and recovery design
 
-**Next slice.** Measure the synchronous rollback consumer workloads and keep DD cache TTL and grouped savepoint checks visible. Keep the actual DD WAL adoption gate separate.
+**Next slice.** Validate WAL frame checksums and commit boundaries on captured pairs before adding shared-memory coordination. Keep DD cache TTL and grouped savepoint checks visible. Keep the actual DD WAL adoption gate separate.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 

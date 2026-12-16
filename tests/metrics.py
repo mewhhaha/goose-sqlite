@@ -52,5 +52,6 @@ with TemporaryDirectory() as directory:
                    elf_bytes=exe.stat().st_size, fixture_bytes=len(image), jsonl_bytes=len(rows),
                    goosew_cold=summary(goose), aot_cold=summary(aot),
                    scan_4001=summary(scan), create_100=summary(create))
+    metrics["dd_rollback"] = json.loads((ROOT / f"out/state-metrics-{profile}.json").read_text())
     print(json.dumps(metrics, indent=2))
     (ROOT / f"out/metrics-{profile}.json").write_text(json.dumps(metrics, indent=2) + "\n")

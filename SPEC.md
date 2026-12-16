@@ -149,3 +149,14 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | B7 | Selected synchronous DD wrappers, rollback files and return to stock | Full opt-in DD integration and rollback rehearsals |
 
 **test_repeated_recovery** starts a new candidate get or put after killing the nine-page Memory write at database sync. An injected EIO on recovery write three must preserve the original journal and leave no success output. A subsequent process must recover before returning the old value or committing the next KV version. SQLite opens only afterwards to compare all Memory tables and integrity. With a damaged journal checksum, require both entry points to fail without changing either file.
+
+### DD rollback measurements
+
+Both profiles require binutils readelf and [state_metrics.py](tests/state_metrics.py). Reject a dynamic loader or dynamic segment in the Linux state candidate. The dd_rollback field in the CI metrics report includes three fresh-cache runs of the complete goose-linux application builder. Unlike the CLI figures, the interval includes local archive verification, extraction and creation of the temporary x64 linker. Downloads are already cached. The KV and Memory figures are medians of 11 new processes each. Each starts from the same synchronized, populated DD backup. Time includes grant setup, open, lock acquisition, reads, journal, syncs, close and process exit. Fixture creation and subsequent stock integrity and result checks are outside the timed interval. Memory includes existing replay, stale rejection, a rejected late effect, one committed transaction and a second replay.
+
+| Linux x86-64 sample | Cold build ms | KV put ms | Memory trace ms | Wasm / ELF bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Fast | 1774.699 | 3.347 | 7.427 | 236488 / 801082 |
+| Release | 2184.183 | 3.343 | 7.424 | 407877 / 1323674 |
+
+These shared-machine measurements do not establish sustained throughput, tail latency or performance on physical disks.
