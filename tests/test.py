@@ -342,6 +342,49 @@ class TestPager(unittest.TestCase):
             row, = [json.loads(s) for s in read.splitlines() if json.loads(s)["values"][2] == "k"]
             self.assertEqual(row["values"], ["w","b","k",blob("CD"),"text",0,floor+1])
 
+    def test_stock_hot_journal_recovery(self):
+        # Cover a new key (index dirtied) and replacement (index unchanged).
+        before = self.stage(self.base, 0, "w", "b", "old", "text", "61")
+        for key, dirty in [("new", [2, 3, 4, 1]), ("old", [2, 3, 1])]:
+            args = (before, 1, "w", "b", key, "raw", "00ff")
+            after = self.stage(*args)
+            journal = self.stage(*args, output="journal")
+            self.assertEqual(journal[:8], bytes.fromhex("d9d505f920a163d7"))
+            self.assertEqual(len(journal), 4096 + len(dirty)*4104)
+            self.assertEqual(int.from_bytes(journal[8:12], "big"), len(dirty))
+            seed = int.from_bytes(journal[12:16], "big")
+            for i, pg in enumerate(dirty):
+                pos = 4096 + i*4104
+                self.assertEqual(int.from_bytes(journal[pos:pos+4], "big"), pg)
+                page = before[(pg-1)*4096:pg*4096]
+                self.assertEqual(journal[pos+4:pos+4100], page)
+                checksum = (seed + sum(page[3896::-200])) % 2**32
+                self.assertEqual(int.from_bytes(journal[pos+4100:pos+4104], "big"), checksum)
+            sidecar = Path(str(self.path) + "-journal")
+            # Synthesize complete-page prefixes, a torn page and a fully written
+            # database before journal deletion. SQLite must undo every such case.
+            for prefix in range(len(dirty) + 1):
+                with self.subTest(key=key, prefix=prefix):
+                    partial = bytearray(before)
+                    for pg in dirty[:prefix]:
+                        start = 4096*(pg-1)
+                        partial[start:start+4096] = after[start:start+4096]
+                    if prefix < len(dirty):
+                        start = 4096*(dirty[prefix]-1)
+                        partial[start:start+512] = after[start:start+512]
+                    self.path.write_bytes(partial)
+                    with sidecar.open("xb") as f:
+                        f.write(journal)
+                    self.assertEqual(query(self.path, "PRAGMA integrity_check;"),
+                                     [{"integrity_check": "ok"}])
+                    self.assertFalse(sidecar.exists())
+                    self.assertEqual(self.path.read_bytes(), before)
+                    self.assertEqual(query(self.path, "SELECT version FROM state_floor;"),
+                                     [{"version": 1}])
+            # Once DELETE finalization has happened, stock keeps the new version.
+            self.verify(after, 2)
+        self.stage(before, 0, "w","b","k", output="journal", error="stale floor")
+
     def test_rejected_changes(self):
         self.stage(self.base, 1, "w","b","k", error="stale floor")
         # The row fits on page 3, but its PK needs overflow on page 4.

@@ -68,7 +68,7 @@ out/goose-sqlite create-shard |
 
 The arguments after `image` are the expected state floor, worker, binding, key, encoding and hexadecimal value. Omit both encoding and value to stage a DD tombstone. The caller selects the correct shard. A successful operation increments the floor once, preserves an existing rowid or inserts a new composite primary key, and updates the generation. The floor precondition detects a mismatched snapshot only. It cannot serialize concurrent writers.
 
-Only use complete, independently integrity-checked disposable snapshots with the fixed layout in [SPEC.md](SPEC.md). Live publication, locking and durability remain blocked. See the [pager design](PAGER.md).
+Only use complete, independently integrity-checked disposable snapshots with the fixed layout in [SPEC.md](SPEC.md). Live publication, locking and durability remain blocked. The test-only `stage-kv journal` variant exports preimages for the same operation. See the [pager design](PAGER.md) for pairing constraints and fault tests.
 
 ## Embed in Goose
 

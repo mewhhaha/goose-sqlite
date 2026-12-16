@@ -1,6 +1,8 @@
 import sqlite;
 import sqlite.dd;
 import sqlite.kv;
+import sqlite.journal;
+import binary;
 import os;
 import std;
 import json;
@@ -57,8 +59,8 @@ fn decode_hex(hex: const u8[:], blobs: u8[>..]&) -> const u8[:] {
 
 fn stage() -> const u8[:] {
     var argv = args();
-    if (argv.len != 9 && argv.len != 7) || argv[2] != "image" {
-        return "usage: goose-sqlite stage-kv image FLOOR WORKER BINDING KEY [ENCODING HEX]";
+    if (argv.len != 9 && argv.len != 7) || (argv[2] != "image" && argv[2] != "journal") {
+        return "usage: goose-sqlite stage-kv image|journal FLOOR WORKER BINDING KEY [ENCODING HEX]";
     }
     let expected, ok = parse_int(argv[3]);
     if !ok { return "invalid floor"; }
@@ -80,7 +82,11 @@ fn stage() -> const u8[:] {
     let issue = sqlite::stage_kv(tx, expected, op);
     if issue.len != 0 { return issue; }
     var out: u8[>..] = [];
-    let problem = sqlite::snapshot(tx, out);
+    var nonce: u8[4] = [0; 4];
+    if argv[2] == "journal" && !random_bytes(nonce[..]) { return "no journal entropy"; }
+    let problem = if argv[2] == "journal" {
+        sqlite::journal(tx, binary::u32be(nonce[..], 0), out)
+    } else { sqlite::snapshot(tx, out) };
     if problem.len == 0 { write_stdout(out[..]); }
     return problem;
 }

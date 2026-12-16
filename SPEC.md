@@ -20,6 +20,7 @@ Each positive case must produce identical ordered keys, storage classes and valu
 | A4 · New fixed entries table, unique ascending keys, exact limits, all varint width transitions | TestWriter.test_capacity, test_invalid_arguments_emit_no_image, test_goose_to_sqlite_and_back | Supported on one data leaf |
 | A5 · SQLite edits a scratch copy and Goose rescans. Goose also rebuilds stock records into a new image for SQLite | test_goose_to_sqlite_and_back, test_sqlite_to_goose_to_new_image | Supported for entries |
 | A6 · Staged KV insert, overwrite and tombstone with PK consistency, stale-version and capacity rejection | TestPager.test_kv_index_and_floor, test_stock_round_trip, test_rejected_changes | Offline only |
+| A7 · SQLite rollback journal preimages for inserted and overwritten keys | TestPager.test_stock_hot_journal_recovery | Stock SQLite plays back staged interruptions, no live commit |
 
 Reader limits are 128 MiB per image, 16 MiB per record, 32 tree levels and 32,767 fields. The `create` command emits a fresh two-page 8192-byte image and accepts only `entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)`. See [README](README.md) for invocation. Single-page records are limited to 4061 payload bytes. The separate `create-shard` initializer emits 12 pages (49,152 bytes) with the exact initial DD state layout. The library accepts no destination file handle.
 
