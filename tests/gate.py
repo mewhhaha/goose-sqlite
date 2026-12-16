@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "wal-write": ("wal_write", {"TestWrite": "publish stale region kill io short directory"}),
     "wal-append": ("wal_append", {"TestAppend": "recovery refuse"}),
     "wal-reader": ("wal_live", {"TestLiveReader": "dd_checkpoint killed_reader spill detached assign allocated_checkpoint assignment_faults assignment_race database_only zero_busy zero_race zero_damage"}),
     "wal-copy": ("wal", {"TestWal": "prefixes reuse damage opposite_endian dd_spill"}),
@@ -42,7 +43,7 @@ def flatten(suite):
 
 def main(gate):
     if gate == "replacement":
-        print("BLOCKED B1–B7 · rollback KV, Memory and cache only. WAL writes, recovery, workers and full cutover missing.")
+        print("BLOCKED B1–B7 · bounded WAL append and rollback fixtures only. General WAL, recovery, workers and full cutover missing.")
         return 2
     module, groups = REQUIRED[gate]
     required = {f"{module}.{group}.test_{name}" for group, names in groups.items()

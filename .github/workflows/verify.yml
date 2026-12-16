@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   verify:
-    name: Offline, Linux rollback and DD differential (${{ matrix.profile }})
+    name: Offline, Linux rollback, WAL and DD differential (${{ matrix.profile }})
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     strategy:
@@ -40,7 +40,7 @@ jobs:
           echo "::warning::DD replacement is BLOCKED. DD candidate coverage is limited to synchronous rollback fixtures."
           {
             echo 'Gate A passed. Gate B remains **blocked**.'
-            echo 'DD rollback KV, Memory and cache ran against both engines. The WAL reader shared and allocated marks with stock SQLite. WAL writes and recovery remain blocked.'
+            echo 'DD rollback KV, Memory and cache ran against both engines. The WAL reader shared and allocated marks with stock SQLite. A bounded WAL append was checked against stock readers and recovery. General writes, Goose recovery and checkpoints remain blocked.'
             echo '```json'
             cat "out/metrics-${{ matrix.profile }}.json"
             echo '```'

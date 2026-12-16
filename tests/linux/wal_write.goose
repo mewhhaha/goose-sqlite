@@ -1,3 +1,5 @@
+import sqlite.live_write;
+import linux.file;
 import sqlite.wal_append;
 import std;
 import os;
@@ -19,5 +21,34 @@ fn main() {
     let op = sqlite::Mutation { identity: sqlite::Key { worker: "w", binding: "b", key: "73" },
                                 value: "a\0b", encoding: "binary", .. };
     if argv.len == 2 && argv[1] == "encode" { encode(op); return; }
+    if argv.len == 5 && argv[1] == "disposable" { live(argv[2],argv[3],argv[4],op); return; }
     exit(2);
+}
+
+struct Pause { stop: const u8[:] }
+
+fn phase(p: Pause&, label: const u8[:], n: i64) {
+    if p.stop == "-" { return; }
+    var point: u8[>..] = [];
+    format(point,label,n);
+    if point[..] == p.stop {
+        write_stderr("pause\n");
+        var answer: u8[>..] = [];
+        if !read_line(answer) || answer[..] != "resume" { abort("parent closed"); }
+    }
+}
+
+fn live(name: const u8[:], floor: const u8[:], stop: const u8[:], op: sqlite::Mutation) {
+    let expected, ok = parse_int(floor);
+    var dir = linux::Directory {};
+    if !ok || linux::directory(".",dir) != 0 { exit(2); }
+    var observer = Pause { stop: stop };
+    let result = pager_linux::append_wal(dir,name,expected,op,observer);
+    if linux::close(dir) != 0 { exit(5); }
+    if result == sqlite::Outcome.Committed { write_stdout("committed\n"); return; }
+    if result == sqlite::Outcome.Rejected { exit(3); }
+    if result == sqlite::Outcome.Uncertain { exit(5); }
+    if result == sqlite::Outcome.Busy { exit(7); }
+    if result == sqlite::Outcome.RecoveryRequired { exit(9); }
+    exit(6);
 }

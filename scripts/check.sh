@@ -22,5 +22,6 @@ timeout 30 /usr/bin/python3 -B tests/gate.py kernel-oracle
 ./scripts/dd.sh "$opt" "${1:-release}"
 timeout 60 /usr/bin/python3 -B tests/gate.py wal-reader
 timeout 60 /usr/bin/python3 -B tests/gate.py wal-append
+timeout 90 /usr/bin/python3 -B tests/gate.py wal-write
 echo 'PARTIAL · DD rollback KV, Memory and cache tested. Gate B replacement remains BLOCKED'
 /usr/bin/python3 -B tests/metrics.py "${1:-release}"

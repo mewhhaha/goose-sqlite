@@ -143,10 +143,10 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | Gate | Evidence now | Still required for adoption |
 | --- | --- | --- |
 | B1 | 32 routed files, six tables and five PK indexes | Automatic startup, deeper trees and overflow writes |
-| B2 | Online Backup to DELETE, frozen WAL and database-only pins and shared or allocated WAL marks | WAL publication, recovery and Goose checkpoints |
+| B2 | Online Backup to DELETE, frozen WAL and database-only pins and shared or allocated WAL marks, first-region WAL append | General WAL publication, recovery and Goose checkpoints |
 | B3 | Reserved groups, command savepoints, monotonic floors, stale Memory checks | Async scheduling and restart repair of regressed floors |
 | B4 | Atomic Memory, replay and separate cache TTL | Worker integration and effect delivery lifecycle |
-| B5 | DELETE contention, timeouts and retries, read mark blocking a stock WAL reset | WAL writer concurrency and worker behavior |
+| B5 | DELETE contention, timeouts and retries, read marks blocking reset and WAL writer exclusion | WAL retries, reset and worker behavior |
 | B6 | Model cuts, bounded KV extension and truncation, Linux syscall failures, SIGKILL and stock reopen | General resizing, WAL recovery, torn sectors and device durability validation |
 | B7 | Selected synchronous DD wrappers, rollback files and return to stock | Full opt-in DD integration and rollback rehearsals |
 
@@ -211,9 +211,9 @@ Both full profiles run `tests/gate.py wal-reader` after the DD and Linux builds.
 
 Both profiles trace the physical lock offsets. Carrying a loop counter across the host store in the initial fast build produced a wrong downgrade offset. The implementation derives the native address from the owned slot in a separate publication function. A matching row result alone cannot prove the exclusive lock was downgraded correctly.
 
-This test covers stock publication and checkpointing with a Goose reader at controlled scheduling points. Live WAL as a DD backend remains blocked. Missing cases include autonomous attach and recovery, automated contention retries, index maintenance, Goose writes and checkpoints, general reset coordination, interrupted syncs, worker scheduling and two-way restart.
+This test covers stock publication and checkpointing with a Goose reader at controlled scheduling points. Live WAL as a DD backend remains blocked. Missing cases include autonomous attach and recovery, automated contention retries, multi-region index maintenance, general writes and Goose checkpoints, general reset coordination, interrupted syncs, worker scheduling and two-way restart.
 
-The [live write and checkpoint plan](PAGER.md#live-wal-write-and-checkpoint-plan) defines the next stock interoperability test. All write, recovery and checkpoint phases described there remain blocked. The current tests use stock SQLite for each of those roles. The replacement gate must stay nonzero.
+The [live write and checkpoint plan](PAGER.md#live-wal-write-and-checkpoint-plan) separates the bounded append gate below from autonomous recovery, checkpoints and adoption. The replacement gate must stay nonzero.
 
 ## DD Memory group contract
 
@@ -279,3 +279,20 @@ Both profiles run `tests/gate.py wal-append`. [The encoder](sqlite/wal_append.go
 - **test_refuse** requires no suffix for a damaged prefix, uncommitted frames, stale salt tail, partial frame or stale floor.
 
 Detached recovery establishes the on-disk boundary. It provides no evidence for locking, synchronization or shared index publication.
+
+## Live WAL writer gate · partial B2, B5 and B6
+
+Both profiles require `tests/gate.py wal-write`. [The Linux test executable](tests/linux/wal_write.goose) uses [the same encoder](sqlite/wal_append.goose) after pinning the current revision, taking WRITE and shared checkpoint locks and validating the snapshot again. The [publication contract](PAGER.md#live-wal-write-and-checkpoint-plan) requires a trusted active stock owner, default unix powersafe overwrite, an already durable WAL name and a clean partially or wholly uncheckpointed generation. Only one 32 KiB region, 4096-byte pages and an existing fixed-size DD state shard are covered. The database handle is read-only. The writer issues no SQL.
+
+| Required test in [wal_write.py](tests/wal_write.py) | Evidence |
+|---|---|
+| test_publish | Hold a stock reader while adding a routed KV key. Pause after hash publication and before the header changes. Compare every lookup byte, both stock snapshots, writer and checkpoint contention. Require exact positional writes to the WAL, fsync before release, a stable base inode and an immediately visible commit for a new stock process. Check old-reader isolation through PASSIVE, another stock commit, a second Goose commit, stock TRUNCATE and same-file reopen. |
+| test_stale | A stock writer prevents Goose acquisition. A newer commit between pin and WRITE invalidates the snapshot even with the same floor. Reject stale floors and database-only pins without appending. |
+| test_region | Stock creates a dense collision chain. Require Goose to publish through frame 4062 with byte-exact directory contents, refuse further growth, let stock write frame 4063 and refuse the second region. |
+| test_kill | Stop before writing, after each frame header and payload, after fsync, after each lookup insertion, halfway through and after each header copy, after WRITE release and after closing. Kill at each pause. Separately observe acknowledgment. Require old pinned reads, exact WAL bytes, independent recovery without SHM and stock restart after killing the last owner with stale SHM still present. Check a later stock transaction and checkpoint on each reopened file. |
+| test_io, test_short | Inject ENOSPC at each of eight writes, zero progress, failed fsync and failed WRITE unlock. Limit file size to force a real partial final payload. No acknowledgment. Require an uncertain outcome, preservation of earlier reads and stock restart through the last complete valid commit. |
+| test_directory | Refuse a stray page-number slot even with a valid header and exact file length. |
+
+A complete commit can be recoverable before publication. A surviving stock connection can still read the previous revision. A torn header pair can require recovery. The tests leave the WAL intact, reject further Goose appends to ambiguous tails, kill the last owner and have stock recover before allowing new writes. A competing stock writer or clean last close could discard an unpublished tail. Reconcile before resuming. These process-interruption results do not certify media durability.
+
+A write or release error after append begins is uncertain. Never infer rollback from a missing acknowledgment. The application cannot yet resolve that uncertainty through Goose. Live append is a low-level fixture operation. DD workers, Memory groups through WAL, first-owner recovery, automatic retry, checkpoint, reset and device durability remain outside this gate.

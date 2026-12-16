@@ -1,4 +1,4 @@
-// A stock owner maintains the WAL index. Database and WAL are read-only.
+// A stock owner maintains the WAL index. The reader opens both data files read-only.
 // Optional mark allocation writes just one native u32 in the shared index.
 namespace pager_linux;
 import sqlite;
@@ -65,7 +65,7 @@ fn index_header(region: const linux::Region&, buf: u8[:]) -> bool {
         && binary::u32le(buf,44) == sum.b;
 }
 
-fn attach_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool) -> bool {
+fn attach_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool, writer: bool) -> bool {
     // Require an existing DMS owner before attaching and after taking our
     // shared lock. A detached index may need stock crash recovery.
     var path: u8[>..] = [];
@@ -85,7 +85,9 @@ fn attach_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], a
     path.clear();
     path.append(name);
     path.append("-wal");
-    if linux::open_readonly(dir, path[..], r.log) != 0
+    let opened_log = if writer { linux::open_file(dir, path[..], r.log) }
+        else { linux::open_readonly(dir, path[..], r.log) };
+    if opened_log != 0
         || !index_header(r.region, r.header[..]) { return false; }
     return true;
 }
@@ -164,9 +166,9 @@ fn pin_slot(r: WalReader&, allocate: bool) -> Pin {
     return if busy { Pin.Busy } else { Pin.Refused };
 }
 
-fn begin_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool = false) -> Pin {
+fn begin_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool = false, writer: bool = false) -> Pin {
     if r.db.handle != 0 || r.region.token != 0 || name.len > 251 || !linux::leaf(name) { return Pin.Refused; }
-    let status = if attach_read(r, dir, name, allocate) { pin_slot(r, allocate) } else { Pin.Refused };
+    let status = if attach_read(r, dir, name, allocate, writer) { pin_slot(r, allocate) } else { Pin.Refused };
     if status != Pin.Pinned {
         if !end_read(r) { return Pin.Refused; }
         return status;
@@ -178,8 +180,14 @@ fn begin_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], al
 // Serialize just the base copy with the checkpointer. A reader mark excludes
 // WAL recycling and backfill past our end, while writers may still append.
 fn read_snapshot(r: const WalReader&, out: u8[>..]&) -> bool {
-    if !r.pinned || out.len != 0 || r.slot < 0 || r.slot > 4 { return false; }
-    if r.slot != 0 && linux::lock_shared(r.shm, WAL_CKPT, 1) != 0 { return false; }
+    var log: u8[>..] = [];
+    return read_pinned(r, out, log, false);
+}
+
+// A writer retains its shared checkpoint guard through publication.
+fn read_pinned(r: const WalReader&, out: u8[>..]&, log: u8[>..]&, guarded: bool) -> bool {
+    if !r.pinned || log.len != 0 || out.len != 0 || r.slot < 0 || r.slot > 4 { return false; }
+    if !guarded && r.slot != 0 && linux::lock_shared(r.shm, WAL_CKPT, 1) != 0 { return false; }
     var info = linux::FileStat {};
     var base: u8[>..] = [];
     var copied = false;
@@ -188,7 +196,7 @@ fn read_snapshot(r: const WalReader&, out: u8[>..]&) -> bool {
         let n, rc = linux::read_at(r.db, 0, base[..]);
         copied = n == base.len && rc == 0;
     }
-    if r.slot != 0 && linux::unlock(r.shm, WAL_CKPT, 1) != 0 { return false; }
+    if !guarded && r.slot != 0 && linux::unlock(r.shm, WAL_CKPT, 1) != 0 { return false; }
     if !copied { return false; }
     let h = r.header[..];
     if r.slot == 0 {
@@ -201,7 +209,6 @@ fn read_snapshot(r: const WalReader&, out: u8[>..]&) -> bool {
         return true;
     }
     let mx: i64 = binary::u32le(h, 16);
-    var log: u8[>..] = [];
     log.resize(32+mx*4120, 0);
     let n, rc = linux::read_at(r.log, 0, log[..]);
     let checksum = log.len - 4096 - 8;
