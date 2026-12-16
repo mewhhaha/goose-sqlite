@@ -20,7 +20,7 @@ root struct WalReader {
     shm: linux::File = linux::File {},
     region: linux::Region = linux::Region {},
     header: u8[48] = [0; 48],
-    slot: i64 = 0,
+    slot: i64 = -1, // 0 is held for a database-only snapshot
     pinned: bool = false,
 }
 
@@ -28,8 +28,8 @@ fn end_read(r: WalReader&) -> bool {
     r.pinned = false;
     var ok = true;
     if r.region.token != 0 && linux::unmap(r.region) != 0 { ok = false; }
-    if r.slot != 0 && linux::unlock(r.shm, WAL_READ+r.slot, 1) != 0 { ok = false; }
-    r.slot = 0;
+    if r.slot >= 0 && linux::unlock(r.shm, WAL_READ+r.slot, 1) != 0 { ok = false; }
+    r.slot = -1;
     if r.shm.handle != 0 {
         if linux::unlock(r.shm, WAL_DMS, 1) != 0 { ok = false; }
         if linux::close(r.shm) != 0 { ok = false; }
@@ -53,8 +53,15 @@ fn index_header(region: const linux::Region&, buf: u8[:]) -> bool {
     }
     var sum = sqlite::WalSum { big: false, .. };
     sqlite::accumulate(sum, buf[..40]);
+    // A fresh stock index on a reopened database can have no geometry
+    // until its first frame. Require the base header to confirm it later.
+    let mx = binary::u32le(buf,16);
+    let pages = binary::u32le(buf,20);
+    let width = binary::u16le(buf,14);
+    let empty = mx == 0 && pages == 0 && width == 0;
+    if !empty && (width != 4096 || pages == 0 || pages > sqlite::MAX_IMAGE / 4096) { return false; }
     return binary::u32le(buf,0) == 3007000 && buf[12] == 1 && buf[13] <= 1
-        && binary::u16le(buf,14) == 4096 && binary::u32le(buf,40) == sum.a
+        && binary::u32le(buf,40) == sum.a
         && binary::u32le(buf,44) == sum.b;
 }
 
@@ -119,7 +126,22 @@ fn confirm_slot(r: const WalReader&) -> bool {
 // Slot zero protects database-only readers and must never be assigned.
 fn pin_slot(r: WalReader&, allocate: bool) -> Pin {
     let mx: i64 = binary::u32le(r.header[..], 16);
-    if mx == 0 || mx > (sqlite::MAX_IMAGE-32) / 4120 || !consistent(r, mx) { return Pin.Refused; }
+    if mx > (sqlite::MAX_IMAGE-32) / 4120 || !consistent(r, mx) { return Pin.Refused; }
+    let backfill = linux::load_acquire(r.region, 96);
+    if backfill < 0 || backfill > mx { return Pin.Refused; }
+    // SQLite readers can ignore the entire WAL once every frame has been
+    // backfilled. Lock zero prevents a later checkpoint changing the base.
+    // Re-read after acquisition because a writer may have reset the WAL.
+    if backfill == mx {
+        let rc = linux::lock_shared(r.shm, WAL_READ, 1);
+        if linux::lock_busy(rc) { return Pin.Busy; }
+        if rc != 0 { return Pin.Refused; }
+        r.slot = 0;
+        linux::shared_barrier();
+        if linux::load_acquire(r.region, 96) != mx || linux::load_acquire(r.region, 100) != 0
+            || linux::load_acquire(r.region, 128) != mx || !consistent(r, mx) { return Pin.Refused; }
+        return Pin.Pinned;
+    }
     var busy = false;
     for pass in 2 {
         if pass == 1 && !allocate { break; }
@@ -156,7 +178,8 @@ fn begin_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], al
 // Serialize just the base copy with the checkpointer. A reader mark excludes
 // WAL recycling and backfill past our end, while writers may still append.
 fn read_snapshot(r: const WalReader&, out: u8[>..]&) -> bool {
-    if !r.pinned || out.len != 0 || linux::lock_shared(r.shm, WAL_CKPT, 1) != 0 { return false; }
+    if !r.pinned || out.len != 0 || r.slot < 0 || r.slot > 4 { return false; }
+    if r.slot != 0 && linux::lock_shared(r.shm, WAL_CKPT, 1) != 0 { return false; }
     var info = linux::FileStat {};
     var base: u8[>..] = [];
     var copied = false;
@@ -165,8 +188,18 @@ fn read_snapshot(r: const WalReader&, out: u8[>..]&) -> bool {
         let n, rc = linux::read_at(r.db, 0, base[..]);
         copied = n == base.len && rc == 0;
     }
-    if linux::unlock(r.shm, WAL_CKPT, 1) != 0 || !copied { return false; }
+    if r.slot != 0 && linux::unlock(r.shm, WAL_CKPT, 1) != 0 { return false; }
+    if !copied { return false; }
     let h = r.header[..];
+    if r.slot == 0 {
+        // The live index and salts can already belong to a newer commit.
+        // Only the SHARED byte protecting this database version matters.
+        let db, err = sqlite::parse_header(base[..], true);
+        let pages: i64 = binary::u32le(h,20);
+        if err.len != 0 || db.page_size != 4096 || (pages != 0 && pages != db.pages) { return false; }
+        out.append(base[..]);
+        return true;
+    }
     let mx: i64 = binary::u32le(h, 16);
     var log: u8[>..] = [];
     log.resize(32+mx*4120, 0);

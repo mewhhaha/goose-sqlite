@@ -75,8 +75,8 @@ The independent `./scripts/check.sh replacement` gate exits **2 (blocked)**. It 
 
 | Profile | goosew ms | wtime-aot ms | Scan 4,001 rows ms | Create 100 rows ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fast | 40.816 | 29.196 | 6.886 | 0.461 | 143,611 / 350,680 |
-| Release | 43.012 | 36.848 | 6.947 | 0.376 | 204,818 / 483,736 |
+| Fast | 53.748 | 30.514 | 6.901 | 0.434 | 157,793 / 381,176 |
+| Release | 40.577 | 36.063 | 7.075 | 0.408 | 212,936 / 504,920 |
 
 The scan uses the 588,288-byte test fixture and checks 4,001 output lines (782,826 bytes here). Creation uses 100 ascending keys, five-byte labels and two-byte blobs, producing 8,192 bytes. These figures include serialization and are independent of the DD reference process.
 
@@ -143,7 +143,7 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | Gate | Evidence now | Still required for adoption |
 | --- | --- | --- |
 | B1 | 32 routed files, six tables and five PK indexes | Automatic startup, deeper trees and overflow writes |
-| B2 | Online Backup to DELETE, frozen WAL and stock and allocated shared reader marks | WAL publication, recovery and Goose checkpoints |
+| B2 | Online Backup to DELETE, frozen WAL and database-only pins and shared or allocated WAL marks | WAL publication, recovery and Goose checkpoints |
 | B3 | Reserved groups, command savepoints, monotonic floors, stale Memory checks | Async scheduling and restart repair of regressed floors |
 | B4 | Atomic Memory, replay and separate cache TTL | Worker integration and effect delivery lifecycle |
 | B5 | DELETE contention, timeouts and retries, read mark blocking a stock WAL reset | WAL writer concurrency and worker behavior |
@@ -158,8 +158,8 @@ Both profiles require binutils readelf and [state_metrics.py](tests/state_metric
 
 | Linux x86-64 sample | Cold build ms | KV put ms | Memory trace ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Fast | 1875.760 | 3.366 | 7.440 | 320,390 / 1,026,173 |
-| Release | 2286.602 | 3.313 | 7.404 | 525,898 / 1,636,109 |
+| Fast | 1777.324 | 3.368 | 7.602 | 335,828 / 1,071,796 |
+| Release | 2182.190 | 3.322 | 7.424 | 537,255 / 1,669,668 |
 
 These shared-machine measurements do not establish sustained throughput, tail latency or performance on physical disks.
 
@@ -192,11 +192,11 @@ These runs use precreated files. The cache and state transactions have no shared
 
 ## Live WAL reader gate · partial B2 and B5
 
-Both full profiles run `tests/gate.py wal-reader` after the DD and Linux builds. A separate [Linux snapshot driver](tests/linux/wal_read.goose) uses [the pinned host API](PAGER.md#host-coordination-for-live-wal) and a disposable stock DD shard. See [SQLite WAL-index layout and locks](https://sqlite.org/walformat.html). Only an active stock owner on Linux x86-64 with stable local paths, a nonempty 4096-byte-page WAL, an existing valid shared index and a current or available nonzero slot is eligible. Retain the owner during attachment. The default reader requires an exact existing mark. The explicit disposable-allocate test mode may assign one native 32-bit mark in the shared index. Database and WAL handles remain read-only. Refuse to initialize, repair or fall back to an older snapshot. The ordinary CLI and rollback adapter still reject WAL.
+Both full profiles run `tests/gate.py wal-reader` after the DD and Linux builds. A separate [Linux snapshot driver](tests/linux/wal_read.goose) uses [the pinned host API](PAGER.md#host-coordination-for-live-wal) and a disposable stock DD shard. See [SQLite WAL-index layout and locks](https://sqlite.org/walformat.html). Only an active stock owner on Linux x86-64 with stable local paths, a 4096-byte-page database, an existing WAL file and a valid mapped stock index is eligible. Retain the owner during attachment. When nBackfill equals mxFrame, the reader must lock slot zero and use database bytes only. This includes a valid post-TRUNCATE or newly reopened empty log. Otherwise the default reader requires an exact existing mark. The explicit disposable-allocate test mode may assign one native 32-bit mark in the shared index. Database and WAL handles remain read-only. Refuse to initialize, repair or fall back to an older snapshot. The ordinary CLI and rollback adapter still reject WAL.
 
 | Required test in [wal_live.py](tests/wal_live.py) | Independent result |
 | --- | --- |
-| test_dd_checkpoint | Pin DD revision 4, then run DD's stock-backed five-command group to revision 7. PASSIVE stops at the pinned frame and TRUNCATE is busy. Only then may Goose read any payload bytes. Require the old floor through the Goose cursor and compare schema, rowids, all six tables and integrity on a separate stock reopen. A fresh attachment sees revision 7. Release permits TRUNCATE. Refuse the empty WAL, then see revision 8 after reuse. |
+| test_dd_checkpoint | Pin DD revision 4, then run DD's stock-backed five-command group to revision 7. PASSIVE stops at the pinned frame and TRUNCATE is busy. Only then may Goose read any payload bytes. Require the old floor through the Goose cursor and compare schema, rowids, all six tables and integrity on a separate stock reopen. A fresh attachment sees revision 7. Release permits TRUNCATE. Read revision 7 directly from the database after TRUNCATE, then see revision 8 after reuse. |
 | test_killed_reader | A live reader prevents stock truncation. SIGKILL must release its locks, allowing immediate stock truncation with the latest commit intact. |
 | test_spill | A second stock connection spills uncommitted pages. The candidate must read only the committed prefix. |
 | test_detached | On an isolated copy refuse an unowned index, torn or checksum-invalid header, absent mark in default mode and impossible backfill. A conflicting checkpoint lock, wrong salt or damaged frame must yield no image. |
@@ -204,10 +204,16 @@ Both full profiles run `tests/gate.py wal-reader` after the DD and Linux builds.
 | test_allocated_checkpoint | Commit with an allocated Goose reader pinned. PASSIVE must stop at its selected frame and TRUNCATE must wait for release. Verify exact stock reopen and a second reset after SIGKILL releases an allocated pin. |
 | test_assignment_faults | Inject fcntl EIO during assignment and during downgrade. Require refusal without output or retry and successful immediate stock TRUNCATE after cleanup. |
 | test_assignment_race | Delay the exclusive lock with strace until a stock commit or TRUNCATE and new salt generation intervenes. Reject the old header without changing any bytes and require a fresh attachment to read the new snapshot. |
+| test_database_only | After PASSIVE, RESTART, TRUNCATE and clean stock reopen, pin before the next stock commit. Prove a single shared lock on byte 123 and no WAL payload reads or writes via strace. Require the pinned rows despite log reuse, no backfill of newer pages, release, complete stock truncation and integrity. |
+| test_zero_busy | Hold an independent exclusive byte 123. Both modes must return Busy without changing any file. After release, prove SIGKILL releases a real slot-zero pin so stock can finish checkpointing. |
+| test_zero_race | Delay the shared slot-zero lock before acquisition. A stock commit or truncate and commit between header read and locking must cause refusal with no output. Require a fresh reader to observe the latest commit. |
+| test_zero_damage | On isolated copies refuse a missing shared index, torn duplicate, impossible backfill, changed reserved mark, invalid attempted backfill and a database size inconsistent with the pinned page count. |
 
 Both profiles trace the physical lock offsets. Carrying a loop counter across the host store in the initial fast build produced a wrong downgrade offset. The implementation derives the native address from the owned slot in a separate publication function. A matching row result alone cannot prove the exclusive lock was downgraded correctly.
 
-This test covers stock publication and checkpointing with a Goose reader at controlled scheduling points. Live WAL as a DD backend remains blocked. Missing cases include autonomous attach and recovery, database-only reads, automated contention retries, index maintenance, Goose writes and checkpoints, general reset coordination, interrupted syncs, worker scheduling and two-way restart.
+This test covers stock publication and checkpointing with a Goose reader at controlled scheduling points. Live WAL as a DD backend remains blocked. Missing cases include autonomous attach and recovery, automated contention retries, index maintenance, Goose writes and checkpoints, general reset coordination, interrupted syncs, worker scheduling and two-way restart.
+
+The [live write and checkpoint plan](PAGER.md#live-wal-write-and-checkpoint-plan) defines the next stock interoperability test. All write, recovery and checkpoint phases described there remain blocked. The current tests use stock SQLite for each of those roles. The replacement gate must stay nonzero.
 
 ## DD Memory group contract
 
