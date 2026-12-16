@@ -95,6 +95,7 @@ Both profiles build [the same coordinator against goose-linux](PAGER.md#linux-ro
 | Test | Required observation |
 | --- | --- |
 | commit, refusals | One fixed KV insert and floor update, stable inode, stale floor rejection, exact stock typed rows, integrity, stock update and Goose reread. Reject WAL/SHM sidecars, malformed recovery inputs and symlinks. |
+| batch, batch_rollback | B3 single-shard groups reserve consecutive versions under the writer lock from the higher of persisted and cached floors. Compare two five-operation groups with a separate SQLite UPSERT transaction, including PK order, preserved rowids, a tombstone and repeated writes. A final oversized value, version exhaustion or process kill before commit must leave the entire original group visible. |
 | stock_owners, goose_owners | Stock reader, RESERVED writer, active journal, PENDING and EXCLUSIVE interference in separate processes. No takeover of a live journal. Retry after release. |
 | kill_reopen, interrupted_recovery | SIGKILL at ten commit boundaries from header publication to directory sync. Stock recovers the original bytes before unlink and retains the new bytes after unlink. A second Goose process resumes a killed recovery. |
 | killed_stock_writer | Kill a stock CLI after a multi-segment spill. Goose alone recovers the original file before SQLite reopens and checks integrity. |

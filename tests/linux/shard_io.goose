@@ -33,7 +33,7 @@ fn step(s: Fixture&, op: sqlite::Step, offset: i64, bytes: const u8[:]) -> sqlit
 fn main() {
     var argv = args();
     if argv.len != 4 || argv[1] != "disposable"
-        || (argv[2] != "put" && argv[2] != "recover") { exit(2); return; }
+        || (argv[2] != "put" && argv[2] != "recover" && argv[2] != "batch" && argv[2] != "late") { exit(2); return; }
     let stop, ok = parse_int(argv[3]);
     if !ok { exit(2); return; }
     var nonce: u8[4] = [0; 4];
@@ -42,8 +42,23 @@ fn main() {
     if !pager_linux::open_files(s.files) { exit(4); return; }
     let op = sqlite::Mutation { identity: sqlite::Key { worker: "w", binding: "b", key: "k" },
         value: "candidate", encoding: "text", .. };
+    let ops = [op];
+    let z = sqlite::Key { worker: "w", binding: "b", key: "z" };
+    let a = sqlite::Key { worker: "w", binding: "b", key: "a" };
+    var large: u8[4060] = [0; 4060];
+    let last = if argv[2] == "late" { large[..] } else { "final" };
+    let group = [
+        sqlite::Mutation { identity: z, value: "first", encoding: "text", .. },
+        sqlite::Mutation { identity: a, value: "second", encoding: "text", .. },
+        sqlite::Mutation { identity: z, value: "", encoding: "json", deleted: true },
+        op,
+        sqlite::Mutation { identity: a, value: last, encoding: "text", .. },
+    ];
+    let batch = if argv[2] == "put" {
+        sqlite::Batch { ops: ops[..], floor: 0, exact: true }
+    } else { sqlite::Batch { ops: group[..], floor: 7, .. } };
     let rc = if argv[2] == "recover" { sqlite::recover(s) }
-        else { sqlite::commit_kv(s, 0, op, binary::u32be(nonce[..], 0)) };
+        else { sqlite::commit_batch(s, batch, binary::u32be(nonce[..], 0)) };
     if rc == sqlite::Outcome.Committed { write_stdout("committed\n"); }
     else if rc == sqlite::Outcome.Recovered { write_stdout("recovered\n"); }
     else if rc == sqlite::Outcome.Uncertain { exit(5); }

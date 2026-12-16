@@ -41,7 +41,7 @@ class TestLinuxIO(unittest.TestCase):
         if inject:
             self.assertIn("(INJECTED)", (self.root / "trace").read_text())
         self.assertEqual(p.returncode, code, p.stderr)
-        success = "committed\n" if action == "put" else "recovered\n"
+        success = "committed\n" if action != "recover" else "recovered\n"
         self.assertEqual(p.stdout, "" if code else success)
 
     @contextmanager
@@ -76,6 +76,45 @@ class TestLinuxIO(unittest.TestCase):
                        check=True, timeout=5)
         rows = subprocess.check_output([CLI, "rows", "worker_kv"], input=self.db.read_bytes(), timeout=5)
         self.assertEqual(json.loads(rows), {"rowid":1, "values":["w","b","k",{"blob":"FF"},"text",0,1]})
+
+    def test_batch(self):
+        # Compare the implicit PK index and exact rowids to a stock transaction.
+        with closing(sqlite3.connect(":memory:")) as reference:
+            reference.deserialize(self.base)
+            for base in (7, 12):
+                reference.execute("UPDATE state_floor SET version=?", (base+5,))
+                for offset, (key, value, deleted) in enumerate([
+                    ("z", b"first", 0), ("a", b"second", 0), ("z", b"", 1),
+                    ("k", b"candidate", 0), ("a", b"final", 0),
+                ], 1):
+                    reference.execute("""INSERT INTO worker_kv VALUES('w','b',?,?,?,?,?)
+                        ON CONFLICT(worker,binding,key) DO UPDATE SET value=excluded.value,
+                        encoding=excluded.encoding,deleted=excluded.deleted,version=excluded.version
+                        WHERE excluded.version > worker_kv.version""",
+                        (key, value, "json" if deleted else "text", deleted, base+offset))
+                reference.commit()
+                self.invoke("batch")
+                with closing(sqlite3.connect(self.db)) as db:
+                    for query in ["SELECT * FROM state_floor",
+                                  "SELECT rowid,* FROM worker_kv ORDER BY rowid",
+                                  "SELECT key,rowid FROM worker_kv ORDER BY worker,binding,key"]:
+                        self.assertEqual(db.execute(query).fetchall(), reference.execute(query).fetchall())
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
+    def test_batch_rollback(self):
+        self.invoke("late", 8)
+        self.assertFalse(self.log.exists())
+        self.reopen(False)
+        with self.paused(16, "batch"):
+            self.assertNotEqual(self.db.read_bytes(), self.base)
+        self.reopen(False)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE state_floor SET version=9223372036854775803")
+            db.commit()
+        before = self.db.read_bytes()
+        self.invoke("batch", 8)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertFalse(self.log.exists())
 
     def test_stock_owners(self):
         with closing(sqlite3.connect(self.db, isolation_level=None, timeout=0)) as db:

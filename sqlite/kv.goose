@@ -21,6 +21,7 @@ struct Mutation {
 struct IndexKey {
     identity: Key,
     rowid: i64,
+    slot: i64,
 }
 
 fn byte_less(a: const u8[:], b: const u8[:]) -> bool {
@@ -157,15 +158,18 @@ fn floor_covers(db: Database, root_page: i64, column: i64, floor: i64) -> bool {
 
 // The caller already verified the old index against the table. Locate one
 // insertion point in that order. Repack only if the free space is fragmented.
-fn insert_index(data: u8[:], keys: const IndexKey[:], item: IndexKey) -> const u8[:] {
+fn lower_bound(keys: const IndexKey[:], target: Key) -> i64 {
     var lo = 0;
     var hi = keys.len;
     while lo < hi {
         let mid = (lo + hi) / 2;
-        if key_less(keys[mid].identity, item.identity) { lo = mid + 1; }
+        if key_less(keys[mid].identity, target) { lo = mid + 1; }
         else { hi = mid; }
     }
-    if lo < keys.len && !key_less(item.identity, keys[lo].identity) { return "duplicate KV key"; }
+    return lo;
+}
+
+fn insert_index(data: u8[:], keys: const IndexKey[:], item: IndexKey, lo: i64) -> const u8[:] {
     var record: u8[>..] = [];
     index_record(record, item);
     let err = insert_leaf_at(data, 0, 0, record[..], lo);
@@ -184,23 +188,46 @@ fn insert_index(data: u8[:], keys: const IndexKey[:], item: IndexKey) -> const u
     return "";
 }
 
+// A compare-and-swap uses an exact persisted floor. DD reservations use
+// max(cached, persisted) under the writer lock and may skip rolled back IDs.
+struct Batch {
+    ops: const Mutation[:],
+    floor: i64,
+    exact: bool = false,
+}
+
+struct Cell {
+    rowid: i64,
+    payload: const u8[:],
+}
+
 fn stage_kv(tx: ChangeSet&, expected: i64, op: Mutation) -> const u8[:] {
+    let ops = [op];
+    return stage_batch(tx, Batch { ops: ops[..], floor: expected, exact: true });
+}
+
+fn stage_batch(tx: ChangeSet&, batch: Batch) -> const u8[:] {
     if tx.ready || tx.numbers.len != 0 { return "discard previous changes first"; }
-    let err = prepare_kv(tx, expected, op);
+    let err = prepare_batch(tx, batch);
     if err.len != 0 { discard(tx); return err; }
     bump_generation(tx);
     tx.ready = true;
     return "";
 }
 
-fn prepare_kv(tx: ChangeSet&, expected: i64, op: Mutation) -> const u8[:] {
-    let db = tx.db;
-    if !shard_layout(db) { return "unsupported shard layout"; }
+fn validate_mutation(op: Mutation) -> const u8[:] {
     let k = op.identity;
     if k.worker.len > 4096 || k.binding.len > 4096 || k.key.len > 4096
         || op.value.len > 4096 || op.encoding.len > 4096 { return "oversized field"; }
     if !valid_utf8(k.worker) || !valid_utf8(k.binding) || !valid_utf8(k.key)
         || !valid_utf8(op.encoding) { return "invalid UTF-8"; }
+    return "";
+}
+
+fn prepare_batch(tx: ChangeSet&, batch: Batch) -> const u8[:] {
+    if batch.ops.len == 0 || batch.ops.len > 256 { return "invalid batch size"; }
+    let db = tx.db;
+    if !shard_layout(db) { return "unsupported shard layout"; }
     var cur = Cursor { db: db, .. };
     var row = Row {};
     if start(cur, 2).len != 0 || binary::u16be(page(db, 2), 3) != 1 { return "bad floor"; }
@@ -209,12 +236,16 @@ fn prepare_kv(tx: ChangeSet&, expected: i64, op: Mutation) -> const u8[:] {
         || row.values[0].kind != Kind.Null || row.values[1].kind != Kind.Integer {
         return "bad floor";
     }
-    if expected < 0 || row.values[1].integer != expected { return "stale floor"; }
-    if expected == 9223372036854775807 { return "version exhausted"; }
+    let expected = row.values[1].integer;
+    if expected < 0 || batch.floor < 0 || (batch.exact && expected != batch.floor) {
+        return "stale floor";
+    }
+    let base = max(expected, batch.floor);
+    if base > 9223372036854775807 - batch.ops.len { return "version exhausted"; }
     if !floor_covers(db, 5, 7, expected) || !floor_covers(db, 7, 3, expected) {
         return "floor behind Memory";
     }
-    let version = expected + 1;
+    let version = base + batch.ops.len;
     var record: u8[>..] = [3, 0, positive_type(version)];
     positive_body(record, version);
     let floor_page = edit(tx, 2);
@@ -222,12 +253,11 @@ fn prepare_kv(tx: ChangeSet&, expected: i64, op: Mutation) -> const u8[:] {
     let floor_err = insert_leaf(floor_page, 0, 1, record[..]);
     if floor_err.len != 0 { return floor_err; }
 
-    let data = edit(tx, 3);
-    clear_leaf(data, 13);
+    let _ = edit(tx, 3);
     var arena: u8[>..] = [];
     var keys: IndexKey[>..] = [];
     var last = 0;
-    var replaced = false;
+    var cells: Cell[>..] = [];
     if start(cur, 3).len != 0 { return "bad KV root"; }
     loop {
         let more, issue = next(cur, row);
@@ -246,25 +276,43 @@ fn prepare_kv(tx: ChangeSet&, expected: i64, op: Mutation) -> const u8[:] {
         arena.append(row.payload[..]);
         let id = Key { worker: arena[p+v[0].start..p+v[0].end],
             binding: arena[p+v[1].start..p+v[1].end], key: arena[p+v[2].start..p+v[2].end] };
-        keys.push(IndexKey { identity: id, rowid: last });
-        if !key_less(k, id) && !key_less(id, k) {
-            replaced = true;
-            record.clear();
-            kv_record(record, op, version);
-            let err = insert_leaf(data, 0, last, record[..]);
-            if err.len != 0 { return err; }
-        } else {
-            let err = insert_leaf(data, 0, last, row.payload[..]);
-            if err.len != 0 { return err; }
-        }
+        keys.push(IndexKey { identity: id, rowid: last, slot: cells.len });
+        cells.push(Cell { rowid: last, payload: arena[p..] });
     }
     sort(keys[..]) { a, b => key_less(a.identity, b.identity) };
     if !check_index(page(db, 4), keys[..]) { return "inconsistent KV index"; }
-    if replaced { return ""; }
-    if last == 9223372036854775807 { return "rowid exhausted"; }
-    record.clear();
-    kv_record(record, op, version);
-    let insert_err = insert_leaf(data, 0, last + 1, record[..]);
-    if insert_err.len != 0 { return insert_err; }
-    return insert_index(edit(tx, 4), keys[..], IndexKey { identity: k, rowid: last + 1 });
+
+    // Preserve rowids across repeated writes. Each successful operation
+    // consumes a version, including tombstones later overwritten in this group.
+    for op, i in batch.ops {
+        let invalid = validate_mutation(op);
+        if invalid.len != 0 { return invalid; }
+        let k = op.identity;
+        let pos = lower_bound(keys[..], k);
+        if pos == keys.len || key_less(k, keys[pos].identity) {
+            if last == 9223372036854775807 { return "rowid exhausted"; }
+            last += 1;
+            let item = IndexKey { identity: k, rowid: last, slot: cells.len };
+            let issue = insert_index(edit(tx, 4), keys[..], item, pos);
+            if issue.len != 0 { return issue; }
+            keys.push(item);
+            var j = keys.len - 1;
+            while j > pos { keys[j] = keys[j-1]; j -= 1; }
+            keys[pos] = item;
+            cells.push(Cell { rowid: last, payload: "" });
+        }
+        record.clear();
+        kv_record(record, op, base + i + 1);
+        if record.len > PAGE_SIZE - 35 { return "record needs overflow pages"; }
+        let off = arena.len;
+        arena.append(record[..]);
+        cells[keys[pos].slot].payload = arena[off..];
+    }
+    let data = edit(tx, 3);
+    clear_leaf(data, 13);
+    for cell in cells {
+        let err = insert_leaf(data, 0, cell.rowid, cell.payload);
+        if err.len != 0 { return err; }
+    }
+    return "";
 }

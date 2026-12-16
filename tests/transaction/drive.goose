@@ -111,8 +111,10 @@ fn main() {
     }
     let op = sqlite::Mutation { identity: sqlite::Key { worker: "w", binding: "b", key: "k" },
         value: "candidate", encoding: "text", .. };
+    let ops = [op];
+    let batch = sqlite::Batch { ops: ops[..], floor: 0, exact: true };
     let rc = if argv[1] == "recover" { sqlite::recover(disk) }
-        else { sqlite::commit_kv(disk, 0, op, 123456) };
+        else { sqlite::commit_batch(disk, batch, 123456) };
     print(status(rc));
     if !write_file("visible.db", disk.data[..]) || !write_file("synced.db", disk.stable[..])
         || (disk.linked && !write_file("visible.db-journal", disk.log[..]))

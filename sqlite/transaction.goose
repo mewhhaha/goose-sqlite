@@ -75,7 +75,7 @@ fn write_locked<S>(s: S&, tx: const ChangeSet&, nonce: u32) -> Outcome {
     return finalize_delete(s, Outcome.Committed);
 }
 
-fn prepare_locked<S>(s: S&, expected: i64, op: Mutation, nonce: u32) -> Outcome {
+fn prepare_locked<S>(s: S&, batch: Batch, nonce: u32) -> Outcome {
     let shared = s.step(Step.Shared, 0, "");
     if shared != Io.Ok { return lock_result(shared); }
     let inspect = s.step(Step.Inspect, 0, "");
@@ -87,12 +87,12 @@ fn prepare_locked<S>(s: S&, expected: i64, op: Mutation, nonce: u32) -> Outcome 
     let db, err = open(original[..]);
     if err.len != 0 { return Outcome.Rejected; }
     var tx = ChangeSet { db: db, .. };
-    if stage_kv(tx, expected, op).len != 0 { return Outcome.Rejected; }
+    if stage_batch(tx, batch).len != 0 { return Outcome.Rejected; }
     return write_locked(s, tx, nonce);
 }
 
-fn commit_kv<S>(s: S&, expected: i64, op: Mutation, nonce: u32) -> Outcome {
-    let result = prepare_locked(s, expected, op, nonce);
+fn commit_batch<S>(s: S&, batch: Batch, nonce: u32) -> Outcome {
+    let result = prepare_locked(s, batch, nonce);
     return release(s, result);
 }
 
