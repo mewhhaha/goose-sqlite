@@ -270,3 +270,12 @@ These are process and syscall tests on disposable local files. They do not estab
 | TestPager.test_index_limits | Fill four long promoted entries, refuse another divider, preserve index bytes on value replacement and reject shared, duplicated and damaged child or divider cells. |
 | TestLinuxIO.test_index_growth | Stock fills the PK leaf to three unused bytes. Split from 14 to 16 pages on the same inode. Check journal membership, stock and Goose reopen around nine kill points, short capacity, write and sync failures, failure to truncate and successful retry. |
 | TestTransaction.test_index_torn | Tear each of eight page writes including both new index leaves. Require rollback to the exact stock original with both engines. |
+
+## WAL append encoding · partial B2 and B6
+
+Both profiles run `tests/gate.py wal-append`. [The encoder](sqlite/wal_append.goose) takes a prepared fixed-size pager change set and an existing committed WAL prefix. The caller must supply the matching snapshot. Restrict the result to 4096-byte pages and 4062 frames in region zero. The [fixture driver](tests/linux/wal_write.goose) in encode mode emits only the suffix. It never edits either input.
+
+- [test_recovery](tests/wal_append.py) creates a routed KV insert at floor 4 on the stock DD fixture. A stock SQL transaction on a recovered twin supplies the expected rows. Independently recompute both checksum orders. Require floor, table, PK and page-one frames, unchanged salts and exactly one commit marker. For both orders, stock SQLite alone rebuilds SHM on fresh copies at seven cuts per frame and after corruption in each frame. Verify schema, typed rows and rowids across all six tables, forced PK lookup and integrity. Only a complete valid commit exposes floor 5.
+- **test_refuse** requires no suffix for a damaged prefix, uncommitted frames, stale salt tail, partial frame or stale floor.
+
+Detached recovery establishes the on-disk boundary. It provides no evidence for locking, synchronization or shared index publication.
