@@ -4,6 +4,8 @@ A pure-Goose library for scanning offline SQLite 3 images and creating new image
 
 There is no in-place editing, SQL executor, locking or crash recovery. Use disposable fixtures or consistent offline snapshots only. Never point it at a live database or rely on it for production data.
 
+See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification harness. Run `./scripts/check.sh fast` or `./scripts/check.sh release` on Debian 13 x86-64. Both include the separate DD reference tests and benchmarks. The DD replacement gate is blocked.
+
 ## Try it
 
 On Linux x86-64, use Bash, curl, tar, sha256sum and a recent glibc (tested on Debian 13). The script fetches and verifies the pinned releases of [goosew v2026.6-2](https://github.com/mewhhaha/goose-to-wasm/releases/tag/v2026.6-2) and [wtime-aot v0.14.0](https://github.com/mewhhaha/wtime/releases/tag/v0.14.0). Set `GOOSEW` and `WTIME_AOT` to local executables to skip downloads. Stock `sqlite3` and Python 3 are for fixture generation and verification.

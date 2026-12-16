@@ -29,4 +29,4 @@ cat tests/dd/transport.goose "$stage/open.goose" > "$src/sqlite/host.goose"
 cp tests/dd/consumer.goose "$src/consumer.goose"
 "$goosew" "$src/consumer.goose" --target wasm-direct "${1:--O2}" -o out/dd.wasm
 "$aot" out/dd.wasm --backend x64 -o out/dd-consumer
-timeout 60 /usr/bin/python3 tests/dd_oracle.py
+timeout 60 /usr/bin/python3 -B tests/gate.py reference

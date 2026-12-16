@@ -52,3 +52,20 @@ In a temporary source copy the harness removes the asynchronous worker entry poi
 | test_process_kill_and_legacy_reopen | B6 · kill an independent stock writer before/after commit and reopen in stock SQLite. No simulated device faults or candidate recovery. |
 
 B7 and Goose creation of indexed DD shards remain blocked. The transport cannot demonstrate either behavior.
+
+## Reproduce both profiles
+
+Run `./scripts/check.sh fast` and `./scripts/check.sh release` from a clean checkout. Both verify downloaded archives, build the reader, writer and embedding example, run Gate A and the separate stock reference trace, and measure the CLI. The fast profile uses -O0 with debug checks for the library CLI and example. Release uses -O2. Both use direct Wasm followed by native wtime-aot x64. The manifest in [tests/gate.py](tests/gate.py) fails on missing tests, skips and expected failures. A changed DD probe failure also stops the run.
+
+The independent `./scripts/check.sh replacement` gate exits **2 (blocked)**. It must remain nonzero until a candidate exercises B1–B7. Never use the stock tests as a successful replacement result.
+
+### Initial measurement
+
+[tests/metrics.py](tests/metrics.py) records JSON in out/metrics-PROFILE.json. Each compiler stage runs five times with a new cache directory, new paths and no daemon. Cold refers to compiler caches. The OS file cache may be warm. No network or archive extraction is timed. Workloads include process startup, stdin and captured stdout, with medians over 11 runs. This sample is for Linux x86-64, glibc 2.41, one shared Cloud machine. It sets no performance threshold or cross-platform claim.
+
+| Profile | goosew ms | wtime-aot ms | Scan 4,001 rows ms | Create 100 rows ms | Wasm / ELF bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fast | 33.269 | 14.343 | 6.790 | 0.400 | 61,476 / 138,872 |
+| Release | 31.213 | 17.741 | 6.653 | 0.384 | 83,513 / 171,544 |
+
+The scan uses the 588,288-byte test fixture and checks 4,001 output lines (782,826 bytes here). Creation uses 100 ascending keys, five-byte labels and two-byte blobs, producing 8,192 bytes. These figures include serialization and are independent of the DD reference process.

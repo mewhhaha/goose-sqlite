@@ -1,0 +1,48 @@
+"""Fail closed on missing tests, skips, expected failures or a blocked candidate."""
+import importlib
+import sys
+import unittest
+
+REQUIRED = {
+    "offline": ("test", {
+        "TestReader": """dd_and_all_serial_types page_sizes_and_wide_header overflow_boundaries
+                         unsupported_images_and_values headers record_errors cycles_and_truncated_links""",
+        "TestWriter": """goose_to_sqlite_and_back sqlite_to_goose_to_new_image capacity
+                         invalid_arguments_emit_no_image""",
+    }),
+    "reference": ("dd_oracle", {
+        "StockContract": """dd_operations backup_snapshot busy_rollback_and_retry
+                            process_kill_and_legacy_reopen""",
+    }),
+}
+
+
+def flatten(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from flatten(item)
+        else:
+            yield item.id()
+
+
+def main(gate):
+    if gate == "replacement":
+        print("BLOCKED B1–B7 · no durable Goose DD backend, crash campaign or opt-in cutover.")
+        return 2
+    module, groups = REQUIRED[gate]
+    required = {f"{module}.{group}.test_{name}" for group, names in groups.items()
+                for name in names.split()}
+    suite = unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(module))
+    ids = set(flatten(suite))
+    if required - ids:
+        raise SystemExit(f"Missing tests: {sorted(required - ids)}")
+    print("Running", gate, "gate", flush=True)
+    report = unittest.TextTestRunner(verbosity=2).run(suite)
+    if (not report.wasSuccessful() or report.skipped or report.expectedFailures
+            or report.testsRun != len(ids)):
+        raise SystemExit("Incomplete or failing test gate")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))

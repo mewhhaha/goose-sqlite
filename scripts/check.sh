@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+unset GOOSEW WTIME_AOT
+case "${1:-release}" in
+    fast) opt=-O0; flags=(-O0 --debug) ;;
+    release) opt=-O2; flags=(-O2) ;;
+    replacement) exec /usr/bin/python3 -B tests/gate.py replacement ;;
+    *) echo 'usage: scripts/check.sh [fast|release|replacement]' >&2; exit 2 ;;
+esac
+./build.sh "${flags[@]}"
+source scripts/reference.sh
+timeout 90 /usr/bin/python3 -B tests/gate.py offline
+echo "PASS · Gate A offline images"
+./scripts/dd.sh "$opt"
+echo 'REFERENCE ONLY · Gate B DD replacement remains BLOCKED'
+/usr/bin/python3 -B tests/metrics.py "${1:-release}"
