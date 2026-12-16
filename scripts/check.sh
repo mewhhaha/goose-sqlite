@@ -13,6 +13,8 @@ source scripts/reference.sh
 timeout 90 /usr/bin/python3 -B tests/pager_probe.py
 timeout 90 /usr/bin/python3 -B tests/gate.py offline
 echo "PASS · Gate A offline images"
+./scripts/faults.sh "${flags[@]}"
+timeout 90 /usr/bin/python3 -B tests/gate.py transaction
 ./scripts/dd.sh "$opt"
 echo 'REFERENCE ONLY · Gate B DD replacement remains BLOCKED'
 /usr/bin/python3 -B tests/metrics.py "${1:-release}"

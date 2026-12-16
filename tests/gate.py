@@ -4,6 +4,9 @@ import sys
 import unittest
 
 REQUIRED = {
+    "transaction": ("transaction_test", {
+        "TestTransaction": "commit_and_busy every_commit_cut recovery_cuts",
+    }),
     "offline": ("test", {
         "TestPager": "kv_index_and_floor stock_round_trip stock_hot_journal_recovery stock_spill_replay bad_journal rejected_changes",
         "TestReader": """dd_and_all_serial_types page_sizes_and_wide_header overflow_boundaries

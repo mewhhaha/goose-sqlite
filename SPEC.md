@@ -80,3 +80,7 @@ The independent `./scripts/check.sh replacement` gate exits **2 (blocked)**. It 
 The scan uses the 588,288-byte test fixture and checks 4,001 output lines (782,826 bytes here). Creation uses 100 ascending keys, five-byte labels and two-byte blobs, producing 8,192 bytes. These figures include serialization and are independent of the DD reference process.
 
 The [pager plan and direct backend probes](PAGER.md) define the host capability boundary for B5–B7. Both CI profiles check the blocker diagnostics.
+
+## Coordinator test boundary
+
+Both `scripts/check.sh` profiles run the transaction model separately, compiling the coordinator and test disk through direct memory64 Wasm and wtime-aot x64. [TestTransaction](tests/transaction_test.py) requires commit_and_busy, every_commit_cut and recovery_cuts. The harness injects 48 commit faults and 34 recovery faults. A stock SQLite connection independently reopens each visible and synchronized capture. This exercises the candidate's ordering and recovery logic. B5/B6 require real interprocess locks and durability tests before deployment. See [the driver contract](PAGER.md#rollback-coordinator).
