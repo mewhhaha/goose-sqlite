@@ -75,8 +75,8 @@ The independent `./scripts/check.sh replacement` gate exits **2 (blocked)**. It 
 
 | Profile | goosew ms | wtime-aot ms | Scan 4,001 rows ms | Create 100 rows ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fast | 53.748 | 30.514 | 6.901 | 0.434 | 157,793 / 381,176 |
-| Release | 40.577 | 36.063 | 7.075 | 0.408 | 212,936 / 504,920 |
+| Fast | 39.799 | 28.816 | 7.262 | 0.425 | 157,793 / 381,176 |
+| Release | 41.099 | 35.073 | 7.180 | 0.373 | 212,936 / 504,920 |
 
 The scan uses the 588,288-byte test fixture and checks 4,001 output lines (782,826 bytes here). Creation uses 100 ascending keys, five-byte labels and two-byte blobs, producing 8,192 bytes. These figures include serialization and are independent of the DD reference process.
 
@@ -122,8 +122,9 @@ This is a test-only source integration with synchronous KV entry points on an ex
 
 ### DD contention and reservation · partial B5
 
-The DD test adapter acquires RESERVED at group begin, copies inputs through finish and releases all locks on failure. A competing writer releases SHARED before waiting, then reopens and checks the persisted floor. An upgrade to EXCLUSIVE retains PENDING to prevent reader starvation of the writer. Reads and initial writer acquisition have separate bounded waits from the upgrade. The low-level pager remains nonblocking by default.
+The DD test adapter acquires RESERVED at group begin, copies inputs through finish and releases all locks on failure. A competing writer releases SHARED before waiting, then reopens and checks the persisted floor. Both PENDING and EXCLUSIVE acquisition share one upgrade budget. Once acquired, PENDING prevents incoming readers from starving the writer. Reads and initial writer acquisition have separate bounded waits from the upgrade. The low-level pager remains nonblocking by default.
 
+- **test_pending_window** holds an arriving reader’s shared lock on the PENDING byte. Require a traced busy result and sleep before journal creation, then one successful put after release, with exact floor, value and integrity.
 - **test_busy_schedule** traces a pinned stock CLI locked out of BEGIN IMMEDIATE with its 500 ms busy timeout. Compare the exact nanosleep requests from the candidate against eight copies of that independent sequence with 5, 10, 15, 20, 25, 30 and 35 ms between attempts per DD. Require no writes after exhaustion. Inject an actual fcntl EIO and require zero retry sleeps and unchanged bytes.
 - **test_reserve_and_upgrade** holds a stock writer, waits for a candidate lock conflict, advances the persisted version to 20 and releases. While the candidate holds RESERVED a new stock writer must fail and a reader must see the previous committed value. Observe a blocked upgrade before releasing the reader, then require exactly revision 21 and passing integrity.
 - **test_mixed_writers** starts four independent candidate writer streams and four stock SQLite streams at a barrier. Require 40 successful commits from initial floor 4, distinct stock reservations and the exact final floor, row version, winning value and stock integrity on reopen.
@@ -158,8 +159,8 @@ Both profiles require binutils readelf and [state_metrics.py](tests/state_metric
 
 | Linux x86-64 sample | Cold build ms | KV put ms | Memory trace ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Fast | 1777.324 | 3.368 | 7.602 | 335,828 / 1,071,796 |
-| Release | 2182.190 | 3.322 | 7.424 | 537,255 / 1,669,668 |
+| Fast | 1977.237 | 3.355 | 7.484 | 336,214 / 1,071,796 |
+| Release | 2275.843 | 3.324 | 7.458 | 538,115 / 1,669,668 |
 
 These shared-machine measurements do not establish sustained throughput, tail latency or performance on physical disks.
 

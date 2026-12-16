@@ -593,3 +593,35 @@ class CandidateContract(unittest.TestCase):
         restored = self.contents(self.db)
         self.assertEqual(restored["worker_kv"][1:],expected["worker_kv"][1:])
         self.assertEqual(restored["state_floor"],[(1,1,floor+1)])
+
+    def test_pending_window(self):
+        # Freeze an arriving reader between its shared PENDING-byte lock
+        # and acquisition of the SHARED range. A reserved writer may wait.
+        import fcntl
+        path = self.snapshot()
+        self.close_stock()
+        trace = self.root/"pending.trace"
+        cmd = ["strace","-qq","-o",trace,"-e","trace=fcntl,nanosleep",
+               oracle.ROOT/"out/state-candidate","--allow-files",".","--","put"]
+        with path.open("rb") as reader:
+            fcntl.lockf(reader,fcntl.LOCK_SH,1,0x40000000)
+            with subprocess.Popen(cmd, cwd=path.parent,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+                try:
+                    until = time.monotonic()+3
+                    while time.monotonic()<until and p.poll() is None:
+                        if trace.exists() and "nanosleep(" in trace.read_text():
+                            break
+                        time.sleep(.005)
+                    events = trace.read_text()
+                    self.assertRegex(events,r"F_WRLCK.*l_start=1073741824,.*= -1 EAGAIN")
+                    self.assertIn("nanosleep(",events)
+                    self.assertFalse(path.with_suffix(".db-journal").exists())
+                finally:
+                    fcntl.lockf(reader,fcntl.LOCK_UN,1,0x40000000)
+                self.assertEqual(p.communicate(timeout=5),(b"",b""))
+                self.assertEqual(p.returncode,0)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT version FROM state_floor").fetchall(),[(5,)])
+            self.assertEqual(db.execute("SELECT value,version FROM worker_kv").fetchall(),[(b"winner",5)])
+            self.contents(db)

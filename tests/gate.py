@@ -8,7 +8,7 @@ REQUIRED = {
     "wal-append": ("wal_append", {"TestAppend": "recovery refuse"}),
     "wal-reader": ("wal_live", {"TestLiveReader": "dd_checkpoint killed_reader spill detached assign allocated_checkpoint assignment_faults assignment_race database_only zero_busy zero_race zero_damage"}),
     "wal-copy": ("wal", {"TestWal": "prefixes reuse damage opposite_endian dd_spill"}),
-    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group index_trace group group_outer_failure cache cache_cut cache_renewal memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade mixed_writers"}),
+    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group index_trace group group_outer_failure cache cache_cut cache_renewal memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade pending_window mixed_writers"}),
     "linux": ("linux_io", {
         "TestLinuxIO": """commit batch batch_rollback stock_owners goose_owners kill_reopen interrupted_recovery
                           killed_stock_writer refusals kernel_faults extension extension_cuts extension_faults stock_extension_replay index_growth""",

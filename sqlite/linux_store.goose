@@ -11,6 +11,7 @@ struct Files {
     name: u8[247] = [0; 247],
     length: i64 = 0,
     wait_for_readers: bool = false,
+    upgrade_wait: BusyWait = BusyWait {},
     dir: linux::Directory = linux::Directory {},
     db: linux::File = linux::File {},
     undo: linux::File = linux::File {},
@@ -27,6 +28,7 @@ fn close_files(f: Files&) -> sqlite::Io {
 
 fn open_files(f: Files&, name: const u8[:] = "shard.db") -> bool {
     if f.dir.handle != 0 || name.len > f.name.len || !linux::leaf(name) { return false; }
+    f.upgrade_wait = BusyWait {};
     f.length = name.len;
     copy_from(f.name[..f.length], name);
     if linux::directory(".", f.dir) < 0 || linux::open_file(f.dir, f.name[..f.length], f.db) < 0
@@ -133,19 +135,20 @@ fn retry(w: BusyWait&) -> bool {
     return true;
 }
 
-fn upgrade(f: Files&) -> sqlite::Io {
-    var wait = BusyWait {};
+// A reader briefly owns the PENDING byte shared while entering. Both
+// conflicts during promotion draw from a single bounded wait budget.
+fn upgrade(f: Files&, offset: i64, length: i64) -> sqlite::Io {
     loop {
-        let rc = lock_result(linux::lock_exclusive(f.db, 0x40000002, 510));
-        if rc != sqlite::Io.Busy || !f.wait_for_readers || !retry(wait) { return rc; }
+        let rc = lock_result(linux::lock_exclusive(f.db, offset, length));
+        if rc != sqlite::Io.Busy || !f.wait_for_readers || !retry(f.upgrade_wait) { return rc; }
     }
 }
 
 fn step(f: Files&, op: sqlite::Step, offset: i64, data: const u8[:]) -> sqlite::Io {
     if op == sqlite::Step.Shared { return shared(f); }
     if op == sqlite::Step.Reserved { return lock_result(linux::lock_exclusive(f.db, 0x40000001, 1)); }
-    if op == sqlite::Step.Pending { return lock_result(linux::lock_exclusive(f.db, 0x40000000, 1)); }
-    if op == sqlite::Step.Exclusive { return upgrade(f); }
+    if op == sqlite::Step.Pending { return upgrade(f, 0x40000000, 1); }
+    if op == sqlite::Step.Exclusive { return upgrade(f, 0x40000002, 510); }
     if op == sqlite::Step.Inspect { return inspect_files(f); }
     if op == sqlite::Step.Revalidate {
         var current: u8[>..] = [];
