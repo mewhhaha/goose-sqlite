@@ -4,6 +4,9 @@ import sys
 import unittest
 
 REQUIRED = {
+    "kernel-oracle": ("locks", {
+        "TestKernelOracle": "writer_and_pending stock_reader_prevents_upgrade",
+    }),
     "transaction": ("transaction_test", {
         "TestTransaction": "commit_and_busy every_commit_cut recovery_cuts",
     }),
