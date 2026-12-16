@@ -60,7 +60,7 @@ In a temporary source copy the harness removes the asynchronous worker entry poi
 | test_busy_rollback_and_retry | B5 · stock busy result with a competing connection, previous committed read and successful retry. DD retry scheduling remains unverified. |
 | test_process_kill_and_legacy_reopen | B6 · kill an independent stock writer before/after commit and reopen in stock SQLite. No simulated device faults or candidate recovery. |
 
-Only the offline KV primary index has candidate mutation coverage. Live transactions and all Memory index updates still use stock SQLite. B7 remains blocked.
+Candidate KV transactions are restricted to the fixed rollback fixture below. DD native transactions and Memory index updates still use stock SQLite. B7 remains blocked.
 
 ## Reproduce both profiles
 
@@ -83,6 +83,21 @@ The [pager plan and direct backend probes](PAGER.md) define the host capability 
 
 ## Coordinator test boundary
 
-Both `scripts/check.sh` profiles run the transaction model separately, compiling the coordinator and test disk through direct memory64 Wasm and wtime-aot x64. [TestTransaction](tests/transaction_test.py) requires commit_and_busy, every_commit_cut and recovery_cuts. The harness injects 48 commit faults and 34 recovery faults. A stock SQLite connection independently reopens each visible and synchronized capture. This exercises the candidate's ordering and recovery logic. B5/B6 require real interprocess locks and durability tests before deployment. See [the driver contract](PAGER.md#rollback-coordinator).
+Both `scripts/check.sh` profiles run the transaction model separately, compiling the coordinator and test disk through direct memory64 Wasm and wtime-aot x64. [TestTransaction](tests/transaction_test.py) requires commit_and_busy, every_commit_cut and recovery_cuts. The harness injects 48 commit faults and 34 recovery faults. A stock SQLite connection independently reopens each visible and synchronized capture. This exercises the candidate's ordering and recovery logic. The Linux tests below cover a subset of B5/B6. See [the driver contract](PAGER.md#rollback-coordinator).
 
 The separate [kernel lock oracle](tests/locks.py) holds Linux POSIX byte locks while independent stock SQLite processes try reads and BEGIN IMMEDIATE, and reverses roles for an existing reader. It verifies reserved-writer coexistence, pending-reader exclusion, busy and upgrade after release on a disposable rollback database. The byte ranges are PENDING at 0x40000000, RESERVED at the next byte and 510 SHARED bytes immediately after that. This baseline exercises the kernel and SQLite, not the Goose storage driver.
+
+
+## Linux rollback candidate · partial B3, B5 and B6
+
+Both profiles build [the same coordinator against goose-linux](PAGER.md#linux-rollback-fixtures) and require [TestLinuxIO](tests/linux_io.py). Run on Linux x86-64 with strace and child tracing enabled. No manual setup of database files is needed.
+
+| Test | Required observation |
+| --- | --- |
+| commit, refusals | One fixed KV insert and floor update, stable inode, stale floor rejection, exact stock typed rows, integrity, stock update and Goose reread. Reject WAL/SHM sidecars, malformed recovery inputs and symlinks. |
+| stock_owners, goose_owners | Stock reader, RESERVED writer, active journal, PENDING and EXCLUSIVE interference in separate processes. No takeover of a live journal. Retry after release. |
+| kill_reopen, interrupted_recovery | SIGKILL at ten commit boundaries from header publication to directory sync. Stock recovers the original bytes before unlink and retains the new bytes after unlink. A second Goose process resumes a killed recovery. |
+| killed_stock_writer | Kill a stock CLI after a multi-segment spill. Goose alone recovers the original file before SQLite reopens and checks integrity. |
+| kernel_faults | Inject fcntl EIO, pread64 EINTR, pwrite64 ENOSPC, unlinkat EIO and EIO at each of five fsync calls. Require no success acknowledgement and independently reopen. |
+
+The driver does not implement DD retry scheduling, automatic recovery of cold sidecars, growth, truncation, WAL or a production VFS. B7 stays blocked. A successful Linux test is scoped to these exact operations.

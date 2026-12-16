@@ -15,6 +15,8 @@ timeout 90 /usr/bin/python3 -B tests/gate.py offline
 echo "PASS · Gate A offline images"
 ./scripts/faults.sh "${flags[@]}"
 timeout 90 /usr/bin/python3 -B tests/gate.py transaction
+./scripts/linux.sh "$opt"
+timeout 90 /usr/bin/python3 -B tests/gate.py linux
 echo "REFERENCE ONLY · POSIX lock oracle vs separate SQLite processes"
 timeout 30 /usr/bin/python3 -B tests/gate.py kernel-oracle
 ./scripts/dd.sh "$opt"

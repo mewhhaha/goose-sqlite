@@ -2,9 +2,9 @@
 
 A pure-Goose library for scanning offline SQLite 3 images and creating new images with fixed schemas. The library uses the Goose standard library and has no SQLite binding. The CLI compiles through WebAssembly to a standalone Linux executable.
 
-There is no in-place editing, SQL executor, locking or live crash recovery. Use disposable fixtures or consistent offline snapshots only. Never point it at a live database or rely on it for production data.
+The CLI remains offline. A separate Linux test driver performs in-place rollback-mode KV commits and recovery on fixed disposable shards. SQL execution and WAL are unsupported. Use disposable fixtures or consistent offline snapshots only. Never point it at a live database or rely on it for production data.
 
-See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification harness. Run `./scripts/check.sh fast` or `./scripts/check.sh release` on Debian 13 x86-64. Both include the separate DD reference tests and benchmarks. The DD replacement gate is blocked.
+See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification harness. Run `./scripts/check.sh fast` or `./scripts/check.sh release` on Debian 13 x86-64. Both require strace for the Linux fault tests and include separate DD reference tests and benchmarks. The DD replacement gate is blocked.
 
 ## Try it
 
@@ -68,7 +68,7 @@ out/goose-sqlite create-shard |
 
 The arguments after `image` are the expected state floor, worker, binding, key, encoding and hexadecimal value. Omit both encoding and value to stage a DD tombstone. The caller selects the correct shard. A successful operation increments the floor once, preserves an existing rowid or inserts a new composite primary key, and updates the generation. The floor precondition detects a mismatched snapshot only. It cannot serialize concurrent writers.
 
-Only use complete, independently integrity-checked disposable snapshots with the fixed layout in [SPEC.md](SPEC.md). Live publication, locking and durability remain blocked. The test-only `stage-kv journal` variant exports preimages for the same operation. The separate replay example verifies the reverse direction with a stock-generated journal on disposable copies. See the [pager design](PAGER.md) for pairing constraints and fault tests.
+Only use complete, independently integrity-checked disposable snapshots with the fixed layout in [SPEC.md](SPEC.md). The separate Linux fixture driver tests publication, locking and recovery within its narrow scope. The test-only `stage-kv journal` variant exports preimages for the same operation. The separate replay example verifies the reverse direction with a stock-generated journal on disposable copies. See the [pager design](PAGER.md) for pairing constraints and fault tests.
 
 ## Embed in Goose
 

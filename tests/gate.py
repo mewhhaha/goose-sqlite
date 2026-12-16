@@ -4,6 +4,10 @@ import sys
 import unittest
 
 REQUIRED = {
+    "linux": ("linux_io", {
+        "TestLinuxIO": """commit stock_owners goose_owners kill_reopen interrupted_recovery
+                          killed_stock_writer refusals kernel_faults""",
+    }),
     "kernel-oracle": ("locks", {
         "TestKernelOracle": "writer_and_pending stock_reader_prevents_upgrade",
     }),

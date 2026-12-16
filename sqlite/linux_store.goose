@@ -1,0 +1,136 @@
+// One owned open file description per connection, one trusted disposable
+// directory per shard. The directory must not be renamed or aliased.
+namespace pager_linux;
+import sqlite.transaction;
+import linux.file;
+import linux.fd;
+import linux.lock;
+
+struct Files {
+    dir: linux::Directory = linux::Directory {},
+    db: linux::File = linux::File {},
+    undo: linux::File = linux::File {},
+    identity: linux::FileStat = linux::FileStat {},
+}
+
+fn close_files(f: Files&) -> sqlite::Io {
+    var failed = false;
+    if f.undo.handle != 0 && linux::close(f.undo) < 0 { failed = true; }
+    if f.db.handle != 0 && linux::close(f.db) < 0 { failed = true; }
+    if f.dir.handle != 0 && linux::close(f.dir) < 0 { failed = true; }
+    return if failed { sqlite::Io.Error } else { sqlite::Io.Ok };
+}
+
+fn open_files(f: Files&) -> bool {
+    if linux::directory(".", f.dir) < 0 || linux::open_file(f.dir, "shard.db", f.db) < 0
+        || linux::stat(f.db, f.identity) < 0 || f.identity.size != 12 * 4096 {
+        let _ = close_files(f);
+        return false;
+    }
+    return true;
+}
+
+fn absent(f: const Files&, name: const u8[:]) -> bool {
+    var file = linux::File {};
+    let rc = linux::open_file(f.dir, name, file);
+    if rc == 0 { let _ = linux::close(file); }
+    return rc == -2;
+}
+
+fn current_name(f: const Files&) -> bool {
+    var named = linux::File {};
+    if linux::open_file(f.dir, "shard.db", named) < 0 { return false; }
+    var info = linux::FileStat {};
+    let rc = linux::stat(named, info);
+    return linux::close(named) == 0 && rc == 0
+        && info.device == f.identity.device && info.inode == f.identity.inode;
+}
+
+fn lock_result(rc: i64) -> sqlite::Io {
+    if linux::lock_busy(rc) { return sqlite::Io.Busy; }
+    return result(rc);
+}
+
+fn shared(f: Files&) -> sqlite::Io {
+    let pending = linux::lock_shared(f.db, 0x40000000, 1);
+    if pending != 0 { return lock_result(pending); }
+    let rc = linux::lock_shared(f.db, 0x40000002, 510);
+    if linux::unlock(f.db, 0x40000000, 1) != 0 { return sqlite::Io.Error; }
+    return lock_result(rc);
+}
+
+fn inspect_files(f: Files&) -> sqlite::Io {
+    if !absent(f, "shard.db-wal") || !absent(f, "shard.db-shm") { return sqlite::Io.Error; }
+    if !current_name(f) { return sqlite::Io.Error; }
+    let active = linux::lock_conflict(f.db, 0x40000001, 1);
+    if active < 0 { return sqlite::Io.Error; }
+    if active > 0 { return sqlite::Io.Busy; }
+    // Recovery must reopen the named journal under EXCLUSIVE.
+    if f.undo.handle != 0 && linux::close(f.undo) < 0 { return sqlite::Io.Error; }
+    let rc = linux::open_file(f.dir, "shard.db-journal", f.undo);
+    if rc == -2 { return sqlite::Io.Ok; }
+    if rc < 0 { return sqlite::Io.Error; }
+    return sqlite::Io.JournalPresent;
+}
+
+fn load(file: const linux::File&, size: i64, out: u8[>..]&) -> sqlite::Io {
+    var info = linux::FileStat {};
+    if out.len != 0 || linux::stat(file, info) != 0 || info.size < 1 || info.size > 160000
+        || (size > 0 && size != info.size) { return sqlite::Io.Error; }
+    for i in info.size { out.push(0); }
+    let n, rc = linux::read_at(file, 0, out[..]);
+    return if rc == 0 && n == info.size { sqlite::Io.Ok } else { sqlite::Io.Error };
+}
+
+fn exact(file: const linux::File&, pos: i64, data: const u8[:]) -> sqlite::Io {
+    let n, rc = linux::write_at(file, pos, data);
+    return if rc == 0 && n == data.len { sqlite::Io.Ok } else { sqlite::Io.Error };
+}
+
+fn result(rc: i64) -> sqlite::Io {
+    return if rc == 0 { sqlite::Io.Ok } else { sqlite::Io.Error };
+}
+
+fn step(f: Files&, op: sqlite::Step, offset: i64, data: const u8[:]) -> sqlite::Io {
+    if op == sqlite::Step.Shared { return shared(f); }
+    if op == sqlite::Step.Reserved { return lock_result(linux::lock_exclusive(f.db, 0x40000001, 1)); }
+    if op == sqlite::Step.Pending { return lock_result(linux::lock_exclusive(f.db, 0x40000000, 1)); }
+    if op == sqlite::Step.Exclusive { return lock_result(linux::lock_exclusive(f.db, 0x40000002, 510)); }
+    if op == sqlite::Step.Inspect { return inspect_files(f); }
+    if op == sqlite::Step.Revalidate {
+        var current: u8[>..] = [];
+        if load(f.db, 12*4096, current) != sqlite::Io.Ok || data != current[..] {
+            return sqlite::Io.Error;
+        }
+        return inspect_files(f);
+    }
+    if op == sqlite::Step.CreateJournal {
+        return result(linux::open_file(f.dir, "shard.db-journal", f.undo, true));
+    }
+    if op == sqlite::Step.WritePreimages || op == sqlite::Step.PublishHeader {
+        return exact(f.undo, offset, data);
+    }
+    if op == sqlite::Step.SyncPreimages || op == sqlite::Step.SyncJournal {
+        return result(linux::sync(f.undo));
+    }
+    if op == sqlite::Step.SyncCreated || op == sqlite::Step.SyncDeleted {
+        return result(linux::sync(f.dir));
+    }
+    if op == sqlite::Step.WritePage { return exact(f.db, offset, data); }
+    if op == sqlite::Step.SyncDatabase { return result(linux::sync(f.db)); }
+    if op == sqlite::Step.UnlinkJournal {
+        if linux::close(f.undo) < 0 { return sqlite::Io.Error; }
+        return result(linux::unlink(f.dir, "shard.db-journal"));
+    }
+    if op == sqlite::Step.Release { return close_files(f); }
+    return sqlite::Io.Error;
+}
+
+
+fn read_base(f: Files&, out: u8[>..]&) -> sqlite::Io {
+    return load(f.db, 49152, out);
+}
+
+fn read_journal(f: Files&, out: u8[>..]&) -> sqlite::Io {
+    return load(f.undo, 0, out);
+}

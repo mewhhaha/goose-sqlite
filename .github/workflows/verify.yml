@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   verify:
-    name: Offline and stock reference (${{ matrix.profile }})
+    name: Offline, Linux rollback and stock reference (${{ matrix.profile }})
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     strategy:
@@ -27,6 +27,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Require Linux syscall fault injection
+        run: |
+          if ! command -v strace; then
+            sudo apt-get update
+            sudo apt-get install -y strace
+          fi
       - name: Build direct Wasm and native x64, verify and measure
         run: ./scripts/check.sh "${{ matrix.profile }}"
       - name: Publish scope and timings

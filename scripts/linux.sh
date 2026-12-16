@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+(cd vendor/goose-linux && sha256sum -c SHA256SUMS)
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cp -R sqlite sqlite.goose vendor/goose-linux/src/linux tests/linux/shard_io.goose "$stage"
+BUILD_OUT="$PWD/toolchain/linux" GOOSE_OPT="${1:--O2}" /usr/bin/python3 vendor/goose-linux/build.py "$stage/shard_io.goose"
+cp toolchain/linux/shard_io.elf out/shard-io
