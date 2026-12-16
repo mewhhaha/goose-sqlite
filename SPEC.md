@@ -36,7 +36,7 @@ These are mandatory acceptance cases. **The combined replacement gate remains bl
 | ID | Required trace and result |
 | --- | --- |
 | B1 | Route length-prefixed worker, binding and key through DD's SHA-256 across 32 shards. Match all six tables (state_floor, worker_kv, memory_state, memory_meta, memory_commands, memory_outbox), five automatic PK indexes, their schema and contents. Verify fresh Goose shard creation and stock read, write, integrity and reopen. |
-| B2 | With a live disposable WAL and uncheckpointed commit, back up through SQLite Online Backup. Switch the destination alone to DELETE. Verify latest committed rows through Goose and exclude uncommitted rows. Live WAL reads remain rejected until snapshot isolation and checkpoints interoperate. |
+| B2 | With a live disposable WAL and uncheckpointed commit, back up through SQLite Online Backup. Switch the destination alone to DELETE. Verify latest committed rows through Goose and exclude uncommitted rows. Separately require isolation under live commits, checkpoints and WAL reset before adopting WAL. |
 | B3 | Reserve monotonic versions inside BEGIN IMMEDIATE, preserve persisted floor across restart and contention. Apply newer KV versions, tombstone deletes and rollback a failed group. Reject stale Memory revisions. |
 | B4 | Commit state, metadata, command result and ordered outbox effects together. Replay an idempotency key before checking a stale revision. Inject late failure and prove zero partial effects. Verify cache TTL expiry and unexpired data independently of state shards. |
 | B5 | Competing writers must surface busy after bounded retries, without partial effects, and succeed after release. Match DD's 500 ms handler, eight attempts and bounded backoff. Check readers retain committed snapshots. |
@@ -75,8 +75,8 @@ The independent `./scripts/check.sh replacement` gate exits **2 (blocked)**. It 
 
 | Profile | goosew ms | wtime-aot ms | Scan 4,001 rows ms | Create 100 rows ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fast | 37.289 | 24.874 | 6.964 | 0.409 | 137,375 / 336,824 |
-| Release | 43.139 | 35.330 | 7.303 | 0.376 | 200,067 / 470,968 |
+| Fast | 38.646 | 27.646 | 6.871 | 0.435 | 137,375 / 336,824 |
+| Release | 42.060 | 32.467 | 7.455 | 0.470 | 200,067 / 470,968 |
 
 The scan uses the 588,288-byte test fixture and checks 4,001 output lines (782,826 bytes here). Creation uses 100 ascending keys, five-byte labels and two-byte blobs, producing 8,192 bytes. These figures include serialization and are independent of the DD reference process.
 
@@ -143,10 +143,10 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | Gate | Evidence now | Still required for adoption |
 | --- | --- | --- |
 | B1 | 32 routed files, six tables and five PK indexes | Automatic startup, larger trees and overflow writes |
-| B2 | Online Backup to DELETE and frozen WAL frame resolution | Live WAL snapshots, index and checkpoints |
+| B2 | Online Backup to DELETE, frozen WAL and a pinned read-only snapshot on an existing stock mark | Mark allocation, WAL publication, recovery and Goose checkpoints |
 | B3 | Reserved groups, command savepoints, monotonic floors, stale Memory checks | Async scheduling and restart repair of regressed floors |
 | B4 | Atomic Memory, replay and separate cache TTL | Worker integration and effect delivery lifecycle |
-| B5 | DELETE contention, timeouts and retries | WAL concurrency and worker behavior |
+| B5 | DELETE contention, timeouts and retries, read mark blocking a stock WAL reset | WAL writer concurrency and worker behavior |
 | B6 | Model cuts, Linux syscall failures, SIGKILL and stock reopen | File resize, WAL recovery, torn sectors and device durability validation |
 | B7 | Selected synchronous DD wrappers, rollback files and return to stock | Full opt-in DD integration and rollback rehearsals |
 
@@ -158,8 +158,8 @@ Both profiles require binutils readelf and [state_metrics.py](tests/state_metric
 
 | Linux x86-64 sample | Cold build ms | KV put ms | Memory trace ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Fast | 1974.932 | 3.398 | 7.531 | 311,671 / 997,199 |
-| Release | 2129.156 | 3.339 | 7.403 | 516,797 / 1,599,023 |
+| Fast | 2173.928 | 3.340 | 7.453 | 311,860 / 1,005,391 |
+| Release | 2273.466 | 3.325 | 7.490 | 516,660 / 1,607,183 |
 
 These shared-machine measurements do not establish sustained throughput, tail latency or performance on physical disks.
 
@@ -175,7 +175,7 @@ The [WAL harness](tests/wal.py) runs in both profiles via `tests/gate.py wal-cop
 - **damage** rejects header and frame checksum failures, bad geometry and non-WAL inputs without output.
 - **dd_spill** compares a populated DD database with one uncheckpointed page set and additional uncommitted frames forced by a stock writer. Require the same committed bytes before and during the spill and exact rows from the schema and six tables plus integrity after stock reopen.
 
-Each file and result is capped at 128 MiB. Shrink and missing growth pages are unsupported. The main CLI and Linux rollback adapter still refuse WAL databases. This gate does not permit reading live files. Shared reader marks, barriers, concurrent checkpoint and reset coordination and WAL publication are missing.
+Each file and result is capped at 128 MiB. Shrink and missing growth pages are unsupported. The main CLI and Linux rollback adapter still refuse WAL databases. Keep this gate separate from the Linux reader below.
 
 
 ## Cache TTL differential · partial B4, B6 and B7
@@ -189,6 +189,19 @@ Use the same test commands. [The cache](sqlite/cache.goose) is an independent th
 | test_cache_renewal | A stock writer replaces the expired bytes and clears the expiry while the candidate observes the old committed miss. Release the writer after observing contention. The conditional cleanup must preserve the renewed value. This race protection is a candidate invariant. |
 
 These runs use precreated files. The cache and state transactions have no shared atomicity guarantee. They exercise a test-only opt-in source integration. The complete DD application, worker scheduling and WAL cutover remain blocked.
+
+## Live WAL reader gate · partial B2 and B5
+
+Both full profiles run `tests/gate.py wal-reader` after the DD and Linux builds. A separate [read-only Linux driver](tests/linux/wal_read.goose) uses [the pinned host API](PAGER.md#host-coordination-for-live-wal) and a disposable stock DD shard. See [SQLite WAL-index layout and locks](https://sqlite.org/walformat.html). Only an active stock owner on Linux x86-64 with stable local paths, a nonempty 4096-byte-page WAL, an existing valid shared index and an exact current nonzero reader slot is eligible. Retain the owner during attachment. Refuse to initialize, repair, assign a mark or fall back to an older snapshot. The ordinary CLI and rollback adapter still reject WAL.
+
+| Required test in [wal_live.py](tests/wal_live.py) | Independent result |
+| --- | --- |
+| test_dd_checkpoint | Pin DD revision 4, then run DD's stock-backed five-command group to revision 7. PASSIVE stops at the pinned frame and TRUNCATE is busy. Only then may Goose read any payload bytes. Require the old floor through the Goose cursor and compare schema, rowids, all six tables and integrity on a separate stock reopen. A fresh attachment sees revision 7. Release permits TRUNCATE. Refuse the empty WAL, then see revision 8 after reuse. |
+| test_killed_reader | A live reader prevents stock truncation. SIGKILL must release its locks, allowing immediate stock truncation with the latest commit intact. |
+| test_spill | A second stock connection spills uncommitted pages. The candidate must read only the committed prefix. |
+| test_detached | On an isolated copy refuse an unowned index, torn or checksum-invalid header, absent mark and impossible backfill. A conflicting checkpoint lock, wrong salt or damaged frame must yield no image. |
+
+This test covers stock publication and checkpointing with a Goose reader at controlled scheduling points. Live WAL as a DD backend remains blocked. Missing cases include autonomous attach and recovery, mark creation and contention retries, index maintenance, Goose writes and checkpoints, concurrent resets, interrupted syncs, worker scheduling and two-way restart.
 
 ## DD Memory group contract
 

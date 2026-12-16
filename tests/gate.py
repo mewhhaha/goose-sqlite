@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "wal-reader": ("wal_live", {"TestLiveReader": "dd_checkpoint killed_reader spill detached"}),
     "wal-copy": ("wal", {"TestWal": "prefixes reuse damage opposite_endian dd_spill"}),
     "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group group group_outer_failure cache cache_cut cache_renewal memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade mixed_writers"}),
     "linux": ("linux_io", {
@@ -40,7 +41,7 @@ def flatten(suite):
 
 def main(gate):
     if gate == "replacement":
-        print("BLOCKED B1–B7 · rollback KV, Memory and cache only. Live WAL, workers and full cutover missing.")
+        print("BLOCKED B1–B7 · rollback KV, Memory and cache only. WAL writes, recovery, workers and full cutover missing.")
         return 2
     module, groups = REQUIRED[gate]
     required = {f"{module}.{group}.test_{name}" for group, names in groups.items()
