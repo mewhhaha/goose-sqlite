@@ -1,0 +1,40 @@
+import os;
+import dd_storage;
+import dd_crypto;
+
+// All KV and Memory operations use the same length-prefixed identity so the
+// exact six-table shard is populated through DD's own routing and SQL paths.
+fn main() {
+    var st = DdStorage {};
+    if !storage_init(st, "fixture", false) { abort("init"); }
+    if !state_kv_put(st, "w", "b", "k", "first", "text") { abort("put"); }
+    if !state_kv_delete(st, "w", "b", "k") { abort("delete"); }
+    var value: u8[>..] = [];
+    var enc: u8[>..] = [];
+    if state_kv_get(st, "w", "b", "k", value, enc) != 0 { abort("tombstone"); }
+    if !state_kv_put(st, "w", "b", "k", "latest", "text") { abort("overwrite"); }
+    if state_kv_get(st, "w", "b", "k", value, enc) != 1 || value[..] != "latest" {
+        abort("read");
+    }
+    let ops = "[{\"op\":\"put\",\"k\":\"x\",\"v\":\"one\"}]";
+    let effects = "[{\"kind\":\"log\",\"payload\":\"a\"},{\"kind\":\"log\",\"payload\":\"b\"}]";
+    var replay: u8[>..] = [];
+    if state_mem_commit(st, "w", "b", "k", ops, true, "id", "ok", effects, replay, 0) != 1 {
+        abort("commit");
+    }
+    if state_mem_commit(st, "w", "b", "k", ops, true, "id", "ignored", effects, replay, 0) != 2
+        || replay[..] != "ok" { abort("idempotency"); }
+    if state_mem_commit(st, "w", "b", "k", ops, false, "", "", effects, replay, 0) != -1 {
+        abort("stale revision");
+    }
+    // Fail after staging the state, metadata and command. Nothing can leak.
+    let change = "[{\"op\":\"put\",\"k\":\"x\",\"v\":\"lost\"}]";
+    if state_mem_commit(st, "w", "b", "k", change, true, "bad", "lost", "[{}]", replay, 4) != 0 {
+        abort("invalid outbox");
+    }
+    if !cache_put(st, "ns", "old", 200, "[]", "test", "", 1) { abort("cache put"); }
+    if cache_get_json(st, "ns", "old", value) != 0 { abort("expiry"); }
+    if !cache_put(st, "ns", "live", 200, "[]", "body", "", 0) { abort("cache put"); }
+    if cache_get_json(st, "ns", "live", value) != 1 { abort("cache get"); }
+    print("DONE ", state_shard_index("w", "b", "k"));
+}

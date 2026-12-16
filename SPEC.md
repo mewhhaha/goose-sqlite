@@ -37,3 +37,18 @@ These are mandatory acceptance cases. **All remain unsupported by the candidate*
 | B7 | Run DD's actual opt-in storage path with no native SQLite dependency. Compare with the pinned stock baseline and revert to stock on the same disposable files. Verify operations, indexes and integrity after reopen. |
 
 Unmodified DD's direct Wasm build currently reaches an unsupported wtime-aot x64 import, env.sql_open. Capture this separately from the offline gate. An oracle adapter must never become a shipped dependency or a substitute for B7.
+
+### DD reference harness
+
+From a clean checkout on Debian 13 x86-64 with Bash, curl, tar, coreutils, dpkg-deb and the system Python 3, run `./build.sh && ./scripts/dd.sh`. The script verifies SHA-256 for the pinned DD source archive, Debian SQLite shell and library (3.46.1-7+deb13u2), then checks both SQLite source IDs. It first reproduces the unmodified DD AOT blocker and fails on unexpected compiler results.
+
+In a temporary source copy the harness removes the asynchronous worker entry point and replaces the native database binding with [a test transport](tests/dd/transport.goose). It keeps DD's own opening pragmas and synchronous storage functions. The [consumer](tests/dd/consumer.goose) compiles through direct WebAssembly and wtime-aot. A separate Python process decodes DD's framed parameters, executes the issued statements against stock SQLite in temporary files and returns typed result frames. The transport is excluded from the shipped library. No DD checkout is changed.
+
+| Reference test in [tests/dd_oracle.py](tests/dd_oracle.py) | Coverage and outstanding scope |
+| --- | --- |
+| test_dd_operations | B1/B3/B4 · one routing identity, persisted floor, KV put/delete/get, Memory stale revision, command replay, late rollback, ordered effects and cache TTL on stock. No asynchronous group coverage. |
+| test_backup_snapshot | B1/B2 · compares all six tables and the schema including five autoindexes through the Goose reader. A second connection holds an uncommitted change. Only the backup destination switches to DELETE. No direct WAL or index tree scans. |
+| test_busy_rollback_and_retry | B5 · stock busy result with a competing connection, previous committed read and successful retry. DD retry scheduling remains unverified. |
+| test_process_kill_and_legacy_reopen | B6 · kill an independent stock writer before/after commit and reopen in stock SQLite. No simulated device faults or candidate recovery. |
+
+B7 and Goose creation of indexed DD shards remain blocked. The transport cannot demonstrate either behavior.
