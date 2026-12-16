@@ -1,5 +1,6 @@
 """Differential checks against the stock SQLite shell, using only temp databases."""
 import json
+import random
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -522,6 +523,65 @@ class TestPager(unittest.TestCase):
         restored = self.replay(partial, journal)
         self.assertEqual(restored, self.base)
         self.verify(restored, 0)
+
+    def test_index_limits(self):
+        # Four long local records per leaf and four promoted entries. A
+        # fifth divider would overflow the root before the file cap.
+        image = self.base
+        for i in range(24):
+            image = self.stage(image,i,"w","b",f"{i:02d}"+"q"*990,"raw","")
+        self.verify(image,24)
+        self.assertEqual(query(self.path,"""SELECT ncell FROM dbstat
+                         WHERE name='sqlite_autoindex_worker_kv_1' AND pagetype='internal'"""),
+                         [{"ncell":4}])
+        self.stage(image,24,"w","b","zz"+"q"*990,"raw","",error="KV index page limit")
+        # An update preserves the preexisting branch and every index leaf.
+        changed = self.stage(image,24,"w","b","04"+"q"*990,"raw","ff")
+        self.verify(changed,25)
+        for entry in query(self.path,"SELECT pageno FROM dbstat WHERE name='sqlite_autoindex_worker_kv_1'"):
+            end = entry["pageno"]*4096
+            self.assertEqual(changed[end-4096:end],image[end-4096:end])
+        root = 3*4096
+        first = root + int.from_bytes(image[root+12:root+14],"big")
+        for mode in ("ownership","duplicate","divider"):
+            bad = bytearray(image)
+            if mode == "divider":
+                bad[image.index(b"qqqq",first,root+4096)] ^= 1
+            elif mode == "ownership":
+                bad[first:first+4] = image[2*4096+8:2*4096+12]
+            else:
+                bad[first:first+4] = image[root+8:root+12]
+            self.stage(bad,24,"w","b","x","raw","00",
+                       error="inconsistent KV index" if mode=="divider" else "unsupported shard layout")
+
+    def test_random_indexes(self):
+        for seed in (923,2851):
+            rng = random.Random(seed)
+            image = self.base
+            identities = [(rng.choice(["a","ab","雪"]),rng.choice(["bc","c"]),
+                           f"{i:04d}-"+"x"*rng.choice([4,56,57,112,119,127,250])) for i in range(135)]
+            rng.shuffle(identities)
+            trace = identities + rng.choices(identities,k=45)
+            with closing(sqlite3.connect(":memory:")) as stock:
+                stock.deserialize(self.base)
+                for i, key in enumerate(trace):
+                    delete = i>=135 and rng.randrange(4)==0
+                    blob = b"" if delete else rng.randbytes(rng.randrange(60))
+                    enc = "json" if delete else "raw"
+                    fields = [*key] if delete else [*key,enc,blob.hex()]
+                    image = self.stage(image,i,*fields)
+                    stock.execute("""INSERT INTO worker_kv VALUES (?,?,?,?,?,?,?)
+                        ON CONFLICT(worker,binding,key) DO UPDATE SET value=excluded.value,
+                        encoding=excluded.encoding,deleted=excluded.deleted,version=excluded.version""",
+                        (*key,blob,enc,int(delete),i+1))
+                    stock.commit()
+                    with closing(sqlite3.connect(":memory:")) as actual:
+                        actual.deserialize(image)
+                        self.assertEqual(actual.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+                        self.assertEqual(actual.execute("SELECT version FROM state_floor").fetchone(),(i+1,))
+                        for sql in ("SELECT rowid,* FROM worker_kv NOT INDEXED ORDER BY rowid",
+                                    "SELECT worker,binding,key,rowid FROM worker_kv INDEXED BY sqlite_autoindex_worker_kv_1 ORDER BY worker,binding,key"):
+                            self.assertEqual(actual.execute(sql).fetchall(),stock.execute(sql).fetchall(),(seed,i))
 
     def test_shard_growth_bounds(self):
         image = self.base

@@ -1,7 +1,7 @@
 namespace sqlite;
 import sqlite;
 import sqlite.dd;
-import sqlite.pager;
+import sqlite.index;
 import std;
 import binary;
 
@@ -9,44 +9,6 @@ struct Key {
     worker: const u8[:],
     binding: const u8[:],
     key: const u8[:],
-}
-
-struct IndexKey {
-    parts: (const u8[:])[4],
-    arity: i64,
-    rowid: i64,
-    slot: i64,
-}
-
-fn byte_less(a: const u8[:], b: const u8[:]) -> bool {
-    for i in 0..min(a.len, b.len) {
-        if a[i] != b[i] { return a[i] < b[i]; }
-    }
-    return a.len < b.len;
-}
-
-fn index_less(left: IndexKey, right: IndexKey) -> bool {
-    for i in min(left.arity, right.arity) {
-        if left.parts[i] != right.parts[i] { return byte_less(left.parts[i], right.parts[i]); }
-    }
-    return left.arity < right.arity;
-}
-
-// SQLite format 4 stores the two small constants entirely in the header.
-fn positive_type(n: i64) -> u8 {
-    if n <= 1 { return (8 + n) as u8; }
-    if n <= 127 { return 1; }
-    if n <= 32767 { return 2; }
-    if n <= 8388607 { return 3; }
-    if n <= 2147483647 { return 4; }
-    if n <= 140737488355327 { return 5; }
-    return 6;
-}
-
-fn positive_body(record: u8[>..]&, n: i64) {
-    let code = positive_type(n);
-    let width: i64 = match code { 5 => 6, 6 => 8, 8, 9 => 0, _ => code };
-    for i in width { record.push((n >> (8 * (width - i - 1))) as! u8); }
 }
 
 fn key_header(record: u8[>..]&, k: Key) {
@@ -63,15 +25,6 @@ fn key_body(record: u8[>..]&, k: Key) {
     record.append(k.key);
 }
 
-fn index_record(record: u8[>..]&, item: IndexKey) {
-    record.push(0);
-    for i in item.arity { write_varint(record, 13 + 2 * item.parts[i].len); }
-    record.push(positive_type(item.rowid));
-    record[0] = record.len as u8;
-    for i in item.arity { record.append(item.parts[i]); }
-    positive_body(record, item.rowid);
-}
-
 // Validate the catalog by record, independent of the page's freeblocks and
 // cell packing. In particular, reject triggers or different PK collations.
 fn shard_layout(db: Database) -> bool {
@@ -80,50 +33,6 @@ fn shard_layout(db: Database) -> bool {
 
 fn cache_layout(db: Database) -> bool {
     return db.pages == 3 && fixed_layout(db);
-}
-
-// The only movable pages are the complete, dense set of KV children.
-// Check ownership and each divider against the last rowid in its left leaf
-// before reusing any page. Stock can number siblings out of rowid order.
-fn kv_children(db: Database) -> bool {
-    let root_page = page(db, 3);
-    let count: i64 = binary::u16be(root_page, 3);
-    let first: i64 = binary::u16be(root_page, 5);
-    if root_page[0] != 5 || count+1 != db.pages-12 || first < 12+count*2 || first > PAGE_SIZE {
-        return false;
-    }
-    var seen: bool[MAX_SHARD_PAGES] = [false; MAX_SHARD_PAGES];
-    var previous = 0;
-    for i in (count+1) {
-        var n: i64 = binary::u32be(root_page, 8);
-        var divider = 0;
-        if i < count {
-            let ptr: i64 = binary::u16be(root_page, 12+2*i);
-            if ptr < first || ptr+4 >= PAGE_SIZE { return false; }
-            n = binary::u32be(root_page, ptr);
-            var offset = ptr+4;
-            let key, ok = read_varint(root_page, offset);
-            if !ok { return false; }
-            divider = key;
-        }
-        if n <= 12 || n > db.pages || seen[n-1] { return false; }
-        seen[n-1] = true;
-        let leaf = page(db, n);
-        let rows: i64 = binary::u16be(leaf, 3);
-        let start: i64 = binary::u16be(leaf, 5);
-        if leaf[0] != 13 || rows == 0 || start < 8+2*rows || start > PAGE_SIZE { return false; }
-        for j in rows {
-            var pos: i64 = binary::u16be(leaf, 8+2*j);
-            if pos < start { return false; }
-            let size, complete = read_varint(leaf, pos);
-            let id, good = read_varint(leaf, pos);
-            if !complete || !good || size < 1 || size > PAGE_SIZE-35 || size > PAGE_SIZE-pos
-                || id <= previous { return false; }
-            previous = id;
-        }
-        if i < count && divider != previous { return false; }
-    }
-    return true;
 }
 
 fn fixed_layout(db: Database) -> bool {
@@ -136,11 +45,12 @@ fn fixed_layout(db: Database) -> bool {
     if why.len != 0 { return false; }
     let expected, err = open(reference[..]);
     if err.len != 0 { return false; }
+    if db.pages > 12 {
+        var layout = KvLayout {};
+        if !kv_children(db, layout) { return false; }
+    }
     for i in 1..(expected.pages+1) {
-        if i == 3 && db.pages > 12 {
-            if !kv_children(db) { return false; }
-            continue;
-        }
+        if db.pages > 12 && (i == 3 || i == 4) { continue; }
         let h = if i == 1 { 100 } else { 0 };
         if page(db, i)[h] != page(expected, i)[h] { return false; }
     }
@@ -158,31 +68,6 @@ fn fixed_layout(db: Database) -> bool {
     }
 }
 
-fn clear_leaf(data: u8[:], kind: u8) {
-    for i in data.len { data[i] = 0; }
-    init_leaf(data, 0);
-    data[0] = kind;
-}
-
-// Verify each current PK entry against the table before allowing a repack.
-fn check_index(data: const u8[:], keys: const IndexKey[:]) -> bool {
-    let count: i64 = binary::u16be(data, 3);
-    let first: i64 = binary::u16be(data, 5);
-    if count != keys.len || first < 8 + 2 * count || first > data.len { return false; }
-    var record: u8[>..] = [];
-    for item, i in keys {
-        if i > 0 && !index_less(keys[i - 1], item) { return false; }
-        var pos: i64 = binary::u16be(data, 8 + i * 2);
-        if pos < first { return false; }
-        let size, ok = read_varint(data, pos);
-        if !ok || size < 1 || size > 1002 || size > data.len - pos { return false; }
-        record.clear();
-        index_record(record, item);
-        if record[..] != data[pos..pos+size] { return false; }
-    }
-    return true;
-}
-
 // DD also consults these maxima on restart. Refuse a regressed floor instead
 // of issuing a version that could already have been used by Memory.
 fn floor_covers(db: Database, root_page: i64, column: i64, floor: i64) -> bool {
@@ -196,38 +81,6 @@ fn floor_covers(db: Database, root_page: i64, column: i64, floor: i64) -> bool {
         if row.values.len <= column || row.values[column].kind != Kind.Integer
             || row.values[column].integer > floor { return false; }
     }
-}
-
-// The caller already verified the old index against the table. Locate one
-// insertion point in that order. Repack only if the free space is fragmented.
-fn lower_bound(keys: const IndexKey[:], target: IndexKey) -> i64 {
-    var lo = 0;
-    var hi = keys.len;
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        if index_less(keys[mid], target) { lo = mid + 1; }
-        else { hi = mid; }
-    }
-    return lo;
-}
-
-fn insert_index(data: u8[:], keys: const IndexKey[:], item: IndexKey, lo: i64) -> const u8[:] {
-    var record: u8[>..] = [];
-    index_record(record, item);
-    let err = insert_leaf_at(data, 0, 0, record[..], lo);
-    if err != LEAF_FULL || (binary::u16be(data, 1) == 0 && data[7] == 0) {
-        return err;
-    }
-    clear_leaf(data, 10);
-    for i in 0..(keys.len + 1) {
-        record.clear();
-        if i == lo { index_record(record, item); }
-        else if i < lo { index_record(record, keys[i]); }
-        else { index_record(record, keys[i - 1]); }
-        let why = insert_leaf(data, 0, 0, record[..]);
-        if why.len != 0 { return why; }
-    }
-    return "";
 }
 
 struct Cell {
@@ -359,7 +212,9 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         cells.push(Cell { rowid: last, payload: arena[p..] });
     }
     sort(keys[..]) { a, b => index_less(a, b) };
-    if !check_index(page(db, number+1), keys[..]) {
+    var layout = KvLayout {};
+    if number == 3 && !kv_children(db, layout) { return "unsupported shard layout"; }
+    if !check_index(db, number+1, layout.indexes[..], keys[..]) {
         return if number == 3 { "inconsistent KV index" } else { "inconsistent primary index" };
     }
     var rebuild = false;
@@ -390,9 +245,11 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         if last == 9223372036854775807 { return "rowid exhausted"; }
         last += 1;
         item.rowid = last;
+        if number == 3 && layout.indexes.len != 0 { rebuild = true; }
         if !rebuild {
             let issue = insert_index(edit(tx, number+1), keys[..], item, pos);
-            if issue.len != 0 { return issue; }
+            if number == 3 && issue == LEAF_FULL { rebuild = true; }
+            else if issue.len != 0 { return issue; }
         }
         keys.push(item);
         var j = keys.len - 1;
@@ -400,7 +257,11 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         keys[pos] = item;
         cells.push(Cell { rowid: last, payload: payload });
     }
-    if number == 3 { return pack_kv(tx, cells[..]); }
+    if number == 3 {
+        let err = pack_kv(tx, cells[..], layout.tables[..]);
+        if err.len != 0 || !rebuild { return err; }
+        return pack_index(tx, keys[..], layout.indexes[..]);
+    }
     let data = edit(tx, number);
     clear_leaf(data, 13);
     for cell in cells {
@@ -425,10 +286,10 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
 // KV edits are upserts or tombstones. Preserve each rowid, the root and
 // the PK index. Reuse existing leaves before growing the file. Reserve one
 // row per remaining old leaf so smaller replacements never orphan pages.
-fn pack_kv(tx: ChangeSet&, cells: const Cell[:]) -> const u8[:] {
-    let old = tx.db.pages - 12;
+fn pack_kv(tx: ChangeSet&, cells: const Cell[:], leaves: const i64[:]) -> const u8[:] {
+    let old = leaves.len;
     if cells.len < old { return "cannot retire KV pages"; }
-    var leaf = if old == 0 { 3 } else { 13 };
+    var leaf = if old == 0 { 3 } else { leaves[0] };
     clear_leaf(edit(tx, leaf), 13);
     var nodes: Child[>..] = [];
     for cell, i in cells {
@@ -444,7 +305,7 @@ fn pack_kv(tx: ChangeSet&, cells: const Cell[:]) -> const u8[:] {
             copy_from(edit(tx, leaf), edit(tx, 3));
         }
         nodes.push(Child { number: leaf, maximum: cells[i-1].rowid });
-        leaf = if nodes.len < old { 13 + nodes.len } else { allocate_page(tx) };
+        leaf = if nodes.len < old { leaves[nodes.len] } else { allocate_page(tx) };
         if leaf == 0 { return "KV page limit"; }
         let data = edit(tx, leaf);
         clear_leaf(data, 13);

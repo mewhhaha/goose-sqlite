@@ -2,6 +2,7 @@
 from contextlib import closing
 import sqlite3
 import re
+import random
 import select
 import time
 import subprocess
@@ -536,3 +537,59 @@ class CandidateContract(unittest.TestCase):
                     p = subprocess.run([*cmd[:-1],"replay-group"], cwd=path.parent, check=True,
                                        capture_output=True, timeout=8)
                     self.assertEqual(oracle.group_result(p.stdout.splitlines()[0]),oracle.REPLAY)
+
+    def test_index_trace(self):
+        # Seed an already-split stock tree first. From there run identically
+        # framed groups in the pinned DD SQL oracle and the typed candidate.
+        rng = random.Random(0xA8EC259)
+        ids = []
+        for i in range(160):
+            w,b = rng.choice([("w","b"),("a","bc"),("ab","c"),("α","雪")])
+            prefix = f"{i:03d}-" + "k"*rng.choice([3,49,57,105,117,126,191,320])
+            k = next(prefix+str(n) for n in range(4096)
+                     if oracle.route(w.encode(),b.encode(),(prefix+str(n)).encode()) == self.shard)
+            ids.append((w,b,k))
+        rng.shuffle(ids)
+        floor = 4
+        for group in range(4):
+            fresh = ids[group*40:(group+1)*40]
+            ops = [(*key,"v"*rng.randrange(1,90)) for key in fresh]
+            for i in range(20):
+                key = rng.choice(ids[:(group+1)*40])
+                ops.append((*key,"-" if i%3 == 0 else f"again-{group}-{i}"))
+            args = ["index",*(v for op in ops for v in op)]
+            self.close_stock()
+            self.run_consumer(*args)
+            floor += len(ops)
+            expected = self.contents(self.db)
+            self.assertEqual(expected["state_floor"],[(1,1,floor)])
+            if group == 0:
+                path = self.snapshot()
+                self.assertEqual(path.read_bytes()[3*4096],2)
+                inode = path.stat().st_ino
+                continue
+            p = subprocess.run([oracle.ROOT/"out/state-candidate","--allow-files",".","--",*args],
+                               cwd=path.parent,capture_output=True,timeout=12)
+            self.assertEqual(p.returncode,0,p.stderr)
+            self.assertEqual(p.stdout,f"DONE {self.shard}\n".encode())
+            self.assertEqual(path.stat().st_ino,inode)
+            self.assertEqual(list(path.parent.iterdir()),[path])
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(self.contents(db),expected)
+                pk = "sqlite_autoindex_worker_kv_1"
+                rows = db.execute(f"""SELECT worker,binding,key,rowid FROM worker_kv
+                                  INDEXED BY {pk} ORDER BY worker,binding,key""").fetchall()
+                self.assertEqual(rows,sorted((r[1],r[2],r[3],r[0]) for r in expected["worker_kv"]))
+                for w,b,key,rowid in rows:
+                    self.assertEqual(db.execute(f"""SELECT rowid FROM worker_kv INDEXED BY {pk}
+                        WHERE worker=? AND binding=? AND key=?""",(w,b,key)).fetchall(),[(rowid,)])
+                if group == 3:
+                    self.assertGreaterEqual(db.execute("SELECT count(*) FROM dbstat WHERE name=? AND pagetype='leaf'",
+                                                       (pk,)).fetchone()[0],4)
+        self.close_stock()
+        self.root = self.fixture
+        self.path = path
+        self.run_consumer("reopen")
+        restored = self.contents(self.db)
+        self.assertEqual(restored["worker_kv"][1:],expected["worker_kv"][1:])
+        self.assertEqual(restored["state_floor"],[(1,1,floor+1)])

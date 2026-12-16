@@ -25,7 +25,7 @@ Each positive case must produce identical ordered keys, storage classes and valu
 
 Reader limits are 128 MiB per image, 16 MiB per record, 32 tree levels and 32,767 fields. The `create` command emits a fresh image of two or more 4096-byte pages and accepts only `entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)`. See [README](README.md) for invocation. Table records over 4061 bytes spill to overflow pages up to the reader’s 16 MiB record limit. The separate `create-shard` initializer emits 12 pages (49,152 bytes) with the exact initial DD state layout. The library accepts no destination file handle.
 
-A6 accepts a known-good DD rollback snapshot of 12 or 14–36 pages with 4096-byte pages, no reserved tail, freelist or auto-vacuum, canonical schema payloads and one leaf per root except for the KV table. The table must use positive rowids and the stock UTF-8 BINARY composite key representation. The caller handles routing. The input must pass stock integrity checking independently. The staging layer compares the old KV index with sorted table keys and rejects stale floors, non-increasing versions, overflow and index splits. After validation the writer binary-searches the ordered composite keys. It preserves existing index cells and freeblocks when the gap fits the new cell, otherwise compacts a fragmented leaf. It does not audit all unrelated pages.
+A6 accepts a known-good DD rollback snapshot of 12 or 14–36 pages with 4096-byte pages, no reserved tail, freelist or auto-vacuum, canonical schema payloads and one leaf per root except for the KV table and its primary index. The table must use positive rowids and the stock UTF-8 BINARY composite key representation. The caller handles routing. The input must pass stock integrity checking independently. The staging layer compares the old KV index with sorted table keys and rejects stale floors, non-increasing versions, overflow and unsupported tree shapes. After validation the writer binary-searches the ordered composite keys. It preserves existing index cells and freeblocks when the gap fits the new cell, otherwise compacts a fragmented leaf. It does not audit all unrelated pages.
 
 `import sqlite.kv;` provides `sqlite::stage_kv(tx, expected, op)` on a fresh `sqlite::ChangeSet { db: db, .. }`. Keep the base immutable for the lifetime of the change set. Only a complete preparation sets `ready`. `sqlite::snapshot(tx, out)` exports into an empty buffer. Drop the entire change set on failure. Each transaction owns a fresh change set. A live writer must acquire locks before reading and must never publish this buffer via a file rename.
 
@@ -138,11 +138,11 @@ The test build additionally compiles DD's pinned state_mem_commit JSON parser, A
 - **test_memory** runs the same trace through both builds on separate copies of the populated DD fixture. Verify a prior command replay, stale revision, invalid late effect, a successful delete and two puts, one command, two ordered effects and a repeat with a stale expected revision. Compare the schema and all six tables with rowids. Independently bound both engines' new next_attempt_at_ms values by the test's start and end times. Check all other columns exactly. Reopen in stock DD, advance to version 6 and check the saved command and integrity.
 - **test_memory_cuts** verifies the syscall trace for one transaction changing pages 2, 5, 6, 7, 9, 10, 11, 12 and 1. Require one unlink and five syncs. Inject ENOSPC on each database page write individually. Kill at database sync and again at the final directory sync in separate processes. Before unlink, stock SQLite must recover byte-for-byte original contents. After unlink, require the complete new six-table state. The kernel remains running.
 
-This covers synchronous commands on one precreated 12-page shard. It does not cover async workers, effect delivery or general SQL. The current per-table staging limit is 256 edits plus the existing single-leaf capacity limits.
+This covers synchronous commands on one precreated 12-page shard. It does not cover async workers, effect delivery or general SQL. The current per-table staging limit is 256 edits. Memory and cache roots still require a single leaf.
 
 | Gate | Evidence now | Still required for adoption |
 | --- | --- | --- |
-| B1 | 32 routed files, six tables and five PK indexes | Automatic startup, larger trees and overflow writes |
+| B1 | 32 routed files, six tables and five PK indexes | Automatic startup, deeper trees and overflow writes |
 | B2 | Online Backup to DELETE, frozen WAL and stock and allocated shared reader marks | WAL publication, recovery and Goose checkpoints |
 | B3 | Reserved groups, command savepoints, monotonic floors, stale Memory checks | Async scheduling and restart repair of regressed floors |
 | B4 | Atomic Memory, replay and separate cache TTL | Worker integration and effect delivery lifecycle |
@@ -238,9 +238,9 @@ The reader and fresh writer use the same file-format §1.6 local payload calcula
 
 ## Journaled KV growth
 
-Both direct profiles require the following checks against pinned stock SQLite. Use [the pager protocol](PAGER.md#rollback-file-growth) and SQLite [rollback journals](https://sqlite.org/fileformat2.html#the_rollback_journal). State page 3 may be a leaf or a one-level table branch. Its children must own exactly pages 13 through the end, with distinct nonempty leaves, ordered positive rowids and exact left maxima. Page 4 remains the sole primary-index leaf. Upserts and tombstones repack rowid leaves while preserving old rowids. Smaller values retain at least one row per existing leaf. Invalid page ownership, separators, overfull indexes and overflow payloads fail before publication.
+Both direct profiles require the following checks against pinned stock SQLite. Use [the pager protocol](PAGER.md#rollback-file-growth) and SQLite [rollback journals](https://sqlite.org/fileformat2.html#the_rollback_journal). State page 3 may be a leaf or a one-level table branch. Page 4 may be an index leaf or a one-level index branch. Together their children must own exactly pages 13 through the end, with distinct nonempty leaves. Table leaves require ordered positive rowids and exact left maxima. Upserts and tombstones repack rowid leaves while preserving old rowids. Smaller values retain at least one row per existing leaf. Invalid page ownership, separators, overfull indexes and overflow payloads fail before publication.
 
-The working set is deliberately bounded to 24 KV leaves and 36 pages total. A complete one-segment journal at that bound fits the Linux adapter’s 160,000-byte read limit. No general freelist, index split, shrinking commit, auto-vacuum or Memory/cache tree growth is covered.
+The working set is deliberately bounded to 24 child pages shared by the table and index and 36 pages total. A complete one-segment journal at that bound fits the Linux adapter’s 160,000-byte read limit. No general freelist, second interior level, shrinking commit, auto-vacuum or Memory/cache tree growth is covered.
 
 | Required test | Result required |
 | --- | --- |
@@ -252,3 +252,15 @@ The working set is deliberately bounded to 24 KV leaves and 36 pages total. A co
 | TestLinuxIO.test_stock_extension_replay | Kill a stock writer after a multi-segment spill extends the file. Refuse recovery while it owns RESERVED. Goose must restore the entire original file before stock reopens it. |
 
 These are process and syscall tests on disposable local files. They do not establish storage-device durability.
+
+### Composite KV index splits
+
+[SQLite file format §1.6](https://sqlite.org/fileformat2.html#b_tree_pages) defines the type 2 index branch and type 10 leaf. The [index editor](sqlite/index.goose) validates every current index entry against the table in BINARY order before KV mutation. Keep the complete composite record and rowid in the branch when promoted. Count it exactly once. Only rows of up to 4061 payload bytes and index records of up to 1002 payload bytes fit this local-only implementation. A complete root must fit on one page. No index overflow chains, generic collations or arbitrary index DDL.
+
+| Required test | Stock differential and boundary |
+| --- | --- |
+| CandidateContract.test_index_trace | Seed 0xA8EC259 selects 160 composite identities routed by independent SHA-256 to the DD fixture shard. Four stock DD groups of 60 operations include repeated keys, tombstones and UTF-8. Start the candidate from the first group's Online Backup with an already split index. Run the remaining three groups in both engines. Require exact typed contents, all six tables, rowids, forced PK scans and point lookups, at least four index leaves, then stock DD restart and another commit. |
+| TestPager.test_random_indexes | For seeds 923 and 2851 compare 135 new identities and 45 repeated updates per seed against independent stock UPSERT statements. Require integrity, floor, full table and forced index order after each operation. |
+| TestPager.test_index_limits | Fill four long promoted entries, refuse another divider, preserve index bytes on value replacement and reject shared, duplicated and damaged child or divider cells. |
+| TestLinuxIO.test_index_growth | Stock fills the PK leaf to three unused bytes. Split from 14 to 16 pages on the same inode. Check journal membership, stock and Goose reopen around nine kill points, short capacity, write and sync failures, failure to truncate and successful retry. |
+| TestTransaction.test_index_torn | Tear each of eight page writes including both new index leaves. Require rollback to the exact stock original with both engines. |

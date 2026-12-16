@@ -83,3 +83,27 @@ fn cache_trace(st: DdStorage&) {
     if !cache_put(st, "ns", "gone", 200, "[]", "", "", 0)
         || !cache_delete(st, "ns", "gone") || cache_delete(st, "ns", "gone") { abort("remove"); }
 }
+
+// Independently routed randomized composite identities. Each call spans one
+// actual synchronous DD commit, including repeated keys and tombstones.
+fn index_trace(st: DdStorage&, argv: u8[:][:]) {
+    if argv.len < 6 || (argv.len-2)%4 != 0 { abort("expected index trace"); }
+    let idx = state_shard_index("w", "b", "k");
+    var group = kv_group_begin(st, idx);
+    var i = 2;
+    while i < argv.len {
+        if state_shard_index(argv[i], argv[i+1], argv[i+2]) != idx { abort("wrong shard"); }
+        let deleted = argv[i+3] == "-";
+        let value = if deleted { "" } else { argv[i+3] };
+        kv_group_write(st, group, argv[i], argv[i+1], argv[i+2], value,
+            if deleted { "json" } else { "text" }, deleted);
+        i += 4;
+    }
+    if !kv_group_finish(st, group) || st.committed_commands != (argv.len-2)/4 { abort("index group"); }
+    var value: u8[>..] = [];
+    var encoding: u8[>..] = [];
+    let rc = state_kv_get(st, argv[i-4], argv[i-3], argv[i-2], value, encoding);
+    if argv[i-1] == "-" {
+        if rc != 0 { abort("tombstone"); }
+    } else if rc != 1 || value[..] != argv[i-1] || encoding[..] != "text" { abort("index get"); }
+}

@@ -138,3 +138,22 @@ class TestTransaction(unittest.TestCase):
             self.assertNotIn("truncate",trace)
             self.assertNotIn("page",trace)
             self.assertEqual((rejected/"visible.db").read_bytes(),partial)
+
+    def test_index_torn(self):
+        with TemporaryDirectory() as d:
+            path = Path(d)/"shard.db"
+            path.write_bytes(self.base)
+            old = growth.seed_index(self,path)
+        for i in range(8):
+            with self.subTest(page=i):
+                root, trace, status = self.drive(old,at=WRITE.index("page")+i+1,fault="torn")
+                self.assertEqual(status,"recovery")
+                partial = (root/"visible.db").read_bytes()
+                log = (root/"visible.db-journal").read_bytes()
+                if i in (5,6):
+                    self.assertEqual(len(partial),(14+i-5)*4096+2048)
+                repaired, trace, status = self.drive(partial,log,"recover")
+                self.assertEqual(status,"recovered")
+                self.assertEqual("truncate" in trace,i>=5)
+                self.assertEqual((repaired/"visible.db").read_bytes(),old)
+                growth.verify_index(self,root/"visible.db",old,False)

@@ -338,3 +338,39 @@ class TestLinuxIO(unittest.TestCase):
         self.invoke("recover")
         self.assertEqual(self.db.read_bytes(),before)
         growth.verify(self,self.db,before,False)
+
+    def test_index_growth(self):
+        old = growth.seed_index(self,self.db)
+        inode = self.db.stat().st_ino
+        self.invoke()
+        growth.verify_index(self,self.db,old,True)
+        for stop in range(15,24):
+            for engine in ("stock","goose"):
+                with self.subTest(stop=stop,engine=engine):
+                    self.db.write_bytes(old)
+                    with self.paused(stop):
+                        if stop < 22:
+                            log = self.log.read_bytes()
+                            self.assertEqual(int.from_bytes(log[16:20],"big"),14)
+                            self.assertEqual([int.from_bytes(log[i:i+4],"big")
+                                              for i in range(4096,len(log),4104)],[2,3,4,13,14,1])
+                        self.assertEqual(self.db.stat().st_size,(14+(stop>=18)+(stop>=19))*4096)
+                    if engine == "goose" and stop < 22:
+                        self.invoke("recover")
+                        self.assertEqual(self.db.read_bytes(),old)
+                    growth.verify_index(self,self.db,old,stop>=22)
+                    self.assertEqual(self.db.stat().st_ino,inode)
+                    self.assertFalse(self.log.exists())
+        for fault,pages in [("pwrite64:error=ENOSPC:when=15",14),("pwrite64:error=EIO:when=16",15),
+                            ("fsync:error=EIO:when=4",16)]:
+            with self.subTest(fault=fault):
+                self.db.write_bytes(old)
+                self.invoke(code=9,inject=fault)
+                self.assertEqual(self.db.stat().st_size,pages*4096)
+                if pages > 14:
+                    undo = self.log.read_bytes()
+                    self.invoke("recover",9,inject="ftruncate:error=EIO:when=1")
+                    self.assertEqual(self.log.read_bytes(),undo)
+                self.invoke("recover")
+                self.assertEqual(self.db.read_bytes(),old)
+                growth.verify_index(self,self.db,old,False)

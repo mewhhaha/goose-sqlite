@@ -6,19 +6,19 @@ import unittest
 REQUIRED = {
     "wal-reader": ("wal_live", {"TestLiveReader": "dd_checkpoint killed_reader spill detached assign allocated_checkpoint assignment_faults assignment_race"}),
     "wal-copy": ("wal", {"TestWal": "prefixes reuse damage opposite_endian dd_spill"}),
-    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group group group_outer_failure cache cache_cut cache_renewal memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade mixed_writers"}),
+    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group index_trace group group_outer_failure cache cache_cut cache_renewal memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade mixed_writers"}),
     "linux": ("linux_io", {
         "TestLinuxIO": """commit batch batch_rollback stock_owners goose_owners kill_reopen interrupted_recovery
-                          killed_stock_writer refusals kernel_faults extension extension_cuts extension_faults stock_extension_replay""",
+                          killed_stock_writer refusals kernel_faults extension extension_cuts extension_faults stock_extension_replay index_growth""",
     }),
     "kernel-oracle": ("locks", {
         "TestKernelOracle": "writer_and_pending stock_reader_prevents_upgrade",
     }),
     "transaction": ("transaction_test", {
-        "TestTransaction": "commit_and_busy every_commit_cut recovery_cuts extension_torn",
+        "TestTransaction": "commit_and_busy every_commit_cut recovery_cuts extension_torn index_torn",
     }),
     "offline": ("test", {
-        "TestPager": "kv_index_and_floor fragmented_index stock_round_trip stock_hot_journal_recovery stock_spill_replay bad_journal rejected_changes shard_growth_bounds",
+        "TestPager": "kv_index_and_floor fragmented_index stock_round_trip stock_hot_journal_recovery stock_spill_replay bad_journal rejected_changes shard_growth_bounds index_limits random_indexes",
         "TestReader": """dd_and_all_serial_types page_sizes_and_wide_header overflow_boundaries
                          unsupported_images_and_values headers record_errors cycles_and_truncated_links""",
         "TestWriter": """goose_to_sqlite_and_back sqlite_to_goose_to_new_image capacity interior_growth write_overflow writer_limits

@@ -8,6 +8,11 @@ import group_trace;
 fn main() {
     var st = DdStorage {};
     var argv = args();
+    if argv.len > 2 && argv[1] == "index" {
+        index_trace(st, argv[..]);
+        print("DONE ", state_shard_index("w", "b", "k"));
+        return;
+    }
     if argv.len == 2 && (argv[1] == "group" || argv[1] == "replay-group") {
         let idx = state_shard_index("w", "b", "k");
         var job = SqlJob { db: idx, token: idx, write: true, batch: [], .. };
