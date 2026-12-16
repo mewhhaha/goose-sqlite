@@ -31,7 +31,7 @@ with TemporaryDirectory() as directory:
     for n in range(5):
         wasm, exe = root / f"{n}.wasm", root / f"{n}.elf"
         elapsed, _ = timed([GOOSE, ROOT / "main.goose", "--target", "wasm-direct",
-                            "--no-daemon", "--cache-dir", root / f"cache{n}", *flags, "-o", wasm])
+                            "--wasm-memory64", "--wasm-max-pages", "65536", "--no-daemon", "--cache-dir", root / f"cache{n}", *flags, "-o", wasm])
         goose.append(elapsed)
         elapsed, _ = timed([AOT, wasm, "--backend", "x64", "-o", exe])
         aot.append(elapsed)

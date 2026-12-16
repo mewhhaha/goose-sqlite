@@ -3,6 +3,7 @@ import binary;
 import std;
 import sqlite.record;
 
+const MAX_IMAGE: i64 = 128 * 1024 * 1024;
 const PAGE_SIZE: i64 = 4096;
 const LEAF_FULL: const u8[:] = "table leaf is full";
 const ENTRIES_SQL: const u8[:] = "CREATE TABLE entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)";
@@ -34,6 +35,10 @@ fn write_varint(dst: u8[>..]&, value: i64) {
         bits = bits >> 7;
     }
     dst.append(buf[i..]);
+}
+
+fn put32(buf: u8[:], offset: i64, value: i64) {
+    for i in 4 { buf[offset + i] = (value >> (24 - 8*i)) as! u8; }
 }
 
 fn put16(buf: u8[:], offset: i64, n: i64) {
@@ -133,6 +138,76 @@ fn add_root(image: u8[:], number: i64, table: const u8[:], ddl: const u8[:]) -> 
     return insert_leaf(image[..PAGE_SIZE], 100, number - 1, record[..]);
 }
 
+// Every separator in a table interior page is the largest rowid of its
+// left subtree. The final child is stored directly in the 12-byte header.
+struct Child {
+    number: i64,
+    maximum: i64,
+}
+
+// Reserve for a full nine-byte signed varint plus a page number and pointer.
+// This bound keeps every level balanced regardless of rowid magnitudes.
+const TABLE_FANOUT: i64 = 1 + (PAGE_SIZE - 12) / (9 + 4 + 2);
+
+fn table_interior(data: u8[:], children: const Child[:]) -> bool {
+    if children.len < 2 || children.len > TABLE_FANOUT || data.len != PAGE_SIZE { return false; }
+    for i in data.len { data[i] = 0; }
+    data[0] = 5;
+    put16(data, 3, children.len - 1);
+    put32(data, 8, children[children.len-1].number);
+    var end = PAGE_SIZE;
+    var key: u8[>..] = [];
+    for i in (children.len-1) {
+        if children[i].maximum >= children[i+1].maximum { return false; }
+        key.clear();
+        write_varint(key, children[i].maximum);
+        end -= key.len + 4;
+        put16(data, 12+2*i, end);
+        put32(data, end, children[i].number);
+        copy_from(data[end+4..end+4+key.len], key[..]);
+    }
+    put16(data, 5, end);
+    return true;
+}
+
+fn append_page(image: u8[>..]&) -> i64 {
+    if image.len > MAX_IMAGE - PAGE_SIZE { return 0; }
+    image.resize(image.len+PAGE_SIZE, 0);
+    return image.len / PAGE_SIZE;
+}
+
+fn page_buffer(image: u8[:], n: i64) -> u8[:] {
+    return image[(n-1)*PAGE_SIZE..n*PAGE_SIZE];
+}
+
+// Build parents from consecutive sibling ranges. Distribute children evenly
+// so the final interior page never degenerates into a one-child branch.
+fn finish_tree(image: u8[>..]&, root_page: i64, nodes: Child[>..]&) -> const u8[:] {
+    var start = 0;
+    while nodes.len - start > TABLE_FANOUT {
+        let count = nodes.len - start;
+        let parents = (count + TABLE_FANOUT - 1) / TABLE_FANOUT;
+        let next = nodes.len;
+        for i in parents {
+            let left = start + i * count / parents;
+            let right = start + (i+1) * count / parents;
+            let number = append_page(image);
+            if number == 0 { return "image too large"; }
+            if !table_interior(page_buffer(image[..], number), nodes[left..right]) {
+                return "invalid table branch";
+            }
+            let maximum = nodes[right-1].maximum;
+            nodes.push(Child { number, maximum });
+        }
+        start = next;
+    }
+    if !table_interior(page_buffer(image[..], root_page), nodes[start..]) {
+        return "invalid table root";
+    }
+    put32(image[..], 28, image.len / PAGE_SIZE);
+    return "";
+}
+
 // Only a complete new image is published. Errors leave the caller's buffer intact.
 fn create(entries: const Entry[:], out: u8[>..]&) -> const u8[:] {
     if out.len != 0 { return "output must be empty"; }
@@ -141,7 +216,8 @@ fn create(entries: const Entry[:], out: u8[>..]&) -> const u8[:] {
     init_schema(image[..PAGE_SIZE], 2);
     let err = add_root(image[..], 2, "entries", ENTRIES_SQL);
     if err.len != 0 { return err; }
-    let page = image[PAGE_SIZE..];
+    var leaf = 2;
+    var nodes: Child[>..] = [];
     var record: u8[>..] = [];
     for entry, i in entries {
         if i > 0 && entry.id <= entries[i - 1].id { return "ids must strictly increase"; }
@@ -157,8 +233,26 @@ fn create(entries: const Entry[:], out: u8[>..]&) -> const u8[:] {
         record[0] = record.len as u8;
         record.append(entry.label);
         record.append(entry.data);
-        let problem = insert_leaf(page, 0, entry.id, record[..]);
-        if problem.len != 0 { return problem; }
+        let problem = insert_leaf(page_buffer(image[..], leaf), 0, entry.id, record[..]);
+        if problem.len == 0 { continue; }
+        if problem != LEAF_FULL || i == 0 { return problem; }
+        if leaf == 2 {
+            // Keep sqlite_schema's root reference stable across the first split.
+            leaf = append_page(image);
+            if leaf == 0 { return "image too large"; }
+            copy_from(page_buffer(image[..], leaf), page_buffer(image[..], 2));
+        }
+        nodes.push(Child { number: leaf, maximum: entries[i-1].id });
+        leaf = append_page(image);
+        if leaf == 0 { return "image too large"; }
+        init_leaf(page_buffer(image[..], leaf), 0);
+        let why = insert_leaf(page_buffer(image[..], leaf), 0, entry.id, record[..]);
+        if why.len != 0 { return why; }
+    }
+    if nodes.len != 0 {
+        nodes.push(Child { number: leaf, maximum: entries[entries.len-1].id });
+        let issue = finish_tree(image, 2, nodes);
+        if issue.len != 0 { return issue; }
     }
     out.append(image[..]);
     return "";

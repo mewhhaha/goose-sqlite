@@ -48,7 +48,7 @@ sqlite3 -readonly "$tmp/new.db" 'PRAGMA integrity_check; SELECT id,label,hex(dat
 out/goose-sqlite rows entries < "$tmp/new.db"
 ```
 
-The expected result is `ok`, then `-7|雪|00FF` and `42|second|`. The image consists of two 4096-byte pages. The first contains the schema. The second must fit all cells and their pointers. Each record including its header is limited to 4061 bytes. Invalid input or insufficient space produces a nonzero exit and no image bytes. Command arguments cannot contain NULs and are visible to other processes on some systems. Use the library for binary or private inputs. Check the destination length and integrity before use since a failed redirect or interrupted pipe can leave incomplete data.
+The expected result is `ok`, then `-7|雪|00FF` and `42|second|`. Page one contains the schema and page two remains the table root. Small images fit in two 4096-byte pages. Larger inputs allocate leaves and interior levels up to the 128 MiB image limit. Each record including its header is limited to 4061 bytes. Invalid input or insufficient space produces a nonzero exit and no image bytes. Command arguments cannot contain NULs and are visible to other processes on some systems. Use the library for binary or private inputs. Check the destination length and integrity before use since a failed redirect or interrupted pipe can leave incomplete data.
 
 ### Initialize a disposable DD shard
 
@@ -79,7 +79,7 @@ Put [sqlite.goose](sqlite.goose) and the [sqlite directory](sqlite) under the en
 3. Call `let found, why = sqlite::next(cursor, row);` until `found` is false. A nonempty `why` signals failure. Stop on errors.
 4. Read `row.rowid` and inspect each `v.kind` in `row.values`. Use `v.integer`, `v.real` or `sqlite::bytes(row, v)` for text and blobs. Copy any bytes needed after advancing the cursor. The reader reuses the current row and tracks visited pages per scan.
 
-To build a fresh database, pass a slice of `sqlite::Entry` values to `sqlite::create(entries, out)`. Each entry has an `i64` id and borrowed byte slices for label and raw data. The output must be an empty `u8[>..]` builder. Errors leave it unchanged. No file operations occur in the library.
+To build a fresh database, pass a slice of `sqlite::Entry` values to `sqlite::create(entries, out)`. Each entry has an `i64` id and borrowed byte slices for label and raw data. The output must be an empty `u8[>..]` builder. Errors leave it unchanged. This initializer performs no file operations.
 
 ## Reader compatibility boundary
 
@@ -94,6 +94,6 @@ To build a fresh database, pass a slice of `sqlite::Entry` values to `sqlite::cr
 
 The design follows the [SQLite file format](https://sqlite.org/fileformat2.html) and takes inspiration from [Turso](https://github.com/tursodatabase/turso)'s independent implementation. Future work has separate acceptance criteria.
 
-1. **Interoperable writes.** Extend the fixed schema to split leaves, allocate overflow chains and stage batches with rollback. Keep indexed schemas outside the writable subset until index updates are atomic.
+1. **Interoperable writes.** Extend fresh images with overflow chains, then connect tree growth to rollback-safe page allocation and index maintenance.
 2. **Durability and concurrency.** Extend the existing rollback pager beyond fixed-size files. Move from frozen WAL frames to pinned reader snapshots, shared lock coordination and checkpoints. Inject interruptions around writes, syncs and checkpoints. Require coherent pre- or post-commit state and a clean SQLite integrity check after restart.
 3. **DD behavior.** Differentially test a scratch implementation against [DD storage](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose). Cover 32-shard routing, persisted version floors, monotonic conditional KV writes, tombstones, transactional memory conflicts, idempotent command replay and ordered outbox effects. Include restart, contention and rollback tests before considering integration.

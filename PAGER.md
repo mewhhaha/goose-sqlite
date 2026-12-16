@@ -1,6 +1,6 @@
 # Pager and recovery design
 
-**Next slice.** Grow fresh rowid trees through the standard table interior format and test separator boundaries against stock SQLite. Coordinate the WAL shared-memory contract through goose-linux. Keep the actual DD WAL adoption gate separate.
+**Next slice.** Add standard overflow chains to fresh records. Before admitting growth on a live connection, journal the original length and test truncation on failed extension. Coordinate the WAL shared-memory contract through goose-linux. Keep the actual DD WAL adoption gate separate.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 

@@ -26,10 +26,6 @@ fn edit(tx: ChangeSet&, number: i64) -> u8[:] {
     return tx.dirty[start..];
 }
 
-fn put32(buf: u8[:], offset: i64, value: i64) {
-    for i in 4 { buf[offset + i] = (value >> (24 - 8*i)) as! u8; }
-}
-
 fn bump_generation(tx: ChangeSet&) {
     let header = edit(tx, 1);
     let counter: i64 = binary::u32be(header, 24);

@@ -17,13 +17,13 @@ Each positive case must produce identical ordered keys, storage classes and valu
 | A1 · UTF-8 format 4, valid counters, rollback header 1/1, all page sizes, schema and rowid tree order | TestReader.test_page_sizes_and_wide_header, test_dd_and_all_serial_types | Supported |
 | A2 · Signed keys, physical serial classes, overflow | test_dd_and_all_serial_types, test_overflow_boundaries | Supported for finite numbers and valid UTF-8 |
 | A3 · Invalid headers, pointers, chains, serial codes, UTF-16, WAL and non-finite REALs | test_headers, test_record_errors, test_cycles_and_truncated_links, test_unsupported_images_and_values | Reject, no complete corruption audit |
-| A4 · New fixed entries table, unique ascending keys, exact limits, all varint width transitions | TestWriter.test_capacity, test_invalid_arguments_emit_no_image, test_goose_to_sqlite_and_back | Supported on one data leaf |
+| A4 · New fixed entries table, unique ascending keys, exact limits, all varint width transitions | TestWriter.test_capacity, test_interior_growth, test_invalid_arguments_emit_no_image, test_goose_to_sqlite_and_back | Fresh multi-level rowid trees |
 | A5 · SQLite edits a scratch copy and Goose rescans. Goose also rebuilds stock records into a new image for SQLite | test_goose_to_sqlite_and_back, test_sqlite_to_goose_to_new_image | Supported for entries |
 | A6 · Staged KV insert, overwrite and tombstone with PK consistency, stale-version and capacity rejection | TestPager.test_kv_index_and_floor, test_fragmented_index, test_stock_round_trip, test_rejected_changes | Offline only |
 | A7 · SQLite rollback journal preimages for inserted and overwritten keys | TestPager.test_stock_hot_journal_recovery | Stock SQLite plays back staged interruptions, no live commit |
 | A8 · Offline replay of stock-generated multi-segment rollback journals and malformed input rejection | TestPager.test_stock_spill_replay, test_bad_journal | Trusted 12-page fixture pairs only |
 
-Reader limits are 128 MiB per image, 16 MiB per record, 32 tree levels and 32,767 fields. The `create` command emits a fresh two-page 8192-byte image and accepts only `entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)`. See [README](README.md) for invocation. Single-page records are limited to 4061 payload bytes. The separate `create-shard` initializer emits 12 pages (49,152 bytes) with the exact initial DD state layout. The library accepts no destination file handle.
+Reader limits are 128 MiB per image, 16 MiB per record, 32 tree levels and 32,767 fields. The `create` command emits a fresh image of two or more 4096-byte pages and accepts only `entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)`. See [README](README.md) for invocation. Single-page records are limited to 4061 payload bytes. The separate `create-shard` initializer emits 12 pages (49,152 bytes) with the exact initial DD state layout. The library accepts no destination file handle.
 
 A6 accepts a known-good 12-page DD rollback snapshot with 4096-byte pages, no reserved tail, freelist or auto-vacuum, canonical schema payloads and one leaf per root. The table must use positive rowids and the stock UTF-8 BINARY composite key representation. The caller handles routing. The input must pass stock integrity checking independently. The staging layer compares the old KV index with sorted table keys and rejects stale floors, non-increasing versions, overflow and splits. After validation the writer binary-searches the ordered composite keys. It preserves existing index cells and freeblocks when the gap fits the new cell, otherwise compacts a fragmented leaf. It does not audit all unrelated pages.
 
@@ -200,3 +200,12 @@ The fixture starts at revision 4. Item 1 stages repeated-entity state, command g
 **CandidateContract.test_group_outer_failure** injects disk full during publication and I/O failure at database sync. Neither can expose replies, and stock recovery must reproduce every original byte. A process kill at the final directory sync after unlink must expose no replies but retain the whole committed group on the running kernel. Reopen with a stale expectation and recover the saved result without republishing actions.
 
 Coverage is one level of DD command savepoints on a preexisting shard and a synchronous test adapter. There is no general SQL savepoint interface. The asynchronous queue, cancellation and socket delivery are outside this gate.
+
+
+### Fresh table growth
+
+The CLI and embedding examples use direct memory64 and a 65536-page Wasm maximum, matching the Linux pager. The previous default address-space configuration exhausted a data region on the 273-leaf case. The CLI benchmark uses the same compiler settings. The Linux command-line argument limit can be smaller than the library's 128 MiB image limit.
+
+[The fresh bulk writer](sqlite/create.goose) keeps root page two stable and packs sorted local cells left to right. A table branch uses header type 5, the maximum signed rowid in each left subtree as its separator and a final right-child page number. With four bytes per child pointer, up to nine bytes per separator and two bytes per cell offset, 4096-byte interior pages safely hold 273 children. Distribute children over consecutive parents at each level.
+
+TestWriter.test_interior_growth requires stock dbstat, point lookups, exact scans, integrity and stock mutation followed by a Goose rescan for 2, 273 and 274 leaves, including negative separators and both signed endpoints. A late duplicate must emit no partial image. This is fresh-file growth. The rollback adapters still reject splits and any change to file length.

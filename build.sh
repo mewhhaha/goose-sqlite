@@ -39,7 +39,7 @@ build() {
     local source="$1" name="$2"
     shift 2
     "$GOOSEW" "$source" --check
-    "$GOOSEW" "$source" --target wasm-direct -O2 "$@" -o "out/$name.wasm"
+    "$GOOSEW" "$source" --target wasm-direct --wasm-memory64 --wasm-max-pages 65536 -O2 "$@" -o "out/$name.wasm"
     "$WTIME_AOT" "out/$name.wasm" --backend x64 -o "out/$name"
 }
 

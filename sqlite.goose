@@ -4,7 +4,6 @@ import binary;
 import sqlite.record;
 import sqlite.create;
 
-const MAX_IMAGE: i64 = 128 * 1024 * 1024;
 const MAX_PAYLOAD: i64 = 16 * 1024 * 1024;
 
 const NO_CHANGES: i64[0] = [];

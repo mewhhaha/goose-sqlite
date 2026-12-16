@@ -173,12 +173,12 @@ class TestWriter(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
 
-    def create(self, name, rows):
+    def create(self, name, rows, pages=2):
         args = [field for key, label, data in rows for field in (str(key), label, data.hex())]
         p = subprocess.run([CLI, "create", *args], stdin=subprocess.DEVNULL,
                            capture_output=True, check=True, timeout=5)
         self.assertEqual(p.stderr, b"")
-        self.assertEqual(len(p.stdout), 8192)
+        self.assertEqual(len(p.stdout), 4096*pages)
         path = self.directory / name
         with path.open("xb") as f:
             f.write(p.stdout)
@@ -247,8 +247,27 @@ class TestWriter(unittest.TestCase):
         # 8 header bytes, 128 8-byte rows, 340 9-byte rows and 4 extra text bytes.
         full = [(n, "abcd" if n == 0 else "", b"") for n in range(468)]
         self.create("packed.db", full)
-        args = [arg for n, label, _ in full for arg in [str(n), label, ""]]
-        self.reject("table leaf is full", *args, "468", "", "")
+        self.create("split.db", full+[(468,"",b"")], pages=4)
+
+    def test_interior_growth(self):
+        # One large local record per leaf. The 274th child forces a second
+        # level even with negative rowids requiring all nine separator bytes.
+        for count in (2, 273, 274):
+            ids = [-2**63+i for i in range(count-1)]+[2**63-1]
+            rows = [(key,"x"*2050,bytes([i % 256])) for i,key in enumerate(ids)]
+            interior = 3 if count == 274 else 1
+            path = self.create(f"tree-{count}.db", rows, pages=1+count+interior)
+            self.assertEqual(query(path,"PRAGMA page_count;"), [{"page_count":1+count+interior}])
+            self.assertEqual(query(path,"SELECT rootpage FROM sqlite_schema;"), [{"rootpage":2}])
+            self.assertEqual(query(path,"SELECT pagetype,count(*) AS n FROM dbstat WHERE name='entries' GROUP BY pagetype ORDER BY pagetype;"),
+                             [{"pagetype":"internal","n":interior},{"pagetype":"leaf","n":count}])
+            # Require stock point lookup on either side of the parent divider.
+            for i in (0, count//2-1, count//2, count-1):
+                self.assertEqual(query(path,f"SELECT id FROM entries WHERE id={ids[i]};"), [{"id":ids[i]}])
+            sqlite(path, f"DELETE FROM entries WHERE id={ids[0]}; INSERT INTO entries VALUES(0,'gap',x'AA');")
+            self.check_image(path, sorted(rows[1:]+[(0,"gap",b"\xaa")]))
+        # Fail only after growing the image. No partial bytes may escape.
+        self.reject("ids must strictly increase", "1", "x"*2500, "", "2", "x"*2500, "", "2", "", "")
 
     def reject(self, message, *args):
         p = subprocess.run([CLI, "create", *args], stdin=subprocess.DEVNULL,
