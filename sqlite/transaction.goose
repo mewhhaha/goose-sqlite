@@ -9,7 +9,7 @@ import std;
 enum Step {
     Shared, Inspect, Reserved, Pending, Exclusive, Revalidate,
     CreateJournal, WritePreimages, SyncPreimages, PublishHeader,
-    SyncJournal, SyncCreated, WritePage, SyncDatabase,
+    SyncJournal, SyncCreated, WritePage, TruncateDatabase, SyncDatabase,
     UnlinkJournal, SyncDeleted, Release,
 }
 
@@ -141,6 +141,9 @@ fn recover_locked<S>(s: S&) -> Outcome {
             && s.step(Step.WritePage, offset, original) != Io.Ok {
             return Outcome.RecoveryRequired;
         }
+    }
+    if image.len > restored.len && s.step(Step.TruncateDatabase, restored.len, "") != Io.Ok {
+        return Outcome.RecoveryRequired;
     }
     return finalize_delete(s, Outcome.Recovered);
 }

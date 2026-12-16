@@ -75,7 +75,7 @@ fn stage() -> const u8[:] {
         deleted: argv.len == 7,
     };
     var image: u8[>..] = [];
-    while image.len <= 49152 && read_stdin(image, 65536) {}
+    while image.len <= sqlite::MAX_SHARD_PAGES * sqlite::PAGE_SIZE && read_stdin(image, 65536) {}
     let db, err = sqlite::open(image[..]);
     if err.len != 0 { return err; }
     var tx = sqlite::ChangeSet { db: db, .. };

@@ -23,14 +23,29 @@ fn journal(tx: const ChangeSet&, nonce: u32, out: u8[>..]&) -> const u8[:] {
     if tx.db.local || !tx.ready || tx.numbers.len == 0 || tx.db.page_size != 4096 || out.len != 0 {
         return "invalid journal request";
     }
+    var added = 0;
+    var header = false;
+    if tx.dirty.len != tx.numbers.len * PAGE_SIZE { return "invalid dirty extent"; }
+    for n in tx.numbers {
+        if n < 1 { return "invalid page"; }
+        if n == 1 { header = true; }
+        if n > tx.db.pages {
+            added += 1;
+            if n != tx.db.pages + added { return "noncontiguous growth"; }
+        }
+    }
+    if !header || added != tx.added || tx.db.pages + added > MAX_SHARD_PAGES {
+        return "invalid journal extent";
+    }
     out.append(JOURNAL_MAGIC);
-    binary::write_u32be(out, tx.numbers.len as u32);
+    binary::write_u32be(out, (tx.numbers.len - added) as u32);
     binary::write_u32be(out, nonce);
     binary::write_u32be(out, tx.db.pages as u32);
     binary::write_u32be(out, 4096);
     binary::write_u32be(out, 4096);
     out.resize(4096, 0);
     for number in tx.numbers {
+        if number > tx.db.pages { continue; }
         let base = (number - 1) * 4096;
         let original = tx.db.image[base..base + 4096];
         binary::write_u32be(out, number as u32);
@@ -44,17 +59,20 @@ fn journal(tx: const ChangeSet&, nonce: u32, out: u8[>..]&) -> const u8[:] {
 // hot-journal detection and exclusion of live writers. There is no database
 // identity in a rollback journal. Never select a journal by size alone.
 fn restore_snapshot(image: const u8[:], log: const u8[:], out: u8[>..]&) -> const u8[:] {
-    let pages = image.len / 4096;
-    if out.len != 0 || (pages != 3 && pages != 12) || image.len % 4096 != 0 || log.len < 28 {
+    if out.len != 0 || log.len < 28 || image.len > MAX_SHARD_PAGES * PAGE_SIZE {
         return "unsupported recovery input";
     }
+    // The interrupted file may end halfway through an appended page.
+    let pages: i64 = binary::u32be(log, 16);
+    if (pages == 3 && image.len != 3*PAGE_SIZE) || (pages != 3 && !state_size(pages))
+        || image.len < pages*PAGE_SIZE { return "journal geometry mismatch"; }
     let sector: i64 = binary::u32be(log, 20);
     if sector < 512 || sector > 4096 || sector & (sector - 1) != 0 {
         return "unsupported sector size";
     }
     var restored: u8[>..] = [];
-    restored.append(image);
-    var seen: bool[12] = [false; 12];
+    restored.append(image[..pages*PAGE_SIZE]);
+    var seen: bool[MAX_SHARD_PAGES] = [false; MAX_SHARD_PAGES];
     var pos = 0;
     while pos < log.len {
         if log.len - pos < sector { return "short journal header"; }

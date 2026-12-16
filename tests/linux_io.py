@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 from pathlib import Path
 import json
+import growth
 import select
 import signal
 import sqlite3
@@ -233,3 +234,107 @@ class TestLinuxIO(unittest.TestCase):
                 self.reopen(fault == "fsync:error=EIO:when=5")
                 # A zero-magic unpublished journal may remain after a read.
                 self.log.unlink(missing_ok=True)
+
+    def test_extension(self):
+        old = growth.seed(self,self.db)
+        inode = self.db.stat().st_ino
+        with closing(sqlite3.connect(self.db, isolation_level=None)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM worker_kv").fetchall()
+            self.invoke(code=7)
+            self.assertFalse(self.log.exists())
+            self.assertEqual(self.db.read_bytes(),old)
+        self.invoke()
+        self.assertEqual(self.db.stat().st_ino,inode)
+        growth.verify(self,self.db,old,True)
+        # Stock may edit a grown tree. A subsequent Goose batch replaces z
+        # with a smaller tombstone while retaining both leaves and all rowids.
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE worker_kv SET value=x'00ff' WHERE key='k'")
+            db.commit()
+        self.invoke("batch")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            self.assertEqual(db.execute("SELECT rowid,key,value,deleted FROM worker_kv ORDER BY rowid").fetchall(),
+                             [(1,"z",b"",1),(2,"k",b"candidate",0),(3,"a",b"final",0)])
+        self.assertEqual(self.db.stat().st_size,14*4096)
+
+    def test_extension_cuts(self):
+        original = growth.seed(self,self.db)
+        inode = self.db.stat().st_ino
+        for stop in range(12,22):
+            for engine in ("stock","goose"):
+                with self.subTest(stop=stop,engine=engine):
+                    self.db.write_bytes(original)
+                    with self.paused(stop):
+                        if stop < 20:
+                            log = self.log.read_bytes()
+                            self.assertEqual(int.from_bytes(log[16:20],"big"),12)
+                            self.assertEqual(int.from_bytes(log[8:12],"big"),4)
+                            self.assertEqual([int.from_bytes(log[i:i+4],"big")
+                                              for i in range(4096,len(log),4104)],[2,3,4,1])
+                        self.assertEqual(self.db.stat().st_size,4096*(12+(stop>=16)+(stop>=17)))
+                    if engine == "goose" and stop < 20:
+                        self.invoke("recover")
+                        self.assertEqual(self.db.read_bytes(),original)
+                    growth.verify(self,self.db,original,stop>=20)
+                    self.assertEqual(self.db.stat().st_ino,inode)
+                    self.assertFalse(self.log.exists())
+
+    def test_extension_faults(self):
+        old = growth.seed(self,self.db)
+        for fault, pages in [("pwrite64:error=ENOSPC:when=11",12),("pwrite64:error=EIO:when=12",13),
+                      ("pwrite64:error=EIO:when=13",14),("fsync:error=EIO:when=4",14)]:
+            with self.subTest(commit=fault):
+                self.invoke(code=9,inject=fault)
+                self.assertEqual(self.db.stat().st_size,pages*4096)
+                self.assertTrue(self.log.exists())
+                self.invoke("recover")
+                self.assertEqual(self.db.read_bytes(),old)
+                growth.verify(self,self.db,old,False)
+        for fault in ["ftruncate:error=EIO:when=1","fsync:error=EIO:when=1",9,10,11]:
+            with self.subTest(recovery=fault):
+                with self.paused(19):
+                    undo = self.log.read_bytes()
+                if isinstance(fault,int):
+                    with self.paused(fault,"recover"):
+                        self.assertEqual(self.db.stat().st_size,(14 if fault==9 else 12)*4096)
+                else:
+                    self.invoke("recover",9,inject=fault)
+                self.assertEqual(self.log.read_bytes(),undo)
+                self.invoke("recover")
+                self.assertFalse(self.log.exists())
+                self.assertEqual(self.db.read_bytes(),old)
+                growth.verify(self,self.db,old,False)
+
+    def test_stock_extension_replay(self):
+        before = growth.seed(self,self.db)
+        with subprocess.Popen(["sqlite3","-batch","-bail",self.db],
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE) as stock:
+            try:
+                stock.stdin.write(b"""
+                    PRAGMA synchronous=FULL;
+                    PRAGMA cache_size=1;
+                    PRAGMA cache_spill=1;
+                    BEGIN IMMEDIATE;
+                    UPDATE state_floor SET version=10;
+                    INSERT INTO worker_kv VALUES('w','b','b',zeroblob(3800),'text',0,2);
+                    INSERT INTO worker_kv VALUES('w','b','c',zeroblob(3800),'text',0,3);
+                    INSERT INTO worker_kv VALUES('w','b','d',zeroblob(3800),'text',0,4);
+                    INSERT INTO memory_meta VALUES('w','b','k',1,2);
+                    INSERT INTO memory_commands VALUES('w','b','k','cmd',X'00',1);
+                    SELECT 'spilled';
+                """)
+                stock.stdin.flush()
+                self.assertTrue(select.select([stock.stdout],[],[],5)[0])
+                self.assertEqual(stock.stdout.readline(),b"spilled\n")
+                self.assertGreater(self.db.stat().st_size,len(before))
+                self.invoke("recover",7)
+            finally:
+                stock.kill()
+                stock.wait(timeout=5)
+        self.assertEqual(stock.returncode,-signal.SIGKILL)
+        self.assertGreaterEqual(self.log.read_bytes().count(bytes.fromhex("d9d505f920a163d7")),2)
+        self.invoke("recover")
+        self.assertEqual(self.db.read_bytes(),before)
+        growth.verify(self,self.db,before,False)

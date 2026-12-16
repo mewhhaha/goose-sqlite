@@ -75,24 +75,72 @@ fn index_record(record: u8[>..]&, item: IndexKey) {
 // Validate the catalog by record, independent of the page's freeblocks and
 // cell packing. In particular, reject triggers or different PK collations.
 fn shard_layout(db: Database) -> bool {
-    return db.pages == 12 && fixed_layout(db);
+    return state_size(db.pages) && fixed_layout(db);
 }
 
 fn cache_layout(db: Database) -> bool {
     return db.pages == 3 && fixed_layout(db);
 }
 
+// The only movable pages are the complete, dense set of KV children.
+// Check ownership and each divider against the last rowid in its left leaf
+// before reusing any page. Stock can number siblings out of rowid order.
+fn kv_children(db: Database) -> bool {
+    let root_page = page(db, 3);
+    let count: i64 = binary::u16be(root_page, 3);
+    let first: i64 = binary::u16be(root_page, 5);
+    if root_page[0] != 5 || count+1 != db.pages-12 || first < 12+count*2 || first > PAGE_SIZE {
+        return false;
+    }
+    var seen: bool[MAX_SHARD_PAGES] = [false; MAX_SHARD_PAGES];
+    var previous = 0;
+    for i in (count+1) {
+        var n: i64 = binary::u32be(root_page, 8);
+        var divider = 0;
+        if i < count {
+            let ptr: i64 = binary::u16be(root_page, 12+2*i);
+            if ptr < first || ptr+4 >= PAGE_SIZE { return false; }
+            n = binary::u32be(root_page, ptr);
+            var offset = ptr+4;
+            let key, ok = read_varint(root_page, offset);
+            if !ok { return false; }
+            divider = key;
+        }
+        if n <= 12 || n > db.pages || seen[n-1] { return false; }
+        seen[n-1] = true;
+        let leaf = page(db, n);
+        let rows: i64 = binary::u16be(leaf, 3);
+        let start: i64 = binary::u16be(leaf, 5);
+        if leaf[0] != 13 || rows == 0 || start < 8+2*rows || start > PAGE_SIZE { return false; }
+        for j in rows {
+            var pos: i64 = binary::u16be(leaf, 8+2*j);
+            if pos < start { return false; }
+            let size, complete = read_varint(leaf, pos);
+            let id, good = read_varint(leaf, pos);
+            if !complete || !good || size < 1 || size > PAGE_SIZE-35 || size > PAGE_SIZE-pos
+                || id <= previous { return false; }
+            previous = id;
+        }
+        if i < count && divider != previous { return false; }
+    }
+    return true;
+}
+
 fn fixed_layout(db: Database) -> bool {
-    if (db.pages != 12 && db.pages != 3) || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
-        || binary::u32be(page(db, 1), 36) != 0 || binary::u32be(page(db, 1), 52) != 0 {
+    if (!state_size(db.pages) && db.pages != 3) || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
+        || binary::u32be(page(db, 1), 32) != 0 || binary::u32be(page(db, 1), 36) != 0 || binary::u32be(page(db, 1), 52) != 0 {
         return false;
     }
     var reference: u8[>..] = [];
-    let why = if db.pages == 12 { create_shard(reference) } else { create_cache(reference) };
+    let why = if db.pages >= 12 { create_shard(reference) } else { create_cache(reference) };
     if why.len != 0 { return false; }
     let expected, err = open(reference[..]);
     if err.len != 0 { return false; }
-    for i in 1..(db.pages+1) {
+    for i in 1..(expected.pages+1) {
+        if i == 3 && db.pages > 12 {
+            if !kv_children(db) { return false; }
+            continue;
+        }
         let h = if i == 1 { 100 } else { 0 };
         if page(db, i)[h] != page(expected, i)[h] { return false; }
     }
@@ -283,7 +331,7 @@ fn pk(payload: const u8[:], v: const Value[:], root_page: i64, id: i64, slot: i6
 fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i64) -> const u8[:] {
     if changes.entries.len == 0 { return ""; }
     if (number == 2 && tx.db.pages != 3)
-        || (number != 2 && (tx.db.pages != 12 || number < 3 || number > 11 || number % 2 == 0)) {
+        || (number != 2 && (!state_size(tx.db.pages) || number < 3 || number > 11 || number % 2 == 0)) {
         return "invalid table root";
     }
     for n in tx.numbers { if n == number { return "duplicate table edit"; } }
@@ -352,6 +400,7 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         keys[pos] = item;
         cells.push(Cell { rowid: last, payload: payload });
     }
+    if number == 3 { return pack_kv(tx, cells[..]); }
     let data = edit(tx, number);
     clear_leaf(data, 13);
     for cell in cells {
@@ -369,6 +418,42 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
             let err = insert_leaf(idx, 0, 0, record[..]);
             if err.len != 0 { return err; }
         }
+    }
+    return "";
+}
+
+// KV edits are upserts or tombstones. Preserve each rowid, the root and
+// the PK index. Reuse existing leaves before growing the file. Reserve one
+// row per remaining old leaf so smaller replacements never orphan pages.
+fn pack_kv(tx: ChangeSet&, cells: const Cell[:]) -> const u8[:] {
+    let old = tx.db.pages - 12;
+    if cells.len < old { return "cannot retire KV pages"; }
+    var leaf = if old == 0 { 3 } else { 13 };
+    clear_leaf(edit(tx, leaf), 13);
+    var nodes: Child[>..] = [];
+    for cell, i in cells {
+        let reserve = i > 0 && cells.len-i == old-nodes.len-1;
+        let err = if reserve { LEAF_FULL } else {
+            insert_leaf(edit(tx, leaf), 0, cell.rowid, cell.payload)
+        };
+        if err.len == 0 { continue; }
+        if err != LEAF_FULL || i == 0 { return err; }
+        if leaf == 3 {
+            leaf = allocate_page(tx);
+            if leaf == 0 { return "KV page limit"; }
+            copy_from(edit(tx, leaf), edit(tx, 3));
+        }
+        nodes.push(Child { number: leaf, maximum: cells[i-1].rowid });
+        leaf = if nodes.len < old { 13 + nodes.len } else { allocate_page(tx) };
+        if leaf == 0 { return "KV page limit"; }
+        let data = edit(tx, leaf);
+        clear_leaf(data, 13);
+        let why = insert_leaf(data, 0, cell.rowid, cell.payload);
+        if why.len != 0 { return why; }
+    }
+    if nodes.len != 0 {
+        nodes.push(Child { number: leaf, maximum: cells[cells.len-1].rowid });
+        if !table_interior(edit(tx, 3), nodes[..]) { return "invalid KV branch"; }
     }
     return "";
 }

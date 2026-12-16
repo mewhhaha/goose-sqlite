@@ -68,7 +68,7 @@ out/goose-sqlite create-shard |
 
 The arguments after `image` are the expected state floor, worker, binding, key, encoding and hexadecimal value. Omit both encoding and value to stage a DD tombstone. The caller selects the correct shard. A successful operation increments the floor once, preserves an existing rowid or inserts a new composite primary key, and updates the generation. The floor precondition detects a mismatched snapshot only. It cannot serialize concurrent writers.
 
-Only use complete, independently integrity-checked disposable snapshots with the fixed layout in [SPEC.md](SPEC.md). The separate Linux fixture driver tests publication, locking and recovery within its narrow scope. The test-only `stage-kv journal` variant exports preimages for the same operation. The separate replay example verifies the reverse direction with a stock-generated journal on disposable copies. See the [pager design](PAGER.md) for pairing constraints and fault tests.
+Only use complete, independently integrity-checked disposable snapshots with the bounded [DD layout](SPEC.md#journaled-kv-growth). The separate Linux fixture driver tests publication, locking and recovery within its narrow scope. The test-only `stage-kv journal` variant exports preimages for the same operation. The separate replay example verifies the reverse direction with a stock-generated journal on disposable copies. See the [pager design](PAGER.md) for pairing constraints and fault tests.
 
 ## Embed in Goose
 
@@ -95,5 +95,5 @@ To build a fresh database, pass a slice of `sqlite::Entry` values to `sqlite::cr
 The design follows the [SQLite file format](https://sqlite.org/fileformat2.html) and takes inspiration from [Turso](https://github.com/tursodatabase/turso)'s independent implementation. Future work has separate acceptance criteria.
 
 1. **Interoperable writes.** Connect the fresh writer’s tree and overflow encoders to rollback-safe page allocation and index maintenance.
-2. **Durability and concurrency.** Extend the existing rollback pager beyond fixed-size files. Extend read-only WAL attachment to reader mark allocation, recovery and two-way checkpoint coordination. Inject interruptions around writes, syncs and checkpoints. Require coherent pre- or post-commit state and a clean SQLite integrity check after restart.
+2. **Durability and concurrency.** Extend rollback growth beyond KV table leaves to indexes and overflow chains. Extend read-only WAL attachment to reader mark allocation, recovery and two-way checkpoint coordination. Inject interruptions around writes, syncs and checkpoints. Require coherent pre- or post-commit state and a clean SQLite integrity check after restart.
 3. **DD behavior.** Differentially test a scratch implementation against [DD storage](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose). Cover 32-shard routing, persisted version floors, monotonic conditional KV writes, tombstones, transactional memory conflicts, idempotent command replay and ordered outbox effects. Include restart, contention and rollback tests before considering integration.

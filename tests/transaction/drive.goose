@@ -24,7 +24,7 @@ fn name(op: sqlite::Step) -> const u8[:] {
         CreateJournal => "create", WritePreimages => "preimages",
         SyncPreimages => "sync-preimages", PublishHeader => "publish",
         SyncJournal => "sync-journal", SyncCreated => "sync-create",
-        WritePage => "page", SyncDatabase => "sync-database",
+        WritePage => "page", TruncateDatabase => "truncate", SyncDatabase => "sync-database",
         UnlinkJournal => "unlink", SyncDeleted => "sync-delete", Release => "release",
     }
 }
@@ -84,9 +84,18 @@ fn step(d: Disk&, op: sqlite::Step, offset: i64, bytes: const u8[:]) -> sqlite::
     if op == sqlite::Step.WritePage {
         if !d.durable_link || !d.linked || d.synced[..] != d.log[..] || bytes.len != 4096
             || offset % 4096 != 0 { abort("unprotected write"); }
+        if offset > d.data.len { abort("sparse extension"); }
+        if offset+n > d.data.len { d.data.resize(offset+n, 0); }
         copy_from(d.data[offset..offset+n], bytes[..n]);
     }
-    if op == sqlite::Step.SyncDatabase { copy_from(d.stable[..], d.data[..]); }
+    if op == sqlite::Step.TruncateDatabase {
+        if !d.durable_link || !d.linked || offset >= d.data.len { abort("unsafe truncate"); }
+        d.data.resize(offset, 0);
+    }
+    if op == sqlite::Step.SyncDatabase {
+        d.stable.clear();
+        d.stable.append(d.data[..]);
+    }
     if op == sqlite::Step.UnlinkJournal {
         if d.stable[..] != d.data[..] { abort("early unlink"); }
         d.linked = false;

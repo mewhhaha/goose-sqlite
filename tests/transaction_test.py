@@ -2,6 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import growth
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -105,3 +106,35 @@ class TestTransaction(unittest.TestCase):
         self.assertEqual(outcome, "recovery")
         self.assertNotIn("page", trace)
         self.assertEqual((root / "visible.db-journal").read_bytes(), broken)
+
+    def test_extension_torn(self):
+        with TemporaryDirectory() as d:
+            path = Path(d)/"shard.db"
+            path.write_bytes(self.base)
+            old = growth.seed(self,path)
+        order = WRITE[:WRITE.index("sync-database")]+["page","page"]+WRITE[WRITE.index("sync-database"):]
+        root, trace, status = self.drive(old)
+        self.assertEqual((trace,status),(order,"committed"))
+        growth.verify(self,root/"visible.db",old,True)
+        for i in range(6):
+            with self.subTest(write=i):
+                root, trace, status = self.drive(old,at=order.index("page")+i+1,fault="torn")
+                self.assertEqual(status,"recovery")
+                partial = (root/"visible.db").read_bytes()
+                log = (root/"visible.db-journal").read_bytes()
+                if i in (3,4):
+                    self.assertEqual(len(partial),(12+i-3)*4096+2048)
+                # Require both recovery engines on the identical torn write.
+                repaired, trace, status = self.drive(partial,log,"recover")
+                self.assertEqual(status,"recovered")
+                self.assertEqual("truncate" in trace,i>=3)
+                for name in ("visible.db","synced.db"):
+                    self.assertEqual((repaired/name).read_bytes(),old)
+                    growth.verify(self,root/name,old,False)
+        # Geometry and preimage damage must fail before any restoration.
+        for bad in [log[:16]+(11).to_bytes(4,"big")+log[20:],log[:-1]]:
+            rejected, trace, status = self.drive(partial,bad,"recover")
+            self.assertEqual(status,"recovery")
+            self.assertNotIn("truncate",trace)
+            self.assertNotIn("page",trace)
+            self.assertEqual((rejected/"visible.db").read_bytes(),partial)

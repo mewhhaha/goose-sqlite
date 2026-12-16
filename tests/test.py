@@ -523,6 +523,30 @@ class TestPager(unittest.TestCase):
         self.assertEqual(restored, self.base)
         self.verify(restored, 0)
 
+    def test_shard_growth_bounds(self):
+        image = self.base
+        for i in range(24):
+            args = image,i,"w","b",f"{23-i:02d}","raw",(bytes([i])*2500).hex()
+            grown = self.stage(*args)
+            self.assertEqual(len(grown),4096*(12 if i==0 else 13+i))
+            if i in (1,2,23):
+                self.assertEqual(self.replay(grown,self.stage(*args,output="journal")),image)
+            image = grown
+        self.path.write_bytes(image)
+        self.assertEqual(query(self.path,"PRAGMA integrity_check;"),[{"integrity_check":"ok"}])
+        self.assertEqual(query(self.path,"SELECT key,rowid,version FROM worker_kv ORDER BY worker,binding,key;"),
+                         [dict(key=f"{i:02d}",rowid=24-i,version=24-i) for i in range(24)])
+        self.stage(image,24,"w","b","limit","raw","00"*2500,error="KV page limit")
+        for kind in ("child","divider"):
+            broken = bytearray(image)
+            root = 2*4096
+            first = root+int.from_bytes(image[root+12:root+14],"big")
+            if kind=="child":
+                broken[first:first+4] = (4).to_bytes(4,"big")
+            else:
+                broken[first+4] ^= 1
+            self.stage(broken,24,"w","b","bad",error="unsupported shard layout")
+
     def test_bad_journal(self):
         args = (self.base, 0, "w", "b", "k", "raw", "0080")
         after = self.stage(*args)

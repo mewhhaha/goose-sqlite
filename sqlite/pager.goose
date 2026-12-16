@@ -3,12 +3,21 @@ import sqlite;
 import binary;
 import std;
 
+// Bound the mutable working set independently of the offline reader. All
+// pages above the eleven DD roots belong to a single level of KV leaves.
+const MAX_SHARD_PAGES: i64 = 36;
+
+fn state_size(n: i64) -> bool {
+    return n == 12 || (n >= 14 && n <= MAX_SHARD_PAGES);
+}
+
 // A transaction owns only the changed pages. The pinned base supplies unchanged
 // pages and journal preimages. An error must never make partial edits publishable.
 root struct ChangeSet {
     db: Database,
     numbers: i64[>..] = [],
     dirty: u8[>..] = [],
+    added: i64 = 0,
     ready: bool = false,
 }
 
@@ -26,10 +35,23 @@ fn edit(tx: ChangeSet&, number: i64) -> u8[:] {
     return tx.dirty[start..];
 }
 
+// New pages form a dense suffix, private until publication. They have no
+// preimage. Recovery discards them by restoring the journal's original size.
+fn allocate_page(tx: ChangeSet&) -> i64 {
+    if tx.db.local || tx.ready || tx.db.pages + tx.added >= MAX_SHARD_PAGES { return 0; }
+    tx.added += 1;
+    let n = tx.db.pages + tx.added;
+    tx.numbers.push(n);
+    var blank: u8[PAGE_SIZE] = [0; PAGE_SIZE];
+    tx.dirty.append(blank[..]);
+    return n;
+}
+
 fn bump_generation(tx: ChangeSet&) {
     let header = edit(tx, 1);
     let counter: i64 = binary::u32be(header, 24);
     put32(header, 24, counter + 1);
+    put32(header, 28, tx.db.pages + tx.added);
     put32(header, 92, counter + 1);
     put32(header, 96, 0);
 }
@@ -39,6 +61,7 @@ fn snapshot(tx: const ChangeSet&, out: u8[>..]&) -> const u8[:] {
     if !tx.ready || out.len != 0 { return "no prepared image or nonempty output"; }
     let width = tx.db.page_size;
     out.append(tx.db.image);
+    out.resize((tx.db.pages + tx.added) * width, 0);
     for number, i in tx.numbers {
         copy_from(out[(number-1)*width..number*width], tx.dirty[i*width..(i+1)*width]);
     }
@@ -52,6 +75,7 @@ fn snapshot(tx: const ChangeSet&, out: u8[>..]&) -> const u8[:] {
 fn local_view(tx: const ChangeSet&) -> Database {
     var db = tx.db;
     db.local = true;
+    db.pages += tx.added;
     db.changed = tx.numbers[..];
     db.staged = tx.dirty[..];
     return db;

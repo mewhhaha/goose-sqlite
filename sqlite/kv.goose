@@ -71,7 +71,7 @@ fn prepare_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
     return issue;
 }
 
-// The fixed-layout gate bounds this scan to one table leaf.
+// The mutable shard gate bounds this scan to 24 table leaves.
 fn get_kv(db: Database, key: Key, value: u8[>..]&, encoding: u8[>..]&) -> i64 {
     if !shard_layout(db) { return -1; }
     var cur = Cursor { db: db, .. };

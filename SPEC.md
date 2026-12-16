@@ -21,11 +21,11 @@ Each positive case must produce identical ordered keys, storage classes and valu
 | A5 · SQLite edits a scratch copy and Goose rescans. Goose also rebuilds stock records into a new image for SQLite | test_goose_to_sqlite_and_back, test_sqlite_to_goose_to_new_image | Supported for entries |
 | A6 · Staged KV insert, overwrite and tombstone with PK consistency, stale-version and capacity rejection | TestPager.test_kv_index_and_floor, test_fragmented_index, test_stock_round_trip, test_rejected_changes | Offline only |
 | A7 · SQLite rollback journal preimages for inserted and overwritten keys | TestPager.test_stock_hot_journal_recovery | Stock SQLite plays back staged interruptions, no live commit |
-| A8 · Offline replay of stock-generated multi-segment rollback journals and malformed input rejection | TestPager.test_stock_spill_replay, test_bad_journal | Trusted 12-page fixture pairs only |
+| A8 · Offline replay of stock-generated multi-segment rollback journals and malformed input rejection | TestPager.test_stock_spill_replay, test_bad_journal | Trusted bounded fixture pairs only |
 
 Reader limits are 128 MiB per image, 16 MiB per record, 32 tree levels and 32,767 fields. The `create` command emits a fresh image of two or more 4096-byte pages and accepts only `entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)`. See [README](README.md) for invocation. Table records over 4061 bytes spill to overflow pages up to the reader’s 16 MiB record limit. The separate `create-shard` initializer emits 12 pages (49,152 bytes) with the exact initial DD state layout. The library accepts no destination file handle.
 
-A6 accepts a known-good 12-page DD rollback snapshot with 4096-byte pages, no reserved tail, freelist or auto-vacuum, canonical schema payloads and one leaf per root. The table must use positive rowids and the stock UTF-8 BINARY composite key representation. The caller handles routing. The input must pass stock integrity checking independently. The staging layer compares the old KV index with sorted table keys and rejects stale floors, non-increasing versions, overflow and splits. After validation the writer binary-searches the ordered composite keys. It preserves existing index cells and freeblocks when the gap fits the new cell, otherwise compacts a fragmented leaf. It does not audit all unrelated pages.
+A6 accepts a known-good DD rollback snapshot of 12 or 14–36 pages with 4096-byte pages, no reserved tail, freelist or auto-vacuum, canonical schema payloads and one leaf per root except for the KV table. The table must use positive rowids and the stock UTF-8 BINARY composite key representation. The caller handles routing. The input must pass stock integrity checking independently. The staging layer compares the old KV index with sorted table keys and rejects stale floors, non-increasing versions, overflow and index splits. After validation the writer binary-searches the ordered composite keys. It preserves existing index cells and freeblocks when the gap fits the new cell, otherwise compacts a fragmented leaf. It does not audit all unrelated pages.
 
 `import sqlite.kv;` provides `sqlite::stage_kv(tx, expected, op)` on a fresh `sqlite::ChangeSet { db: db, .. }`. Keep the base immutable for the lifetime of the change set. Only a complete preparation sets `ready`. `sqlite::snapshot(tx, out)` exports into an empty buffer. Drop the entire change set on failure. Each transaction owns a fresh change set. A live writer must acquire locks before reading and must never publish this buffer via a file rename.
 
@@ -102,7 +102,7 @@ Both profiles build [the same coordinator against goose-linux](PAGER.md#linux-ro
 | killed_stock_writer | Kill a stock CLI after a multi-segment spill. Goose alone recovers the original file before SQLite reopens and checks integrity. |
 | kernel_faults | Inject fcntl EIO, pread64 EINTR, pwrite64 ENOSPC, unlinkat EIO and EIO at each of five fsync calls. Require no success acknowledgement and independently reopen. |
 
-The low-level fixture driver uses immediate busy reporting. It does not implement automatic recovery of cold sidecars, growth, truncation, WAL or a production VFS. B7 stays blocked. A successful Linux test is scoped to these exact operations.
+The low-level fixture driver uses immediate busy reporting. It does not implement automatic recovery of cold sidecars, general page reclamation, WAL or a production VFS. B7 stays blocked. A successful Linux test is scoped to these exact operations.
 
 ## Opt-in DD rollback KV differential · partial B1, B2, B3 and B7
 
@@ -147,7 +147,7 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | B3 | Reserved groups, command savepoints, monotonic floors, stale Memory checks | Async scheduling and restart repair of regressed floors |
 | B4 | Atomic Memory, replay and separate cache TTL | Worker integration and effect delivery lifecycle |
 | B5 | DELETE contention, timeouts and retries, read mark blocking a stock WAL reset | WAL writer concurrency and worker behavior |
-| B6 | Model cuts, Linux syscall failures, SIGKILL and stock reopen | File resize, WAL recovery, torn sectors and device durability validation |
+| B6 | Model cuts, bounded KV extension and truncation, Linux syscall failures, SIGKILL and stock reopen | General resizing, WAL recovery, torn sectors and device durability validation |
 | B7 | Selected synchronous DD wrappers, rollback files and return to stock | Full opt-in DD integration and rollback rehearsals |
 
 **test_repeated_recovery** starts a new candidate get or put after killing the nine-page Memory write at database sync. An injected EIO on recovery write three must preserve the original journal and leave no success output. A subsequent process must recover before returning the old value or committing the next KV version. SQLite opens only afterwards to compare all Memory tables and integrity. With a damaged journal checksum, require both entry points to fail without changing either file.
@@ -221,7 +221,7 @@ The CLI and embedding examples use direct memory64 and a 65536-page Wasm maximum
 
 [The fresh bulk writer](sqlite/create.goose) keeps root page two stable and packs sorted local cells left to right. A table branch uses header type 5, the maximum signed rowid in each left subtree as its separator and a final right-child page number. With four bytes per child pointer, up to nine bytes per separator and two bytes per cell offset, 4096-byte interior pages safely hold 273 children. Distribute children over consecutive parents at each level.
 
-TestWriter.test_interior_growth requires stock dbstat, point lookups, exact scans, integrity and stock mutation followed by a Goose rescan for 2, 273 and 274 leaves, including negative separators and both signed endpoints. A late duplicate must emit no partial image. This is fresh-file growth. The rollback adapters still reject splits and any change to file length.
+TestWriter.test_interior_growth requires stock dbstat, point lookups, exact scans, integrity and stock mutation followed by a Goose rescan for 2, 273 and 274 leaves, including negative separators and both signed endpoints. A late duplicate must emit no partial image. Rollback growth has a separate bound below.
 
 ### Fresh overflow chains
 
@@ -229,3 +229,20 @@ The reader and fresh writer use the same file-format §1.6 local payload calcula
 
 - TestWriter.test_write_overflow compares the page types and payload lengths from stock dbstat on independently generated stock and Goose images at eight boundary sizes. Mix 70 full overflow pages with five leaves. Require exact typed scans before and after stock changes and zero emitted bytes on a late duplicate.
 - TestWriter.test_writer_limits runs the [direct API probe](tests/writer_limits.goose) to bypass shell argument limits. Reject a 16 MiB plus one byte record and an image exceeding 128 MiB, each with empty output. At exactly 16 MiB including the header, require stock integrity, total payload length and every blob byte on reopen.
+
+## Journaled KV growth
+
+Both direct profiles require the following checks against pinned stock SQLite. Use [the pager protocol](PAGER.md#rollback-file-growth) and SQLite [rollback journals](https://sqlite.org/fileformat2.html#the_rollback_journal). State page 3 may be a leaf or a one-level table branch. Its children must own exactly pages 13 through the end, with distinct nonempty leaves, ordered positive rowids and exact left maxima. Page 4 remains the sole primary-index leaf. Upserts and tombstones repack rowid leaves while preserving old rowids. Smaller values retain at least one row per existing leaf. Invalid page ownership, separators, overfull indexes and overflow payloads fail before publication.
+
+The working set is deliberately bounded to 24 KV leaves and 36 pages total. A complete one-segment journal at that bound fits the Linux adapter’s 160,000-byte read limit. No general freelist, index split, shrinking commit, auto-vacuum or Memory/cache tree growth is covered.
+
+| Required test | Result required |
+| --- | --- |
+| TestPager.test_shard_growth_bounds | Stage 24 descending composite keys. Replay first, subsequent and final extensions. Check all mappings through stock SQLite. Reject an extra leaf, a misdirected child and a bad divider. |
+| TestTransaction.test_extension_torn | Tear each of six page writes halfway. Recover the same interrupted bytes with both engines, including half-page extensions. Damaged geometry or a short journal must trigger no writes or truncation. |
+| TestLinuxIO.test_extension | Stock fills page 3 to 27 free bytes. Respect a concurrent stock reader. Grow from 12 to 14 pages on the same inode. Require stock integrity, forced primary-index scan, stock edit and a subsequent Goose batch on the grown tree. |
+| TestLinuxIO.test_extension_cuts | Kill at ten publication barriers and try both recovery paths. Check four original preimages, exact original length and bytes before deletion, and all committed rows after deletion. |
+| TestLinuxIO.test_extension_faults | Inject ENOSPC or EIO at the new leaves, page one, database sync, truncate and recovery sync. Kill immediately around truncation and sync. Retain the journal on recovery failure. Retry and require a byte-identical base. |
+| TestLinuxIO.test_stock_extension_replay | Kill a stock writer after a multi-segment spill extends the file. Refuse recovery while it owns RESERVED. Goose must restore the entire original file before stock reopens it. |
+
+These are process and syscall tests on disposable local files. They do not establish storage-device durability.
