@@ -1,6 +1,6 @@
 # goose-sqlite
 
-A pure-Goose library for scanning offline SQLite 3 images and creating new images with a fixed schema. The library uses the Goose standard library and has no SQLite binding. The CLI compiles through WebAssembly to a standalone Linux executable.
+A pure-Goose library for scanning offline SQLite 3 images and creating new images with fixed schemas. The library uses the Goose standard library and has no SQLite binding. The CLI compiles through WebAssembly to a standalone Linux executable.
 
 There is no in-place editing, SQL executor, locking or crash recovery. Use disposable fixtures or consistent offline snapshots only. Never point it at a live database or rely on it for production data.
 
@@ -33,7 +33,7 @@ The separate rowid is the signed table key. SQLite stores a NULL placeholder for
 
 ## Create a fresh image
 
-`create` accepts zero or more triples of signed decimal ID, UTF-8 label and even-length hexadecimal blob. Supply IDs in strictly increasing order. The only schema is
+`create` accepts zero or more triples of signed decimal ID, UTF-8 label and even-length hexadecimal blob. Supply IDs in strictly increasing order. This command uses one schema
 
 ```sql
 CREATE TABLE entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)
@@ -49,6 +49,12 @@ out/goose-sqlite rows entries < "$tmp/new.db"
 ```
 
 The expected result is `ok`, then `-7|雪|00FF` and `42|second|`. The image consists of two 4096-byte pages. The first contains the schema. The second must fit all cells and their pointers. Each record including its header is limited to 4061 bytes. Invalid input or insufficient space produces a nonzero exit and no image bytes. Command arguments cannot contain NULs and are visible to other processes on some systems. Use the library for binary or private inputs. Check the destination length and integrity before use since a failed redirect or interrupted pipe can leave incomplete data.
+
+### Initialize a disposable DD shard
+
+`out/goose-sqlite create-shard` takes no arguments and writes a fresh 49,152-byte image on stdout. Use the same fresh-path and noclobber precautions. It initializes DD's six state tables, five empty primary-key index roots and `state_floor(1,0)`. To call this from Goose, add `import sqlite.dd;` and call `sqlite::create_shard(out)` with an empty builder.
+
+The pinned DD reference harness compares every schema row, then runs DD's synchronous storage operations using stock SQLite on the generated image. Stock SQLite owns all later writes, index maintenance, WAL handling and restart behavior. This initializer does not replace a running DD database.
 
 ## Embed in Goose
 

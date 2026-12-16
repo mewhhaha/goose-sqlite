@@ -84,9 +84,9 @@ class StockContract(unittest.TestCase):
         self.addCleanup(db.close)
         return db
 
-    def run_consumer(self):
+    def run_consumer(self, *args):
         # Only this stock oracle receives SQL. The CLI receives a DELETE snapshot.
-        with subprocess.Popen([ROOT / "out/dd-consumer"], cwd=self.root,
+        with subprocess.Popen([ROOT / "out/dd-consumer", *args], cwd=self.root,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
             try:
                 for line in p.stdout:
@@ -129,6 +129,9 @@ class StockContract(unittest.TestCase):
         self.assertEqual(self.db.execute("PRAGMA synchronous").fetchone(), (2,))
 
     def test_dd_operations(self):
+        self.check_dd_operations()
+
+    def check_dd_operations(self):
         all_rows = lambda sql: self.db.execute(sql).fetchall()
         self.assertEqual(all_rows("SELECT * FROM state_floor"), [(1, 4)])
         self.assertEqual(all_rows("SELECT * FROM worker_kv"), [("w","b","k",b"latest","text",0,3)])
@@ -141,6 +144,37 @@ class StockContract(unittest.TestCase):
         self.assertEqual(self.handles[2].execute("SELECT cache_key FROM cache_entries").fetchall(),
                          [("live",)])
         self.assertEqual(all_rows("PRAGMA integrity_check"), [("ok",)])
+
+    def test_goose_shard_reopen(self):
+        # Obtain expected DDL independently from the empty-directory DD run.
+        query = "SELECT rowid,* FROM sqlite_schema ORDER BY rowid"
+        expected = self.db.execute(query).fetchall()
+        for conn in self.handles.values():
+            conn.close()
+        self.handles.clear()
+        self.root = self.root / "goose"
+        self.path = self.root / f"fixture/state/shard-{self.shard:02d}.db"
+        self.path.parent.mkdir(parents=True)
+        made = subprocess.run([CLI, "create-shard"], check=True, capture_output=True, timeout=5)
+        self.assertEqual(len(made.stdout), 12 * 4096)
+        with self.path.open("xb") as f:
+            f.write(made.stdout)
+        with closing(sqlite3.connect(self.path)) as initial:
+            self.assertEqual(initial.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(initial.execute(query).fetchall(), expected)
+            self.assertEqual(initial.execute("SELECT * FROM state_floor").fetchall(), [(1, 0)])
+            for table in TABLES[1:]:
+                self.assertEqual(initial.execute(f"SELECT * FROM {table}").fetchall(), [])
+        self.run_consumer()
+        self.check_dd_operations()
+        for conn in self.handles.values():
+            conn.close()
+        self.handles.clear()
+        self.run_consumer("reopen")
+        self.assertEqual(self.db.execute("SELECT * FROM state_floor").fetchall(), [(1, 5)])
+        self.assertEqual(self.db.execute("SELECT value,version FROM worker_kv").fetchall(),
+                         [(b"after restart", 5)])
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
 
     def test_backup_snapshot(self):
         self.assertTrue(Path(str(self.path) + "-wal").stat().st_size > 32)

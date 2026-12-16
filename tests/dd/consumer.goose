@@ -7,6 +7,20 @@ import dd_crypto;
 fn main() {
     var st = DdStorage {};
     if !storage_init(st, "fixture", false) { abort("init"); }
+    if arg_count() == 2 {
+        var saved: u8[>..] = [];
+        var encoding: u8[>..] = [];
+        if state_kv_get(st, "w", "b", "k", saved, encoding) != 1 || saved[..] != "latest" {
+            abort("reopen kv");
+        }
+        saved.clear();
+        if state_mem_get_command(st, "w", "b", "k", "id", saved) != 1 || saved[..] != "ok" {
+            abort("reopen replay");
+        }
+        if !state_kv_put(st, "w", "b", "k", "after restart", "text") { abort("restart put"); }
+        print("DONE ", state_shard_index("w", "b", "k"));
+        return;
+    }
     if !state_kv_put(st, "w", "b", "k", "first", "text") { abort("put"); }
     if !state_kv_delete(st, "w", "b", "k") { abort("delete"); }
     var value: u8[>..] = [];

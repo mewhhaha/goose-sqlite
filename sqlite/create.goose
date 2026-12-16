@@ -45,7 +45,6 @@ fn init_leaf(page: u8[:], h: i64) {
     put16(page, h + 5, PAGE_SIZE);
 }
 
-// The record starts with a one-byte header size in both supported layouts.
 // The pointer array grows forward and packed cells grow backward.
 fn insert_leaf(page: u8[:], h: i64, id: i64, record: const u8[:]) -> const u8[:] {
     if record.len > PAGE_SIZE - 35 { return "record needs overflow pages"; }
@@ -65,7 +64,7 @@ fn insert_leaf(page: u8[:], h: i64, id: i64, record: const u8[:]) -> const u8[:]
     return "";
 }
 
-fn init_schema(page: u8[:]) -> const u8[:] {
+fn init_schema(page: u8[:], pages: u8) {
     // The image is zero-filled, including the free list and reserved fields.
     // No SQLite library wrote this file, so leave its version number at zero.
     copy_from(page[..15], "SQLite format 3");
@@ -76,23 +75,45 @@ fn init_schema(page: u8[:]) -> const u8[:] {
     page[22] = 32;
     page[23] = 32;
     page[27] = 1; // change counter
-    page[31] = 2; // page count
+    page[31] = pages; // page count
     page[43] = 1; // schema cookie
     page[47] = 4; // schema format
     page[59] = 1; // UTF-8
     page[95] = 1; // version-valid-for counter
 
     init_leaf(page, 100);
+}
+
+// Add a root to a zero-filled image with a fixed layout. Each table has
+// explicit DDL. An empty DDL denotes its first implicit primary-key index.
+// Page numbers for both layouts fit in one positive signed byte.
+fn add_root(image: u8[:], number: i64, table: const u8[:], ddl: const u8[:]) -> const u8[:] {
+    if number < 2 || number > 127 || number * PAGE_SIZE > image.len { return "invalid root"; }
+    let page = image[(number - 1) * PAGE_SIZE..number * PAGE_SIZE];
+    init_leaf(page, 0);
+    let index = ddl.len == 0;
+    var name: u8[>..] = [];
+    if index {
+        page[0] = 10; // index leaf
+        name.append("sqlite_autoindex_");
+        name.append(table);
+        name.append("_1");
+    } else {
+        name.append(table);
+    }
     // sqlite_schema(type, name, tbl_name, rootpage, sql)
-    var record: u8[>..] = [0, 23, 27, 27, 1];
-    write_varint(record, 13 + 2 * ENTRIES_SQL.len);
+    var record: u8[>..] = [0, 23];
+    write_varint(record, 13 + 2 * name.len);
+    write_varint(record, 13 + 2 * table.len);
+    record.push(1);
+    if index { record.push(0); } else { write_varint(record, 13 + 2 * ddl.len); }
     record[0] = record.len as u8;
-    record.append("table");
-    record.append("entries");
-    record.append("entries");
-    record.push(2);
-    record.append(ENTRIES_SQL);
-    return insert_leaf(page, 100, 1, record[..]);
+    if index { record.append("index"); } else { record.append("table"); }
+    record.append(name[..]);
+    record.append(table);
+    record.push(number as u8);
+    record.append(ddl);
+    return insert_leaf(image[..PAGE_SIZE], 100, number - 1, record[..]);
 }
 
 // Only a complete new image is published. Errors leave the caller's buffer intact.
@@ -100,10 +121,10 @@ fn create(entries: const Entry[:], out: u8[>..]&) -> const u8[:] {
     if out.len != 0 { return "output must be empty"; }
     var image: u8[>..] = [];
     image.resize(2 * PAGE_SIZE, 0);
-    let err = init_schema(image[..PAGE_SIZE]);
+    init_schema(image[..PAGE_SIZE], 2);
+    let err = add_root(image[..], 2, "entries", ENTRIES_SQL);
     if err.len != 0 { return err; }
     let page = image[PAGE_SIZE..];
-    init_leaf(page, 0);
     var record: u8[>..] = [];
     for entry, i in entries {
         if i > 0 && entry.id <= entries[i - 1].id { return "ids must strictly increase"; }

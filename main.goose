@@ -1,4 +1,5 @@
 import sqlite;
+import sqlite.dd;
 import os;
 import std;
 import json;
@@ -51,10 +52,16 @@ fn run() -> const u8[:] {
     var cmd: u8[>..] = [];
     var name: u8[>..] = [];
     if arg_count() >= 2 { arg(1, cmd); }
+    if cmd[..] == "create-shard" && arg_count() == 2 {
+        var shard: u8[>..] = [];
+        let problem = sqlite::create_shard(shard);
+        if problem.len == 0 { write_stdout(shard[..]); }
+        return problem;
+    }
     if cmd[..] == "create" { return create_image(); }
     if cmd[..] == "rows" && arg_count() == 3 { arg(2, name); }
     else if cmd[..] != "schema" || arg_count() != 2 {
-        return "usage: goose-sqlite schema | rows TABLE | create [ID LABEL HEX]...";
+        return "usage: goose-sqlite schema | rows TABLE | create [ID LABEL HEX]... | create-shard";
     }
     var image: u8[>..] = [];
     while image.len <= sqlite::MAX_IMAGE && read_stdin(image, 65536) {}
