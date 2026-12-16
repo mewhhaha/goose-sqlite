@@ -176,7 +176,10 @@ class CandidateContract(unittest.TestCase):
             with subprocess.Popen(cmd, cwd=path.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
                 try:
                     wait_for_sleep()
-                    db.commit()  # losing writer released SHARED
+                    # A subsequent poll may briefly hold SHARED between sleeps.
+                    db.execute("PRAGMA busy_timeout=500")
+                    db.commit()
+                    db.execute("PRAGMA busy_timeout=0")
                     self.assertTrue(select.select([p.stdout], [], [], 3)[0])
                     self.assertEqual(p.stdout.readline(), b"reserved\n")
                     with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):

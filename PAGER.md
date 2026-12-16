@@ -6,7 +6,7 @@
 
 ## Host boundary
 
-Run `./build.sh && /usr/bin/python3 tests/pager_probe.py` on Linux x86-64. The pinned direct AOT host admits the granted-directory whole-file and entropy control. It rejects the standard library range-read import. This probe tracks the standalone backend. The [Linux adapter](sqlite/linux_store.goose) uses the [goose-linux typed file and OFD lock API](https://github.com/mewhhaha/goose-linux/tree/7e2384f9d0c525cd0c7c6088bc2ef4cf75c19b42) through its own verified build path. The [pinned subset](vendor/goose-linux/README.md) includes the upstream build helper and OFD runner extension. It constructs a temporary wtime Linux linker from 5349e35a9270489c0b3c622598d2223ea6611d55 via the v0.14.0 bootstrap and direct memory64 goosew v2026.6-2. There are no SQLite-specific host imports. No upstream checkout is modified.
+Run `./build.sh && /usr/bin/python3 tests/pager_probe.py` on Linux x86-64. The pinned direct AOT host admits the granted-directory whole-file and entropy control. It rejects the standard library range-read import. This probe tracks the standalone backend. The [Linux adapter](sqlite/linux_store.goose) uses the [goose-linux typed file and OFD lock API](https://github.com/mewhhaha/goose-linux/tree/0ca297cbc92120aae9b9e80750fdc1e33f1ebb1a) through its own verified build path. The [pinned subset](vendor/goose-linux/README.md) includes the upstream build helper and OFD runner extension. It constructs a temporary wtime Linux linker from 5349e35a9270489c0b3c622598d2223ea6611d55 via the v0.14.0 bootstrap and direct memory64 goosew v2026.6-2. There are no SQLite-specific host imports. No upstream checkout is modified.
 
 A production adapter must provide these operations under an explicit directory grant.
 

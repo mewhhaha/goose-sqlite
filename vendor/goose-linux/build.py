@@ -65,7 +65,7 @@ def extend_runner(stage):
         runner.write((ROOT / "support/ofd.goose").read_bytes())
 
 
-def build(stage, sources):
+def build(stage, sources, native_runner=False):
     extend_runner(stage)
     goosew = str(stage / GOOSE / "bin/goosew")
     bootstrap = str(stage / "wtime-aot")
@@ -76,12 +76,18 @@ def build(stage, sources):
 
     cache = OUT / "cache"
     cache.mkdir(exist_ok=True)
+    if native_runner:
+        sources = [Path("store_runner.goose")]
     for source in sources:
         wasm = OUT / (source.stem + ".wasm")
         elf = OUT / (source.stem + ".elf")
-        subprocess.run([goosew, source.resolve(), "--target", "wasm-direct",
-                        "--wasm-memory64", "--wasm-max-pages", "65536",
-                        "--cache-dir", cache, OPT, "-o", wasm], check=True)
+        pages = "8388608" if native_runner else "65536"
+        flags = ["--target", "wasm-direct", "--wasm-memory64", "--wasm-max-pages",
+                 pages, "--cache-dir", str(cache), OPT, "-o", str(wasm)]
+        if native_runner:
+            wtime.build_linux_host(goosew, flags, memory_views=True)
+        else:
+            subprocess.run([goosew, source.resolve(), *flags], check=True)
         # This upstream helper creates a temporary linker with runner.goose
         # embedded. The release compiler alone cannot resolve wt_socket etc.
         wtime.link_linux_host(goosew, bootstrap, wtime.tool_digest(bootstrap),
@@ -91,8 +97,14 @@ def build(stage, sources):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sources", nargs="*", type=Path, default=[ROOT / "src/loopback.goose"])
+    parser.add_argument("--native-runner", action="store_true",
+                        help="build the pinned Linux x64 wtime Store runner for trusted image tests")
+    parser.add_argument("sources", nargs="*", type=Path)
     args = parser.parse_args()
+    if args.native_runner and args.sources:
+        parser.error("choose either a Store runner or application sources")
+    if not args.sources and not args.native_runner:
+        args.sources = [ROOT / "src/loopback.goose"]
     if OPT not in ("-O0", "-O2"):
         parser.error("GOOSE_OPT must be -O0 or -O2")
     if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
@@ -103,7 +115,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=OUT) as directory:
         stage = Path(directory)
         unpack(stage)
-        build(stage, args.sources)
+        build(stage, args.sources, args.native_runner)
 
 
 if __name__ == "__main__":
