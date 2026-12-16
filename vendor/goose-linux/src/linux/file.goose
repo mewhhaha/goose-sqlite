@@ -65,9 +65,16 @@ fn stat(file: const File&, info: FileStat&) -> i64 {
 // Read/write existing or create exclusively. O_NOFOLLOW | O_NONBLOCK rejects
 // symlinks and avoids waiting on a FIFO before checking for a regular inode.
 fn open_file(dir: const Directory&, name: const u8[:], file: File&, create: bool = false) -> i64 {
+    return acquire_file(dir, name, file, if create { 0x208c2 } else { 0x20802 });
+}
+
+fn open_readonly(dir: const Directory&, name: const u8[:], file: File&) -> i64 {
+    return acquire_file(dir, name, file, 0x20800);
+}
+
+fn acquire_file(dir: const Directory&, name: const u8[:], file: File&, flags: i64) -> i64 {
     if dir.handle == 0 { return BAD_FD; }
     if file.handle != 0 || !leaf(name) { return INVALID; }
-    let flags = if create { 0x208c2 } else { 0x20802 };
     let fd = open_at(name, dir.handle-1, flags);
     if fd < 0 { return fd; }
     file.handle = fd + 1;

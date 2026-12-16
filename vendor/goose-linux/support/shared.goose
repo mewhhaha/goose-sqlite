@@ -1,0 +1,80 @@
+
+// Private trusted host only. The application receives a generation-checked
+// token, never a native address. One private metadata page per owning runner,
+// inherited copy-on-write across fork. A busy registry never spins.
+extern fn gl_slot() -> i64;
+extern fn sys_gl_map(base: i64, len: i64, prot: i64, flags: i64, fd: i64, offset: i64) -> i64;
+
+fn gl_registry() -> i64 {
+    let at = gl_slot();
+    let live = buffer_get(at);
+    if live != 0 { return live; }
+    let page = alloc_buffer(4096);
+    if page < 0 { return page; }
+    let winner = buffer_cas(at,0,page as u64);
+    if winner == 0 { return page; }
+    let _ = free_buffer(page,4096);
+    return winner as i64;
+}
+
+// Reserve the first slot for the lock. Each entry holds token, base,
+// mapped length and access mode. Never recycle a generation.
+fn gl_open(reg: i64, fd: i64, offset: i64, length: i64, write: i64) -> i64 {
+    if fd < 0 || fd > 2147483647 { return -9; }
+    if length <= 0 || length > 1073741824 || offset < 0 || offset > 9223372036854775807-length ||
+        ((length|offset)&4095) != 0 || (write != 0 && write != 1) { return -22; }
+    var stat: i64[18] = [0;18];
+    let rc = sys_fstat(fd,stat);
+    if rc < 0 { return rc; }
+    if (stat[3]&0xf000) != 0x8000 || offset+length > stat[6] { return -22; }
+    for i in 1..128 {
+        let p = reg+32*i;
+        if buffer_get(p+8) != 0 { continue; }
+        let old = buffer_get(p);
+        if old > 9223372036854775679 { continue; }
+        let token = if old == 0 { i } else { old+128 };
+        let base = sys_gl_map(0,length,1+2*write,1,fd,offset); // MAP_SHARED
+        if base < 0 { return base; }
+        if base <= 4096 { let _ = free_buffer(base,length); return -12; }
+        buffer_set(p,token);
+        buffer_set(p+8,base);
+        buffer_set(p+16,length);
+        buffer_set(p+24,write);
+        return token;
+    }
+    return -24;
+}
+
+fn gl_access(reg: i64, op: i64, token: i64, offset: i64, value: i64) -> i64 {
+    if token <= 0 || (token&127) == 0 { return -9; }
+    let p = reg+32*(token&127);
+    let base = buffer_get(p+8);
+    let length = buffer_get(p+16);
+    if base == 0 || buffer_get(p) != token { return -9; }
+    if op == 1 {
+        let rc = free_buffer(base,length);
+        if rc == 0 { buffer_set(p+8,0); }
+        return rc;
+    }
+    if offset < 0 || offset > length-4 || (offset&3) != 0 { return -22; }
+    if op == 2 {
+        let v = wt_view_atomic(base,offset as u64,4,0,0,0);
+        view_fence();
+        return v as i64;
+    }
+    if op != 3 || value < 0 || value > 4294967295 { return -22; }
+    if buffer_get(p+24) == 0 { return -13; }
+    view_fence();
+    let _ = wt_view_atomic(base,offset as u64,4,1,value as u64,0);
+    return 0;
+}
+
+export fn gl_shared(op: i64, id: i64, offset: i64, size: i64, value: i64) -> i64 {
+    if op == 4 { view_fence(); return 0; }
+    let reg = gl_registry();
+    if reg < 0 { return reg; }
+    if buffer_cas(reg,0,1) != 0 { return -16; }
+    let rc = if op == 0 { gl_open(reg,id,offset,size,value) } else { gl_access(reg,op,id,offset,value) };
+    let _ = buffer_cas(reg,1,0);
+    return rc;
+}

@@ -47,26 +47,64 @@ def unpack(stage):
             archive.extractall(stage, members=members, filter="data")
 
 
-def extend_runner(stage):
-    """Attach a typed flock pointer binding to this disposable x64 linker only."""
-    aot = stage / f"wtime-{REV}/src/aot"
+def install_runner_bindings(wtime_root):
+    """Extend a disposable, verified wtime source tree before building its linker."""
+    aot = wtime_root / "src/aot"
     backend = aot / "x64_process.goose"
     text = backend.read_text()
     for marker, addition in [
-        ('name == "wt_ctl" ||', ' name == "gl_ofd" ||'),
+        ('name == "wt_ctl" ||', ' name == "gl_ofd" || name == "gl_shared" ||'),
         ('else if name == "sys_fcntl" { process_syscall(a, 72, 3, 0); }',
          '\n    else if name == "sys_ofd_fcntl" { process_syscall(a, 72, 3, 4); }'),
+        ('else if name == "sys_fstat" { process_syscall(a, 5, 2, 2); }',
+         """
+    else if name == "sys_gl_map" { process_syscall(a, 9, 6, 0); }
+    else if name == "gl_slot" {
+        x64_mov_rm(a,true,RAX,R15,SAVED_CTX);
+        x64_add_ri(a,true,RAX,1016);
+        host_return(a,0,true);
+    }"""),
     ]:
         if text.count(marker) != 1:
             raise SystemExit("unexpected private x64 process ABI")
         text = text.replace(marker, marker + addition)
-    backend.write_text(text)
+    backend.write_text(text + (ROOT / "support/affinity.goose").read_text())
+    # The pinned x64 launcher's context is 1024 bytes. Reserve its last
+    # word for private mapping metadata. Assert the layout on each build.
+    host = (aot / "x64_host.goose").read_text()
+    if "OWNER_CONTROL: i32 = 944;" not in host or "1016" in host:
+        raise SystemExit("unexpected private context layout")
+    # Match the same signature at admission, support selection and binding.
+    for file, edits in {
+        "standalone_imports.goose": [
+            ('if group == "env" && process_import(name) {',
+             'if (group == "env" && process_import(name)) || goose_cpu_count(m, imp) {'),
+        ],
+        "x64_codegen.goose": [
+            ('x64_add_ri(a, true, R14, 1024);      // globals at R14',
+             'x64_add_ri(a, true, R14, 1024);      // globals at R14\n    x64_mov_mi32(a,true,R15,1016,0);'),
+            ('&& mod_name == "env" && process_import(name) { return true; }',
+             '&& ((mod_name == "env" && process_import(name)) || goose_cpu_count(m, imp)) { return true; }'),
+            ('if wdec::mod_slice(m, imp.module_span) == "env" && process_import(wdec::mod_slice(m, imp.name_span)) {',
+             'if (wdec::mod_slice(m, imp.module_span) == "env" && process_import(wdec::mod_slice(m, imp.name_span))) || goose_cpu_count(m, imp) {'),
+            ('if wdec::mod_slice(m, imp.module_span) != "env" || wdec::mod_slice(m, imp.name_span) != name { continue; }',
+             'if !(name == "wt_parallelism" && goose_cpu_count(m, imp)) && (wdec::mod_slice(m, imp.module_span) != "env" || wdec::mod_slice(m, imp.name_span) != name) { continue; }'),
+        ],
+    }.items():
+        path = aot / file
+        source = path.read_text()
+        for marker, replacement in edits:
+            if source.count(marker) != 1:
+                raise SystemExit(f"unexpected x64 import resolver in {file}")
+            source = source.replace(marker, replacement)
+        path.write_text(source)
     with (aot / "support/runner.goose").open("ab") as runner:
         runner.write((ROOT / "support/ofd.goose").read_bytes())
+        runner.write((ROOT / "support/shared.goose").read_bytes())
 
 
 def build(stage, sources, native_runner=False):
-    extend_runner(stage)
+    install_runner_bindings(stage / f"wtime-{REV}")
     goosew = str(stage / GOOSE / "bin/goosew")
     bootstrap = str(stage / "wtime-aot")
     script = stage / f"wtime-{REV}/scripts/build.py"
