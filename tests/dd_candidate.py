@@ -1,6 +1,9 @@
 """Differential synchronous DD traces against a separate direct-AOT candidate."""
 from contextlib import closing
 import sqlite3
+import re
+import select
+import time
 import subprocess
 import unittest
 
@@ -36,7 +39,7 @@ class CandidateContract(unittest.TestCase):
 
     def candidate(self, path, key):
         cmd = [oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "disposable", key]
-        p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=5)
+        p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=12)
         self.assertEqual(p.returncode, 0, (p.stderr, p.stdout))
         self.assertEqual(p.stdout, f"DONE {self.shard}\n".encode())
         self.assertEqual(list(path.parent.iterdir()), [path])
@@ -103,7 +106,7 @@ class CandidateContract(unittest.TestCase):
         cmd = [oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "read"]
 
         def read(code, value):
-            p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=5)
+            p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=12)
             self.assertEqual(p.returncode, code, p.stderr)
             self.assertEqual(p.stdout, value)
 
@@ -117,3 +120,84 @@ class CandidateContract(unittest.TestCase):
             read(7, b"")
             db.rollback()
             read(0, b"changed")
+
+    def test_busy_schedule(self):
+        path = self.snapshot()
+        before = path.read_bytes()
+        trace = ["strace", "-qq", "-e", "trace=clock_nanosleep,nanosleep,fcntl"]
+        cmd = [oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "put"]
+
+        def delays(p):
+            return [int(n) for n in re.findall(rb"tv_sec=0, tv_nsec=(\d+)", p.stderr)]
+
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            stock = subprocess.run([*trace, "sqlite3", "-cmd", ".timeout 500", path, "BEGIN IMMEDIATE"],
+                                   capture_output=True, timeout=10)
+            self.assertIn(b"database is locked", stock.stderr)
+            schedule = delays(stock)
+            self.assertEqual(sum(schedule), 500_000_000)
+            expected = []
+            for n in range(8):
+                if n:
+                    expected.append(n * 5_000_000)
+                expected.extend(schedule)
+            candidate = subprocess.run([*trace, *cmd], cwd=path.parent, capture_output=True, timeout=12)
+            self.assertEqual(candidate.returncode, 7, candidate.stderr)
+            self.assertEqual(delays(candidate), expected)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse(path.with_suffix(".db-journal").exists())
+            db.rollback()
+        # No busy sleeps on a real I/O failure.
+        failure = subprocess.run([*trace, "-e", "inject=fcntl:error=EIO:when=1", *cmd],
+                                 cwd=path.parent, capture_output=True, timeout=5)
+        self.assertIn(b"(INJECTED)", failure.stderr)
+        self.assertEqual(failure.returncode, 7)
+        self.assertEqual(delays(failure), [])
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_reserve_and_upgrade(self):
+        path = self.snapshot()
+        trace = self.root / "wait.trace"
+        cmd = ["strace", "-qq", "-o", trace, "-e", "trace=nanosleep",
+               oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "hold"]
+
+        def wait_for_sleep():
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                if trace.exists() and "nanosleep(" in trace.read_text():
+                    return
+                time.sleep(.005)
+            self.fail("candidate did not wait for lock release")
+
+        with closing(sqlite3.connect(path, isolation_level=None, timeout=0)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE state_floor SET version=20")
+            with subprocess.Popen(cmd, cwd=path.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+                try:
+                    wait_for_sleep()
+                    db.commit()  # losing writer released SHARED
+                    self.assertTrue(select.select([p.stdout], [], [], 3)[0])
+                    self.assertEqual(p.stdout.readline(), b"reserved\n")
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                        db.execute("BEGIN IMMEDIATE")
+                    db.execute("BEGIN")
+                    self.assertEqual(db.execute("SELECT value FROM worker_kv").fetchone(), (b"latest",))
+                    size = trace.stat().st_size
+                    p.stdin.write(b"go\n")
+                    p.stdin.flush()
+                    until = time.monotonic() + 3
+                    while time.monotonic() < until and trace.stat().st_size == size:
+                        time.sleep(.005)
+                    self.assertGreater(trace.stat().st_size, size)
+                    self.assertFalse(path.with_suffix(".db-journal").exists())
+                    db.rollback()
+                    self.assertEqual(p.wait(timeout=5), 0)
+                finally:
+                    if p.poll() is None:
+                        p.stdin.close()
+                        db.rollback()
+                        p.wait(timeout=10)
+            self.assertEqual(db.execute("SELECT value,version FROM worker_kv").fetchone(), (b"winner",21))
+            self.assertEqual(db.execute("SELECT version FROM state_floor").fetchone(), (21,))
+            self.contents(db)

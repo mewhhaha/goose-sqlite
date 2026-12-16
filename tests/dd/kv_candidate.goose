@@ -7,6 +7,22 @@ import kv_trace;
 fn main() {
     var st = DdStorage {};
     var argv = args();
+    if argv.len == 2 && argv[1] == "put" {
+        if !state_kv_put(st, "w", "b", "k", "winner", "text") { exit(7); }
+        return;
+    }
+    if argv.len == 2 && argv[1] == "hold" {
+        let idx = state_shard_index("w", "b", "k");
+        var group = kv_group_begin(st, idx);
+        if group.failed { abort("reserve"); }
+        write_stdout("reserved\n");
+        flush_stdout();
+        var line: u8[>..] = [];
+        if !read_line(line) { abort("lost test parent"); }
+        kv_group_write(st, group, "w", "b", "k", "winner", "text", false);
+        if !kv_group_finish(st, group) { abort("upgrade"); }
+        return;
+    }
     if argv.len == 2 && argv[1] == "read" {
         var value: u8[>..] = [];
         var enc: u8[>..] = [];

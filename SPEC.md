@@ -101,7 +101,7 @@ Both profiles build [the same coordinator against goose-linux](PAGER.md#linux-ro
 | killed_stock_writer | Kill a stock CLI after a multi-segment spill. Goose alone recovers the original file before SQLite reopens and checks integrity. |
 | kernel_faults | Inject fcntl EIO, pread64 EINTR, pwrite64 ENOSPC, unlinkat EIO and EIO at each of five fsync calls. Require no success acknowledgement and independently reopen. |
 
-The driver does not implement DD retry scheduling, automatic recovery of cold sidecars, growth, truncation, WAL or a production VFS. B7 stays blocked. A successful Linux test is scoped to these exact operations.
+The low-level fixture driver uses immediate busy reporting. It does not implement automatic recovery of cold sidecars, growth, truncation, WAL or a production VFS. B7 stays blocked. A successful Linux test is scoped to these exact operations.
 
 ## Opt-in DD rollback KV differential · partial B1, B2, B3 and B7
 
@@ -111,9 +111,19 @@ The two binaries execute [one shared trace](tests/dd/kv_trace.goose). The stock 
 
 Require identical get, tombstone, replacement, grouped binary insert and repeated-key behavior. Compare all six tables with rowids, schema, counters, versions 8 and 9, integrity and inode continuity. Reopen the exact candidate database through stock DD in WAL mode. Verify the binary value, Memory replay, unchanged Memory tables and floor 10 after another stock write.
 
-This is a test-only source integration with synchronous KV entry points on an existing shard. DD startup, async workers, automatic shard initialization, write lock acquisition at group begin, recovery of invalid pre-existing floors, full retry scheduling, WAL and candidate Memory/cache behavior remain outside it. The unmodified build probe and the full replacement gate remain blocked.
+This is a test-only source integration with synchronous KV entry points on an existing shard. DD startup, async workers, automatic shard initialization, recovery of invalid pre-existing floors, WAL and candidate Memory/cache behavior remain outside it. The unmodified build probe and the full replacement gate remain blocked.
 
 
 [CandidateContract.test_all_shards](tests/dd_candidate.py) uses independent Python length framing and SHA-256 to select 32 Unicode keys. Two sets of worker and binding fields concatenate to the same bytes without framing. Both DD builds execute the same put and get for each target shard. Stock creates its own files from DD DDL. Goose creates its own empty images. Require all 32 names and all tables, rowids, schema, exact bytes, version 1 and integrity on every file. The candidate still requires precreated files.
 
 [CandidateContract.test_reader_isolation](tests/dd_candidate.py) runs the candidate getter in separate processes during an uncommitted stock change under RESERVED, after commit and during EXCLUSIVE. It must return the prior value, then the new one, then fail without exposing data, and succeed again after release. This tests individual rollback-mode snapshots. A read transaction spanning multiple calls remains unsupported.
+
+
+### DD contention and reservation · partial B5
+
+The DD test adapter acquires RESERVED at group begin, copies inputs through finish and releases all locks on failure. A competing writer releases SHARED before waiting, then reopens and checks the persisted floor. An upgrade to EXCLUSIVE retains PENDING to prevent reader starvation of the writer. Reads and initial writer acquisition have separate bounded waits from the upgrade. The low-level pager remains nonblocking by default.
+
+- **test_busy_schedule** traces a pinned stock CLI locked out of BEGIN IMMEDIATE with its 500 ms busy timeout. Compare the exact nanosleep requests from the candidate against eight copies of that independent sequence with 5, 10, 15, 20, 25, 30 and 35 ms between attempts per DD. Require no writes after exhaustion. Inject an actual fcntl EIO and require zero retry sleeps and unchanged bytes.
+- **test_reserve_and_upgrade** holds a stock writer, waits for a candidate lock conflict, advances the persisted version to 20 and releases. While the candidate holds RESERVED a new stock writer must fail and a reader must see the previous committed value. Observe a blocked upgrade before releasing the reader, then require exactly revision 21 and passing integrity.
+
+This is a comparison of requested sleep intervals on Linux. Scheduling, interrupted sleeps and OS latency can change elapsed time. The test does not cover WAL contention or asynchronous DD retry accounting.

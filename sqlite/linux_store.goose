@@ -5,9 +5,12 @@ import sqlite.transaction;
 import linux.file;
 import linux.fd;
 import linux.lock;
+import os;
 
 struct Files {
-    name: const u8[:] = "shard.db",
+    name: u8[247] = [0; 247],
+    length: i64 = 0,
+    wait_for_readers: bool = false,
     dir: linux::Directory = linux::Directory {},
     db: linux::File = linux::File {},
     undo: linux::File = linux::File {},
@@ -22,9 +25,11 @@ fn close_files(f: Files&) -> sqlite::Io {
     return if failed { sqlite::Io.Error } else { sqlite::Io.Ok };
 }
 
-fn open_files(f: Files&) -> bool {
-    if f.name.len > 247 || !linux::leaf(f.name) { return false; }
-    if linux::directory(".", f.dir) < 0 || linux::open_file(f.dir, f.name, f.db) < 0
+fn open_files(f: Files&, name: const u8[:] = "shard.db") -> bool {
+    if f.dir.handle != 0 || name.len > f.name.len || !linux::leaf(name) { return false; }
+    f.length = name.len;
+    copy_from(f.name[..f.length], name);
+    if linux::directory(".", f.dir) < 0 || linux::open_file(f.dir, f.name[..f.length], f.db) < 0
         || linux::stat(f.db, f.identity) < 0 || f.identity.size != 12 * 4096 {
         let _ = close_files(f);
         return false;
@@ -33,7 +38,7 @@ fn open_files(f: Files&) -> bool {
 }
 
 fn sidecar(f: const Files&, suffix: const u8[:], name: u8[>..]&) {
-    name.append(f.name);
+    name.append(f.name[..f.length]);
     name.append(suffix);
 }
 
@@ -48,7 +53,7 @@ fn absent(f: const Files&, suffix: const u8[:]) -> bool {
 
 fn current_name(f: const Files&) -> bool {
     var named = linux::File {};
-    if linux::open_file(f.dir, f.name, named) < 0 { return false; }
+    if linux::open_file(f.dir, f.name[..f.length], named) < 0 { return false; }
     var info = linux::FileStat {};
     let rc = linux::stat(named, info);
     return linux::close(named) == 0 && rc == 0
@@ -102,11 +107,44 @@ fn result(rc: i64) -> sqlite::Io {
     return if rc == 0 { sqlite::Io.Ok } else { sqlite::Io.Error };
 }
 
+// Cumulative sleep per SQLite busy handler, followed by DD's outer backoff.
+// No retry on I/O failures, rejected data or an uncertain publication.
+struct BusyWait {
+    attempt: i64 = 0,
+    elapsed: i64 = 0,
+    calls: i64 = 0,
+}
+
+fn retry(w: BusyWait&) -> bool {
+    if w.elapsed >= 500 {
+        if w.attempt == 7 { return false; }
+        w.attempt += 1;
+        w.elapsed = 0;
+        w.calls = 0;
+        sleep_ms(5 * w.attempt);
+        return true;
+    }
+    let delays: i64[12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
+    let delay = min(delays[min(w.calls, 11)], 500 - w.elapsed);
+    w.calls += 1;
+    w.elapsed += delay;
+    sleep_ms(delay);
+    return true;
+}
+
+fn upgrade(f: Files&) -> sqlite::Io {
+    var wait = BusyWait {};
+    loop {
+        let rc = lock_result(linux::lock_exclusive(f.db, 0x40000002, 510));
+        if rc != sqlite::Io.Busy || !f.wait_for_readers || !retry(wait) { return rc; }
+    }
+}
+
 fn step(f: Files&, op: sqlite::Step, offset: i64, data: const u8[:]) -> sqlite::Io {
     if op == sqlite::Step.Shared { return shared(f); }
     if op == sqlite::Step.Reserved { return lock_result(linux::lock_exclusive(f.db, 0x40000001, 1)); }
     if op == sqlite::Step.Pending { return lock_result(linux::lock_exclusive(f.db, 0x40000000, 1)); }
-    if op == sqlite::Step.Exclusive { return lock_result(linux::lock_exclusive(f.db, 0x40000002, 510)); }
+    if op == sqlite::Step.Exclusive { return upgrade(f); }
     if op == sqlite::Step.Inspect { return inspect_files(f); }
     if op == sqlite::Step.Revalidate {
         var current: u8[>..] = [];

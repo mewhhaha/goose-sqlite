@@ -75,13 +75,18 @@ fn write_locked<S>(s: S&, tx: const ChangeSet&, nonce: u32) -> Outcome {
     return finalize_delete(s, Outcome.Committed);
 }
 
-fn prepare_locked<S>(s: S&, batch: Batch, nonce: u32, reserved: i64&) -> Outcome {
+// Caller owns the handles on all exits. Release on failure or cancellation.
+// Only a successful reservation may proceed to finish_batch.
+fn begin_write<S>(s: S&) -> Io {
     let shared = s.step(Step.Shared, 0, "");
-    if shared != Io.Ok { return lock_result(shared); }
+    if shared != Io.Ok { return shared; }
     let inspect = s.step(Step.Inspect, 0, "");
-    if inspect != Io.Ok { return lock_result(inspect); }
-    let lock = s.step(Step.Reserved, 0, "");
-    if lock != Io.Ok { return lock_result(lock); }
+    if inspect == Io.ActiveWriter { return Io.Busy; }
+    if inspect != Io.Ok { return inspect; }
+    return s.step(Step.Reserved, 0, "");
+}
+
+fn prepare_locked<S>(s: S&, batch: Batch, nonce: u32, reserved: i64&) -> Outcome {
     var original: u8[>..] = [];
     if s.read_base(original) != Io.Ok { return Outcome.Failed; }
     let db, err = open(original[..]);
@@ -92,6 +97,12 @@ fn prepare_locked<S>(s: S&, batch: Batch, nonce: u32, reserved: i64&) -> Outcome
 }
 
 fn commit_batch<S>(s: S&, batch: Batch, nonce: u32, committed_floor: i64&) -> Outcome {
+    let rc = begin_write(s);
+    if rc != Io.Ok { return release(s, lock_result(rc)); }
+    return finish_batch(s, batch, nonce, committed_floor);
+}
+
+fn finish_batch<S>(s: S&, batch: Batch, nonce: u32, committed_floor: i64&) -> Outcome {
     var reserved = 0;
     let status = prepare_locked(s, batch, nonce, reserved);
     let result = release(s, status);
