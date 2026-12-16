@@ -36,7 +36,7 @@ These are mandatory acceptance cases. **The combined replacement gate remains bl
 | ID | Required trace and result |
 | --- | --- |
 | B1 | Route length-prefixed worker, binding and key through DD's SHA-256 across 32 shards. Match all six tables (state_floor, worker_kv, memory_state, memory_meta, memory_commands, memory_outbox), five automatic PK indexes, their schema and contents. Verify fresh Goose shard creation and stock read, write, integrity and reopen. |
-| B2 | With a live disposable WAL and uncheckpointed commit, back up through SQLite Online Backup. Switch the destination alone to DELETE. Verify latest committed rows through Goose and exclude uncommitted rows. Direct WAL reads remain rejected until snapshot isolation and checkpoints interoperate. |
+| B2 | With a live disposable WAL and uncheckpointed commit, back up through SQLite Online Backup. Switch the destination alone to DELETE. Verify latest committed rows through Goose and exclude uncommitted rows. Live WAL reads remain rejected until snapshot isolation and checkpoints interoperate. |
 | B3 | Reserve monotonic versions inside BEGIN IMMEDIATE, preserve persisted floor across restart and contention. Apply newer KV versions, tombstone deletes and rollback a failed group. Reject stale Memory revisions. |
 | B4 | Commit state, metadata, command result and ordered outbox effects together. Replay an idempotency key before checking a stale revision. Inject late failure and prove zero partial effects. Verify cache TTL expiry and unexpired data independently of state shards. |
 | B5 | Competing writers must surface busy after bounded retries, without partial effects, and succeed after release. Match DD's 500 ms handler, eight attempts and bounded backoff. Check readers retain committed snapshots. |
@@ -141,7 +141,7 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | Gate | Evidence now | Still required for adoption |
 | --- | --- | --- |
 | B1 | 32 routed files, six tables and five PK indexes | Automatic startup, larger trees and overflow writes |
-| B2 | Online Backup to DELETE | Native WAL snapshots, index and checkpoints |
+| B2 | Online Backup to DELETE and frozen WAL frame resolution | Live WAL snapshots, index and checkpoints |
 | B3 | Reserved groups, monotonic floors, stale Memory checks | Async grouping, savepoints and restart repair of regressed floors |
 | B4 | Atomic Memory and replay | Candidate cache TTL and delivery lifecycle |
 | B5 | DELETE contention, timeouts and retries | WAL concurrency and worker behavior |
@@ -160,3 +160,17 @@ Both profiles require binutils readelf and [state_metrics.py](tests/state_metric
 | Release | 2184.183 | 3.343 | 7.424 | 407877 / 1323674 |
 
 These shared-machine measurements do not establish sustained throughput, tail latency or performance on physical disks.
+
+## WAL copy gate · partial B2
+
+[SQLite file format §§4.1–4.6](https://sqlite.org/fileformat2.html#wal_file_format) defines the 32-byte header, 24-byte frame headers, both checksum word orders, salt generations and commit markers. [sqlite/wal.goose](sqlite/wal.goose) validates matching frozen copies, scans sequentially and resolves the last occurrence of each page through the final commit only. Uncommitted valid frames, incomplete trailing bytes and an old salt tail are excluded. The result retains WAL file-format bytes. A checksum mismatch within the current generation rejects the entire view. This strict behavior can reject a torn tail that stock recovery could discard.
+
+The [WAL harness](tests/wal.py) runs in both profiles via `tests/gate.py wal-copy` after the DD builds. The separate executable reads database.copy and wal.copy in a dedicated temporary directory. Standard output contains the reconstructed bytes. Standard error reports counts of valid frames, frames through commit and ignored trailing bytes. Both inputs must be from one stable generation and must remain unchanged. A WAL contains no proof of its database's identity.
+
+- **prefixes** uses stock databases at 512, 4096 and 65536 bytes per page. Compare last-commit and torn-frame prefixes against independent SQLite recovery.
+- **reuse** forces a stock RESTART checkpoint and checks the new salt and exclusion of the previous generation.
+- **opposite_endian** recalculates the alternative checksum order independently and requires both stock SQLite and Goose to read it.
+- **damage** rejects header and frame checksum failures, bad geometry and non-WAL inputs without output.
+- **dd_spill** compares a populated DD database with one uncheckpointed page set and additional uncommitted frames forced by a stock writer. Require the same committed bytes before and during the spill and exact rows from the schema and six tables plus integrity after stock reopen.
+
+Each file and result is capped at 128 MiB. Shrink and missing growth pages are unsupported. The main CLI and Linux rollback adapter still refuse WAL databases. This gate does not permit reading live files. Shared reader marks, barriers, concurrent checkpoint and reset coordination and WAL publication are missing.

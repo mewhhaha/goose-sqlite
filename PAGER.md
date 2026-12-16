@@ -1,6 +1,6 @@
 # Pager and recovery design
 
-**Next slice.** Validate WAL frame checksums and commit boundaries on captured pairs before adding shared-memory coordination. Keep DD cache TTL and grouped savepoint checks visible. Keep the actual DD WAL adoption gate separate.
+**Next slice.** Extend the common leaf and rollback engine to DD cache expiry. Coordinate the WAL shared-memory contract through goose-linux. Keep the actual DD WAL adoption gate separate.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 
@@ -59,3 +59,7 @@ The adapter takes a shared lock on PENDING before obtaining SHARED, releases the
 The tests interrupt native processes and inject real syscall errors. Kernel caches survive SIGKILL. These checks provide no power-loss, device reordering, arbitrary journal recovery or cross-platform guarantee. The CLI remains offline only.
 
 The DD candidate opts into `pager_linux::reserve` and `committed_snapshot`. If a journal is present without a conflicting writer, these entry points close the first handles, reopen for recovery, inspect under SHARED and recheck under EXCLUSIVE. They attempt at most one successful replay before starting the requested operation again. An already absent sidecar permits one recheck. A malformed log, partial recovery error or uncertain outcome stops the operation. Automatic recovery assumes a trusted matching shard and journal and the fixed geometry above.
+
+## WAL integration boundary
+
+The [WAL copy gate](SPEC.md#wal-copy-gate--partial-b2) validates salts, cumulative checksums and commit frames in a frozen pair. Do not treat the last physical frame as a live snapshot. SQLite's [WAL-index protocol](https://sqlite.org/walformat.html) needs the host to share the same file-backed index regions as stock SQLite, retain mappings until readers release, synchronize native-endian header and reader-mark access with memory barriers and provide byte-range locks on the shared file. The pinned goose-linux file and OFD APIs do not supply a shared mapping or memory-order interface. Coordinate that extension upstream. Keep lock ordering, read-mark validation, recovery and checkpoint policy here. Gate writes on readers surviving concurrent commits and checkpoints, resets excluding stale frames and two-way crash/reopen tests.

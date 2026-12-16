@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "wal-copy": ("wal", {"TestWal": "prefixes reuse damage opposite_endian dd_spill"}),
     "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade"}),
     "linux": ("linux_io", {
         "TestLinuxIO": """commit batch batch_rollback stock_owners goose_owners kill_reopen interrupted_recovery

@@ -15,6 +15,12 @@ struct Database {
 }
 
 fn open(image: const u8[:]) -> Database, const u8[:] {
+    return parse_header(image, false);
+}
+
+// A reconstructed WAL view must retain its original format bytes. Only the
+// WAL scanner should request this branch after resolving committed frames.
+fn parse_header(image: const u8[:], wal: bool) -> Database, const u8[:] {
     var db = Database { image: image, .. };
     if image.len < 100 || image[..15] != "SQLite format 3" || image[15] != 0 {
         return db, "bad SQLite header";
@@ -25,7 +31,8 @@ fn open(image: const u8[:]) -> Database, const u8[:] {
     if size < 512 || (size & (size - 1)) != 0 || size - image[20] < 480 {
         return db, "bad page size";
     }
-    if image[18] != 1 || image[19] != 1 { return db, "WAL or unknown file version"; }
+    let format: u8 = if wal { 2 } else { 1 };
+    if image[18] != format || image[19] != format { return db, "WAL or unknown file version"; }
     if image[21] != 64 || image[22] != 32 || image[23] != 32 {
         return db, "bad payload fractions";
     }
