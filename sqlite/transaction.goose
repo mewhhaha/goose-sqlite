@@ -133,7 +133,7 @@ fn recover_locked<S>(s: S&) -> Outcome {
         return Outcome.RecoveryRequired;
     }
     let db, err = open(restored[..]);
-    if err.len != 0 || !shard_layout(db) { return Outcome.RecoveryRequired; }
+    if err.len != 0 || !fixed_layout(db) { return Outcome.RecoveryRequired; }
     for i in db.pages {
         let offset = i * db.page_size;
         let original = restored[offset..offset + db.page_size];

@@ -60,7 +60,7 @@ In a temporary source copy the harness removes the asynchronous worker entry poi
 | test_busy_rollback_and_retry | B5 · stock busy result with a competing connection, previous committed read and successful retry. DD retry scheduling remains unverified. |
 | test_process_kill_and_legacy_reopen | B6 · kill an independent stock writer before/after commit and reopen in stock SQLite. No simulated device faults or candidate recovery. |
 
-Candidate KV and Memory transactions are restricted to the fixed rollback fixtures below. B7 remains blocked.
+Candidate KV, Memory and cache transactions are restricted to the fixed rollback fixtures below. B7 remains blocked.
 
 ## Reproduce both profiles
 
@@ -111,7 +111,7 @@ The two binaries execute [one shared trace](tests/dd/state_trace.goose). The sto
 
 Require identical get, tombstone, replacement, grouped binary insert and repeated-key behavior. Compare all six tables with rowids, schema, counters, versions 8 and 9, integrity and inode continuity. Reopen the exact candidate database through stock DD in WAL mode. Verify the binary value, Memory replay, unchanged Memory tables and floor 10 after another stock write.
 
-This is a test-only source integration with synchronous KV entry points on an existing shard. DD startup, async workers, automatic shard initialization, recovery of invalid pre-existing floors, WAL and candidate cache behavior remain outside it. The unmodified build probe and the full replacement gate remain blocked.
+This is a test-only source integration with synchronous KV entry points on an existing shard. DD startup, async workers, automatic shard initialization, recovery of invalid pre-existing floors, and live WAL remain outside it. The unmodified build probe and the full replacement gate remain blocked.
 
 
 [CandidateContract.test_all_shards](tests/dd_candidate.py) uses independent Python length framing and SHA-256 to select 32 Unicode keys. Two sets of worker and binding fields concatenate to the same bytes without framing. Both DD builds execute the same put and get for each target shard. Stock creates its own files from DD DDL. Goose creates its own empty images. Require all 32 names and all tables, rowids, schema, exact bytes, version 1 and integrity on every file. The candidate still requires precreated files.
@@ -143,7 +143,7 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | B1 | 32 routed files, six tables and five PK indexes | Automatic startup, larger trees and overflow writes |
 | B2 | Online Backup to DELETE and frozen WAL frame resolution | Live WAL snapshots, index and checkpoints |
 | B3 | Reserved groups, monotonic floors, stale Memory checks | Async grouping, savepoints and restart repair of regressed floors |
-| B4 | Atomic Memory and replay | Candidate cache TTL and delivery lifecycle |
+| B4 | Atomic Memory, replay and separate cache TTL | Worker integration and effect delivery lifecycle |
 | B5 | DELETE contention, timeouts and retries | WAL concurrency and worker behavior |
 | B6 | Model cuts, Linux syscall failures, SIGKILL and stock reopen | File resize, WAL recovery, torn sectors and device durability validation |
 | B7 | Selected synchronous DD wrappers, rollback files and return to stock | Full opt-in DD integration and rollback rehearsals |
@@ -156,8 +156,8 @@ Both profiles require binutils readelf and [state_metrics.py](tests/state_metric
 
 | Linux x86-64 sample | Cold build ms | KV put ms | Memory trace ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Fast | 1774.699 | 3.347 | 7.427 | 236488 / 801082 |
-| Release | 2184.183 | 3.343 | 7.424 | 407877 / 1323674 |
+| Fast | 1875.792 | 3.362 | 7.413 | 272313 / 897141 |
+| Release | 2034.24 | 3.369 | 7.438 | 457240 / 1453461 |
 
 These shared-machine measurements do not establish sustained throughput, tail latency or performance on physical disks.
 
@@ -174,3 +174,16 @@ The [WAL harness](tests/wal.py) runs in both profiles via `tests/gate.py wal-cop
 - **dd_spill** compares a populated DD database with one uncheckpointed page set and additional uncommitted frames forced by a stock writer. Require the same committed bytes before and during the spill and exact rows from the schema and six tables plus integrity after stock reopen.
 
 Each file and result is capped at 128 MiB. Shrink and missing growth pages are unsupported. The main CLI and Linux rollback adapter still refuse WAL databases. This gate does not permit reading live files. Shared reader marks, barriers, concurrent checkpoint and reset coordination and WAL publication are missing.
+
+
+## Cache TTL differential · partial B4, B6 and B7
+
+Use the same test commands. [The cache](sqlite/cache.goose) is an independent three-page DELETE database with 4096-byte pages, one cache_entries leaf and one two-column text PK index. It reuses the record editor, journal, locking and automatic recovery from state transactions. The client supplies a millisecond clock. A positive expiry at or before the clock is a miss. Nonpositive input stores NULL. Read-triggered cleanup rechecks expiry under RESERVED before deleting. The typed adapter implements the pinned consumer's cache operations and JSON response format. SQL expressions, negative status codes, page splits and overflow are outside this subset.
+
+| Required candidate test | Evidence |
+| --- | --- |
+| test_cache | Start from a stock DD Online Backup of cache.db and compare the same synchronous put, get and delete trace on each engine. Check expired cleanup, a future expiry, null expiry, namespaces, binary values and exact JSON. Compare schema, rowids and every column, bounding each new update timestamp independently. Require integrity and a subsequent stock DD WAL reopen on the candidate file. |
+| test_cache_cut | Kill the first cache write at database sync. The next candidate get must restore the original bytes and remove the journal before stock integrity checking. |
+| test_cache_renewal | A stock writer replaces the expired bytes and clears the expiry while the candidate observes the old committed miss. Release the writer after observing contention. The conditional cleanup must preserve the renewed value. This race protection is a candidate invariant. |
+
+These runs use precreated files. The cache and state transactions have no shared atomicity guarantee. They exercise a test-only opt-in source integration. The complete DD application, worker scheduling and WAL cutover remain blocked.

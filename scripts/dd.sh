@@ -18,7 +18,7 @@ if "$aot" "$stage/native.wasm" --backend x64 -o "$stage/native" 2>"$stage/probe.
 fi
 cat "$stage/probe.log" >&2
 grep -Fq 'standalone executable import "env"::"sql_open"' "$stage/probe.log"
-echo 'BLOCKED · unmodified DD adapter, env.sql_open. Testing synchronous stock reference and opt-in rollback KV and Memory separately.'
+echo 'BLOCKED · unmodified DD adapter, env.sql_open. Testing synchronous stock reference and opt-in rollback KV, Memory and cache separately.'
 
 # Test opt-in state integration in a fresh source tree. Reuse the pinned
 # storage struct, DD crypto, public wrappers and the exact same call trace.

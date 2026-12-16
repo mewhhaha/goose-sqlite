@@ -9,6 +9,18 @@ fn main() {
     var st = DdStorage {};
     if !storage_init(st, "fixture", false) { abort("init"); }
     var argv = args();
+    if argv.len == 2 && argv[1] == "cache-reopen" {
+        var body: u8[>..] = [];
+        if cache_get_json(st, "ns", "old", body) != 0 || cache_get_json(st, "ns", "live", body) != 1
+            || body[..] != "{\"status\":202,\"headers\":[],\"body_b64\":\"bmV3\",\"vary\":\"\"}" { abort("legacy cache reopen"); }
+        print("DONE ", state_shard_index("w", "b", "k"));
+        return;
+    }
+    if argv.len == 2 && argv[1] == "cache" {
+        cache_trace(st);
+        print("DONE ", state_shard_index("w", "b", "k"));
+        return;
+    }
     if argv.len == 2 && argv[1] == "memory" {
         memory_trace(st);
         print("DONE ", state_shard_index("w", "b", "k"));

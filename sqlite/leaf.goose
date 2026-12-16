@@ -12,11 +12,10 @@ struct Key {
 }
 
 struct IndexKey {
-    identity: Key,
+    parts: (const u8[:])[4],
+    arity: i64,
     rowid: i64,
     slot: i64,
-    fourth: const u8[:],
-    four: bool,
 }
 
 fn byte_less(a: const u8[:], b: const u8[:]) -> bool {
@@ -27,12 +26,10 @@ fn byte_less(a: const u8[:], b: const u8[:]) -> bool {
 }
 
 fn index_less(left: IndexKey, right: IndexKey) -> bool {
-    let a = left.identity;
-    let b = right.identity;
-    if a.worker != b.worker { return byte_less(a.worker, b.worker); }
-    if a.binding != b.binding { return byte_less(a.binding, b.binding); }
-    if a.key != b.key { return byte_less(a.key, b.key); }
-    return byte_less(left.fourth, right.fourth);
+    for i in min(left.arity, right.arity) {
+        if left.parts[i] != right.parts[i] { return byte_less(left.parts[i], right.parts[i]); }
+    }
+    return left.arity < right.arity;
 }
 
 // SQLite format 4 stores the two small constants entirely in the header.
@@ -67,26 +64,35 @@ fn key_body(record: u8[>..]&, k: Key) {
 }
 
 fn index_record(record: u8[>..]&, item: IndexKey) {
-    key_header(record, item.identity);
-    if item.four { write_varint(record, 13 + 2 * item.fourth.len); }
+    record.push(0);
+    for i in item.arity { write_varint(record, 13 + 2 * item.parts[i].len); }
     record.push(positive_type(item.rowid));
-    key_body(record, item.identity);
-    if item.four { record.append(item.fourth); }
+    record[0] = record.len as u8;
+    for i in item.arity { record.append(item.parts[i]); }
     positive_body(record, item.rowid);
 }
 
 // Validate the catalog by record, independent of the page's freeblocks and
 // cell packing. In particular, reject triggers or different PK collations.
 fn shard_layout(db: Database) -> bool {
-    if db.pages != 12 || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
+    return db.pages == 12 && fixed_layout(db);
+}
+
+fn cache_layout(db: Database) -> bool {
+    return db.pages == 3 && fixed_layout(db);
+}
+
+fn fixed_layout(db: Database) -> bool {
+    if (db.pages != 12 && db.pages != 3) || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
         || binary::u32be(db.image, 36) != 0 || binary::u32be(db.image, 52) != 0 {
         return false;
     }
     var reference: u8[>..] = [];
-    if create_shard(reference).len != 0 { return false; }
+    let why = if db.pages == 12 { create_shard(reference) } else { create_cache(reference) };
+    if why.len != 0 { return false; }
     let expected, err = open(reference[..]);
     if err.len != 0 { return false; }
-    for i in 1..13 {
+    for i in 1..(db.pages+1) {
         let h = if i == 1 { 100 } else { 0 };
         if page(db, i)[h] != page(expected, i)[h] { return false; }
     }
@@ -230,11 +236,20 @@ fn append_change(changes: Revisions&, record: const u8[:], action: Action) -> bo
     return true;
 }
 
+fn key_arity(root_page: i64) -> i64 {
+    return match root_page { 2 => 2, 3, 7 => 3, _ => 4 };
+}
+
 fn valid_record(root_page: i64, v: const Value[:], ceiling: i64, remove: bool) -> bool {
-    let arity = if root_page == 3 || root_page == 7 { 3 } else { 4 };
+    let arity = key_arity(root_page);
     if v.len < arity { return false; }
     for i in arity { if v[i].kind != Kind.Text { return false; } }
-    if remove { return v.len == arity && root_page == 5; }
+    if remove { return v.len == arity && (root_page == 5 || root_page == 2); }
+    if root_page == 2 {
+        return v.len == 8 && v[2].kind == Kind.Integer && v[3].kind == Kind.Text
+            && v[4].kind == Kind.Blob && v[5].kind == Kind.Text
+            && (v[6].kind == Kind.Integer || v[6].kind == Kind.Null) && v[7].kind == Kind.Integer;
+    }
     let version = match root_page { 3 => 6, 5 => 7, 7 => 3, 9 => 5, 11 => 4, _ => -1 };
     if version < 0 || v.len <= version || v[version].kind != Kind.Integer
         || v[version].integer < 0 || v[version].integer > ceiling { return false; }
@@ -250,18 +265,22 @@ fn valid_record(root_page: i64, v: const Value[:], ceiling: i64, remove: bool) -
 }
 
 fn pk(payload: const u8[:], v: const Value[:], root_page: i64, id: i64, slot: i64) -> IndexKey {
-    let four = root_page != 3 && root_page != 7;
-    let k = Key { worker: payload[v[0].start..v[0].end], binding: payload[v[1].start..v[1].end],
-        key: payload[v[2].start..v[2].end] };
-    let tail = if four { payload[v[3].start..v[3].end] } else { "" };
-    return IndexKey { identity: k, fourth: tail, four: four, rowid: id, slot: slot };
+    let n = key_arity(root_page);
+    let a = payload[v[0].start..v[0].end];
+    let b = payload[v[1].start..v[1].end];
+    let c = if n > 2 { payload[v[2].start..v[2].end] } else { "" };
+    let d = if n > 3 { payload[v[3].start..v[3].end] } else { "" };
+    return IndexKey { parts: [a,b,c,d], arity: n, rowid: id, slot: slot };
 }
 
 // Read the original table and verify every PK cell once. Preserve existing
 // rowids on upsert. Deleting the highest rowid permits SQLite-style reuse.
 fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i64) -> const u8[:] {
     if changes.entries.len == 0 { return ""; }
-    if number < 3 || number > 11 || number % 2 == 0 { return "invalid table root"; }
+    if (number == 2 && tx.db.pages != 3)
+        || (number != 2 && (tx.db.pages != 12 || number < 3 || number > 11 || number % 2 == 0)) {
+        return "invalid table root";
+    }
     for n in tx.numbers { if n == number { return "duplicate table edit"; } }
     let db = tx.db;
     let _ = edit(tx, number);
@@ -288,7 +307,7 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
     }
     sort(keys[..]) { a, b => index_less(a, b) };
     if !check_index(page(db, number+1), keys[..]) {
-        return if number == 3 { "inconsistent KV index" } else { "inconsistent Memory index" };
+        return if number == 3 { "inconsistent KV index" } else { "inconsistent primary index" };
     }
     var rebuild = false;
     for change in changes.entries {

@@ -30,7 +30,7 @@ fn open_files(f: Files&, name: const u8[:] = "shard.db") -> bool {
     f.length = name.len;
     copy_from(f.name[..f.length], name);
     if linux::directory(".", f.dir) < 0 || linux::open_file(f.dir, f.name[..f.length], f.db) < 0
-        || linux::stat(f.db, f.identity) < 0 || f.identity.size != 12 * 4096 {
+        || linux::stat(f.db, f.identity) < 0 || (f.identity.size != 12 * 4096 && f.identity.size != 3 * 4096) {
         let _ = close_files(f);
         return false;
     }
@@ -148,7 +148,7 @@ fn step(f: Files&, op: sqlite::Step, offset: i64, data: const u8[:]) -> sqlite::
     if op == sqlite::Step.Inspect { return inspect_files(f); }
     if op == sqlite::Step.Revalidate {
         var current: u8[>..] = [];
-        if load(f.db, 12*4096, current) != sqlite::Io.Ok || data != current[..] {
+        if load(f.db, f.identity.size, current) != sqlite::Io.Ok || data != current[..] {
             return sqlite::Io.Error;
         }
         return inspect_files(f);
@@ -181,7 +181,7 @@ fn step(f: Files&, op: sqlite::Step, offset: i64, data: const u8[:]) -> sqlite::
 
 
 fn read_base(f: Files&, out: u8[>..]&) -> sqlite::Io {
-    return load(f.db, 49152, out);
+    return load(f.db, f.identity.size, out);
 }
 
 fn read_journal(f: Files&, out: u8[>..]&) -> sqlite::Io {

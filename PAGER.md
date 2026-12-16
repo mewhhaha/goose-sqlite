@@ -1,6 +1,6 @@
 # Pager and recovery design
 
-**Next slice.** Extend the common leaf and rollback engine to DD cache expiry. Coordinate the WAL shared-memory contract through goose-linux. Keep the actual DD WAL adoption gate separate.
+**Next slice.** Add transaction-local page reads and savepoint rollback for grouped DD Memory operations, then compare mixed successful, stale and failed commands with the stock group. Coordinate the WAL shared-memory contract through goose-linux. Keep the actual DD WAL adoption gate separate.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 
@@ -33,7 +33,7 @@ Follow [SQLite transactions](https://sqlite.org/lang_transaction.html), [locking
 
 ## Offline replay of a stock SQLite spill
 
-`sqlite::restore_snapshot(image, log, out)` handles known matching test copies of a 12-page database and its rollback journal with no file growth or truncation. It checks segment geometry, positive record counts, page ranges, uniqueness, sparse checksums and the restored database header. The supported input uses 4096-byte pages, power-of-two sectors from 512 to 4096 bytes, and no super-journal. Replay stops at an unpublished zero-magic, zero-count trailing segment. This is neither a corruption audit nor a test for whether a journal is hot. The caller must supply a trusted pair captured together. Mismatched files can cause silent corruption.
+`sqlite::restore_snapshot(image, log, out)` handles known matching test copies of a 12-page state or three-page cache database and its rollback journal with no file growth or truncation. It checks segment geometry, positive record counts, page ranges, uniqueness, sparse checksums and the restored database header. The supported input uses 4096-byte pages, power-of-two sectors from 512 to 4096 bytes, and no super-journal. Replay stops at an unpublished zero-magic, zero-count trailing segment. This is neither a corruption audit nor a test for whether a journal is hot. The caller must supply a trusted pair captured together. Mismatched files can cause silent corruption.
 
 The [offline example](replay_example.goose) runs as `out/replay-example --allow-files . --` from a dedicated test directory containing only `database.copy` and `journal.copy`. Use an absolute path to the executable if running outside this checkout. The example reads both files and emits a restored DD-layout image on stdout, leaving both copies intact. Prefer running the automated test rather than assembling pairs manually.
 

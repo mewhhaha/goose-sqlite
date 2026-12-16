@@ -2,9 +2,9 @@
 
 A pure-Goose library for scanning offline SQLite 3 images and creating new images with fixed schemas. The library uses the Goose standard library and has no SQLite binding. The CLI compiles through WebAssembly to a standalone Linux executable.
 
-The CLI remains offline. A separate Linux test driver performs in-place rollback-mode KV and Memory commits and recovery on fixed disposable shards. The separate WAL example validates frozen file pairs only. SQL execution and live WAL are unsupported. Use disposable fixtures or consistent offline snapshots only. Never point it at a live database or rely on it for production data.
+The CLI remains offline. A separate Linux test driver performs in-place rollback-mode KV, Memory and cache transactions on disposable fixtures. The separate WAL example validates frozen file pairs only. SQL execution and live WAL are unsupported. Use disposable fixtures or consistent offline snapshots only. Never point it at a live database or rely on it for production data.
 
-See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification harness. Run `./scripts/check.sh fast` or `./scripts/check.sh release` on Debian 13 x86-64. Both require binutils and strace for the Linux fault tests and include a separate stock DD reference, differential rollback KV and Memory traces and benchmarks. The DD replacement gate is blocked.
+See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification harness. Run `./scripts/check.sh fast` or `./scripts/check.sh release` on Debian 13 x86-64. Both require binutils and strace for the Linux fault tests and include a separate stock DD reference, differential rollback KV, Memory and cache traces and benchmarks. The DD replacement gate is blocked.
 
 ## Try it
 
@@ -95,5 +95,5 @@ To build a fresh database, pass a slice of `sqlite::Entry` values to `sqlite::cr
 The design follows the [SQLite file format](https://sqlite.org/fileformat2.html) and takes inspiration from [Turso](https://github.com/tursodatabase/turso)'s independent implementation. Future work has separate acceptance criteria.
 
 1. **Interoperable writes.** Extend the fixed schema to split leaves, allocate overflow chains and stage batches with rollback. Keep indexed schemas outside the writable subset until index updates are atomic.
-2. **Durability and concurrency.** Add a pager and locking compatible with stock readers and writers, rollback-journal sync and hot-journal recovery. Then cover WAL frame salts, checksums, commit boundaries, reader snapshots, shared lock coordination and checkpoints. Inject interruptions around writes, syncs and checkpoints. Require coherent pre- or post-commit state and a clean SQLite integrity check after restart.
+2. **Durability and concurrency.** Extend the existing rollback pager beyond fixed-size files. Move from frozen WAL frames to pinned reader snapshots, shared lock coordination and checkpoints. Inject interruptions around writes, syncs and checkpoints. Require coherent pre- or post-commit state and a clean SQLite integrity check after restart.
 3. **DD behavior.** Differentially test a scratch implementation against [DD storage](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose). Cover 32-shard routing, persisted version floors, monotonic conditional KV writes, tombstones, transactional memory conflicts, idempotent command replay and ordered outbox effects. Include restart, contention and rollback tests before considering integration.

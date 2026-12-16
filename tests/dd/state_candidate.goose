@@ -7,6 +7,16 @@ import state_trace;
 fn main() {
     var st = DdStorage {};
     var argv = args();
+    if argv.len == 2 && argv[1] == "expire" {
+        var body: u8[>..] = [];
+        if cache_get_json(st, "ns", "old", body) != 0 || body.len != 0 { abort("expected miss"); }
+        return;
+    }
+    if argv.len == 2 && argv[1] == "cache" {
+        cache_trace(st);
+        print("DONE ", state_shard_index("w", "b", "k"));
+        return;
+    }
     if argv.len == 2 && argv[1] == "memory" {
         memory_trace(st);
         print("DONE ", state_shard_index("w", "b", "k"));

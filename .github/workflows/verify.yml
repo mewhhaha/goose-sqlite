@@ -37,10 +37,10 @@ jobs:
         run: ./scripts/check.sh "${{ matrix.profile }}"
       - name: Publish scope and timings
         run: |
-          echo "::warning::DD replacement is BLOCKED. Only synchronous rollback KV and Memory have DD candidate coverage."
+          echo "::warning::DD replacement is BLOCKED. DD candidate coverage is limited to synchronous rollback fixtures."
           {
             echo 'Gate A passed. Gate B remains **blocked**.'
-            echo 'DD rollback KV and Memory ran against both engines. Cache uses the stock reference.'
+            echo 'DD rollback KV, Memory and cache ran against both engines. WAL tests used frozen copies.'
             echo '```json'
             cat "out/metrics-${{ matrix.profile }}.json"
             echo '```'

@@ -6,6 +6,8 @@ import binary;
 import dd_crypto;
 import sqlite.linux_store;
 import sqlite.memory;
+import sqlite.cache;
+import base64;
 import json;
 import platform.ascii;
 
@@ -176,4 +178,67 @@ fn memory_locked(files: pager_linux::Files&, cmd: sqlite::Command, ops: const js
     let result = sqlite::write_locked(files, tx, binary::u32be(nonce[..], 0));
     if result == sqlite::Outcome.Uncertain { abort("uncertain commit"); }
     return if result == sqlite::Outcome.Committed { 1 } else { 0 };
+}
+
+fn cache_mutate(key: sqlite::CacheKey, value: sqlite::CacheValue, op: sqlite::CacheAction, now: i64) -> bool {
+    var f = pager_linux::Files { wait_for_readers: true, .. };
+    if pager_linux::reserve(f, "cache.db") != sqlite::Io.Ok { return false; }
+    let rc = cache_locked(f, key, value, op, now);
+    let closed = pager_linux::close_files(f);
+    if rc == sqlite::Outcome.Uncertain || closed != sqlite::Io.Ok { abort("uncertain cache write"); }
+    return rc == sqlite::Outcome.Committed;
+}
+
+fn cache_locked(f: pager_linux::Files&, key: sqlite::CacheKey, value: sqlite::CacheValue,
+        op: sqlite::CacheAction, now: i64) -> sqlite::Outcome {
+    var image: u8[>..] = [];
+    if pager_linux::read_base(f, image) != sqlite::Io.Ok { return sqlite::Outcome.Failed; }
+    let db, err = sqlite::open(image[..]);
+    if err.len != 0 { return sqlite::Outcome.Rejected; }
+    var tx = sqlite::ChangeSet { db: db, .. };
+    if sqlite::stage_cache(tx, key, value, op, now) != 1 { return sqlite::Outcome.Rejected; }
+    var nonce: u8[4] = [0; 4];
+    if !random_bytes(nonce[..]) { return sqlite::Outcome.Failed; }
+    return sqlite::write_locked(f, tx, binary::u32be(nonce[..], 0));
+}
+
+fn cache_put(st: DdStorage&, ns: const u8[:], key: const u8[:], status: i64, headers: const u8[:],
+        body: const u8[:], vary: const u8[:], expires: i64) -> bool {
+    let now = now_unix_ms();
+    let value = sqlite::CacheValue { status, headers, body, vary, expires, now };
+    return cache_mutate(sqlite::CacheKey { ns, key }, value, sqlite::CacheAction.Put, now);
+}
+
+fn cache_delete(st: DdStorage&, ns: const u8[:], key: const u8[:]) -> bool {
+    return cache_mutate(sqlite::CacheKey { ns, key }, sqlite::CacheValue {}, sqlite::CacheAction.Delete, 0);
+}
+
+fn cache_get_json(st: DdStorage&, ns: const u8[:], key: const u8[:], out: u8[>..]&) -> i64 {
+    let now = now_unix_ms();
+    let k = sqlite::CacheKey { ns, key };
+    var image: u8[>..] = [];
+    if pager_linux::committed_snapshot("cache.db", image) != sqlite::Io.Ok { return -1; }
+    let db, err = sqlite::open(image[..]);
+    if err.len != 0 { return -1; }
+    var row = sqlite::Row {};
+    let hit = sqlite::cache_lookup(db, k, now, row);
+    if hit == sqlite::CacheHit.Invalid { return -1; }
+    if hit == sqlite::CacheHit.Missing { return 0; }
+    if hit == sqlite::CacheHit.Expired {
+        let _ = cache_mutate(k, sqlite::CacheValue {}, sqlite::CacheAction.Expire, now);
+        return 0;
+    }
+    let v = row.values[..];
+    var b64: u8[>..] = [];
+    base64::encode(b64, sqlite::bytes(row, v[4]));
+    out.append("{\"status\":");
+    format_int(out, v[2].integer);
+    out.append(",\"headers\":");
+    out.append(sqlite::bytes(row, v[3]));
+    out.append(",\"body_b64\":");
+    json::format_string(out, b64[..]);
+    out.append(",\"vary\":");
+    json::format_string(out, sqlite::bytes(row, v[5]));
+    out.push('}');
+    return 1;
 }

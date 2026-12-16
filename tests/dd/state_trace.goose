@@ -64,3 +64,22 @@ fn memory_trace(st: DdStorage&) {
         abort("memory counters");
     }
 }
+
+fn cache_trace(st: DdStorage&) {
+    var out: u8[>..] = [];
+    if cache_get_json(st, "ns", "live", out) != 1
+        || out[..] != "{\"status\":200,\"headers\":[],\"body_b64\":\"Ym9keQ==\",\"vary\":\"\"}" {
+        abort("non-expiring");
+    }
+    out.clear();
+    if !cache_put(st, "ns", "old", 200, "[]", "expired", "", 1)
+        || cache_get_json(st, "ns", "old", out) != 0 || out.len != 0 { abort("expired"); }
+    if !cache_put(st, "alt", "live", 201, "[]", [255,0], "x", 4102444800000)
+        || cache_get_json(st, "alt", "live", out) != 1
+        || out[..] != "{\"status\":201,\"headers\":[],\"body_b64\":\"/wA=\",\"vary\":\"x\"}" {
+        abort("future");
+    }
+    if !cache_put(st, "ns", "live", 202, "[]", "new", "", -1) { abort("renew"); }
+    if !cache_put(st, "ns", "gone", 200, "[]", "", "", 0)
+        || !cache_delete(st, "ns", "gone") || cache_delete(st, "ns", "gone") { abort("remove"); }
+}

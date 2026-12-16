@@ -336,3 +336,82 @@ class CandidateContract(unittest.TestCase):
             self.assertEqual((p.returncode,p.stdout), (7,b""))
             self.assertEqual(path.read_bytes(), dirty)
             self.assertEqual(log.read_bytes(), damaged)
+
+    def cache_copy(self):
+        path = self.root / "cache-test/fixture/cache.db"
+        path.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(path, isolation_level=None)) as dest:
+            self.handles[2].backup(dest)
+            self.assertEqual(dest.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+            self.assertEqual(dest.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+        self.assertEqual(path.stat().st_size, 12288)
+        return path
+
+    def test_cache_cut(self):
+        path = self.cache_copy()
+        base = path.read_bytes()
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--"]
+        p = subprocess.run(["strace", "-qq", "-e", "inject=fsync:signal=SIGKILL:when=4",
+                            *cmd, "cache"], cwd=path.parent, capture_output=True, timeout=8)
+        self.assertIn(b"SIGKILL", p.stderr)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotEqual(path.read_bytes(), base)
+        self.assertTrue(path.with_suffix(".db-journal").exists())
+        subprocess.run([*cmd, "expire"], cwd=path.parent, check=True, timeout=8)
+        self.assertEqual(path.read_bytes(), base)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+
+    def test_cache_renewal(self):
+        path = self.cache_copy()
+        trace = self.root / "renewal.trace"
+        with closing(sqlite3.connect(path, isolation_level=None, timeout=0.5)) as db:
+            db.execute("INSERT INTO cache_entries VALUES ('ns','old',200,'[]',x'00','',1,1)")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE cache_entries SET expires_at_ms=NULL,body=x'ff' WHERE cache_key='old'")
+            cmd = ["strace", "-qq", "-e", "trace=nanosleep", "-o", trace,
+                   oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "expire"]
+            with subprocess.Popen(cmd, cwd=path.parent) as child:
+                until = time.monotonic() + 3
+                while time.monotonic() < until:
+                    if trace.exists() and "nanosleep(" in trace.read_text():
+                        break
+                    time.sleep(.005)
+                else:
+                    self.fail("expiry failed to contend with renewal")
+                db.commit()
+                self.assertEqual(child.wait(timeout=8), 0)
+            self.assertEqual(db.execute("SELECT body,expires_at_ms FROM cache_entries WHERE cache_key='old'").fetchall(),
+                             [(b"\xff",None)])
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+
+    def test_cache(self):
+        path = self.cache_copy()
+        self.close_stock()
+        start = time.time_ns() // 1_000_000
+        self.run_consumer("cache")
+        query = "SELECT rowid,* FROM cache_entries ORDER BY rowid"
+        expected = self.db.execute(query).fetchall()
+        schema = self.db.execute("SELECT rowid,* FROM sqlite_schema ORDER BY rowid").fetchall()
+        self.close_stock()
+        self.assertEqual([r[:-1] for r in expected], [
+            (1,"ns","live",202,"[]",b"new","",None),
+            (2,"alt","live",201,"[]",b"\xff\x00","x",4102444800000)])
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "cache"]
+        p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=8)
+        self.assertEqual(p.returncode, 0, (p.stderr, p.stdout))
+        end = time.time_ns() // 1_000_000
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(db.execute("SELECT rowid,* FROM sqlite_schema ORDER BY rowid").fetchall(), schema)
+            actual = db.execute(query).fetchall()
+        self.assertEqual([r[:-1] for r in expected], [r[:-1] for r in actual])
+        for record in expected + actual:
+            self.assertIs(type(record[-1]), int)
+            self.assertTrue(start <= record[-1] <= end)
+        self.root = path.parent.parent
+        self.run_consumer("cache-reopen")
+        self.assertEqual(self.db.execute(query).fetchall(), actual)
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])

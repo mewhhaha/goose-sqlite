@@ -44,7 +44,8 @@ fn journal(tx: const ChangeSet&, nonce: u32, out: u8[>..]&) -> const u8[:] {
 // hot-journal detection and exclusion of live writers. There is no database
 // identity in a rollback journal. Never select a journal by size alone.
 fn restore_snapshot(image: const u8[:], log: const u8[:], out: u8[>..]&) -> const u8[:] {
-    if out.len != 0 || image.len != 12 * 4096 || log.len < 28 {
+    let pages = image.len / 4096;
+    if out.len != 0 || (pages != 3 && pages != 12) || image.len % 4096 != 0 || log.len < 28 {
         return "unsupported recovery input";
     }
     let sector: i64 = binary::u32be(log, 20);
@@ -60,19 +61,19 @@ fn restore_snapshot(image: const u8[:], log: const u8[:], out: u8[>..]&) -> cons
         let header = log[pos..pos+sector];
         let count: i64 = binary::u32be(header, 8);
         let nonce = binary::u32be(header, 12);
-        if binary::u32be(header, 16) != 12 || binary::u32be(header, 20) != sector
+        if binary::u32be(header, 16) != pages || binary::u32be(header, 20) != sector
             || binary::u32be(header, 24) != 4096 { return "journal geometry mismatch"; }
         // With synchronous FULL, a spill can leave an unpublished next
         // segment. Its pages have not yet been sent to the database file.
         if pos > 0 && binary::u64be(header, 0) == 0 && count == 0 { break; }
-        if header[..8] != JOURNAL_MAGIC || count < 1 || count > 12 {
+        if header[..8] != JOURNAL_MAGIC || count < 1 || count > pages {
             return "invalid journal segment";
         }
         pos += sector;
         for i in count {
             if log.len - pos < 4104 { return "short journal record"; }
             let n: i64 = binary::u32be(log, pos);
-            if n < 1 || n > 12 || seen[n-1] { return "bad journal page"; }
+            if n < 1 || n > pages || seen[n-1] { return "bad journal page"; }
             seen[n-1] = true;
             let original = log[pos+4..pos+4100];
             if journal_checksum(original, nonce) != binary::u32be(log, pos+4100) {
@@ -87,7 +88,7 @@ fn restore_snapshot(image: const u8[:], log: const u8[:], out: u8[>..]&) -> cons
         pos = aligned;
     }
     let db, err = open(restored[..]);
-    if err.len != 0 || db.page_size != 4096 || db.pages != 12 { return "invalid restored header"; }
+    if err.len != 0 || db.page_size != 4096 || db.pages != pages { return "invalid restored header"; }
     out.append(restored[..]);
     return "";
 }

@@ -5,7 +5,7 @@ import unittest
 
 REQUIRED = {
     "wal-copy": ("wal", {"TestWal": "prefixes reuse damage opposite_endian dd_spill"}),
-    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade"}),
+    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group cache cache_cut cache_renewal memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade"}),
     "linux": ("linux_io", {
         "TestLinuxIO": """commit batch batch_rollback stock_owners goose_owners kill_reopen interrupted_recovery
                           killed_stock_writer refusals kernel_faults""",
@@ -40,7 +40,7 @@ def flatten(suite):
 
 def main(gate):
     if gate == "replacement":
-        print("BLOCKED B1–B7 · partial rollback KV and Memory, missing DD WAL, TTL and full cutover.")
+        print("BLOCKED B1–B7 · rollback KV, Memory and cache only. Live WAL, workers and full cutover missing.")
         return 2
     module, groups = REQUIRED[gate]
     required = {f"{module}.{group}.test_{name}" for group, names in groups.items()

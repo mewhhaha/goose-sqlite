@@ -45,3 +45,19 @@ fn create_shard(out: u8[>..]&) -> const u8[:] {
     out.append(image[..]);
     return "";
 }
+
+// DD's cache is a separate database. It shares no version floor or transaction
+// with the state shards.
+fn create_cache(out: u8[>..]&) -> const u8[:] {
+    if out.len != 0 { return "output must be empty"; }
+    var image: u8[>..] = [];
+    image.resize(3 * PAGE_SIZE, 0);
+    init_schema(image[..PAGE_SIZE], 3);
+    let err = add_root(image[..], 2, "cache_entries",
+        "CREATE TABLE cache_entries (namespace TEXT NOT NULL, cache_key TEXT NOT NULL, status INTEGER NOT NULL, headers_json TEXT NOT NULL, body BLOB NOT NULL, vary TEXT NOT NULL, expires_at_ms INTEGER, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(namespace, cache_key))");
+    if err.len != 0 { return err; }
+    let issue = add_root(image[..], 3, "cache_entries", "");
+    if issue.len != 0 { return issue; }
+    out.append(image[..]);
+    return "";
+}
