@@ -1,6 +1,9 @@
 """Recover disposable copies and compare with an independent stock first opener."""
 from contextlib import closing
 from pathlib import Path
+import fcntl
+import select
+import time
 import sqlite3
 import struct
 import subprocess
@@ -80,3 +83,158 @@ class TestScan(Fixture):
             damaged[byte] ^= 1
             self.scan(damaged)
         self.scan(self.prefix+bytes(32+4062*STEP-len(self.prefix)+1))
+
+
+class Cold(Fixture):
+    def cold(self,name,log=None,stale=None):
+        self.path = self.ref.root/(name+".db")
+        self.wal = self.path.with_suffix(".db-wal")
+        self.shm = self.path.with_suffix(".db-shm")
+        pair(self.path,self.base,self.prefix if log is None else log)
+        if stale is not None:
+            self.shm.write_bytes(stale)
+
+    def start(self,stop="-",mode="recover",trace=None,inject=None):
+        cmd = [*CMD,mode,self.path.name,stop]
+        if trace:
+            fault = ["-e","inject="+inject] if inject else []
+            cmd = ["strace","-qq","-yy","-o",trace,"-e","trace=fcntl,fsync,pwrite64,ftruncate",
+                   *fault,*cmd]
+        p = subprocess.Popen(cmd,cwd=self.path.parent,stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        def cleanup():
+            if p.poll() is None:
+                p.kill()
+            p.communicate(timeout=5)
+        self.addCleanup(cleanup)
+        if stop!="-":
+            self.assertTrue(select.select([p.stderr],[],[],10)[0],stop)
+            self.assertEqual(p.stderr.readline(),b"pause\n",stop)
+        return p
+
+    def finish(self,p,code=0,output=b"recovered\n"):
+        out,err = p.communicate(b"resume\n",timeout=10)
+        self.assertEqual((p.returncode,out,err),(code,b"" if code else output,b""))
+
+    def kill(self,p):
+        p.kill()
+        self.assertEqual(p.communicate(timeout=5),(b"",b""))
+        self.assertEqual(p.returncode,-9)
+
+    def waiter(self):
+        # The unix VFS retries the DMS protocol independently of busy_timeout.
+        # A trace proves stock reached the exclusive OFD before we interrupt.
+        trace = self.path.with_suffix(".trace")
+        sql = "BEGIN IMMEDIATE; SELECT version FROM state_floor; PRAGMA integrity_check; ROLLBACK;"
+        p = subprocess.Popen(["strace","-qq","-e","trace=fcntl","-o",trace,
+                              "sqlite3","-bail",self.path,sql],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        self.addCleanup(p.communicate,timeout=15)
+        limit = time.monotonic()+3
+        while time.monotonic()<limit:
+            if trace.exists() and "l_start=124, l_len=5, l_pid=-1" in trace.read_text():
+                self.assertIsNone(p.poll())
+                return p
+            time.sleep(.005)
+        self.fail("stock opener did not encounter the exclusive DMS lock")
+
+
+class TestRebuild(Cold):
+    def test_lease(self):
+        self.cold("first")
+        trace = self.ref.root/"lease.trace"
+        p = self.start("ready0",trace=trace)
+        self.assertEqual(raw(self.shm),oracle(self.base,self.prefix)[1])
+        self.finish(self.start(),7)
+        # No stock owner existed when the Goose writer attached.
+        cmd = [*CMD,"disposable",self.path.name,"4","-"]
+        put = subprocess.run(cmd,cwd=self.path.parent,capture_output=True,timeout=5)
+        self.assertEqual((put.returncode,put.stdout,put.stderr),(0,b"committed\n",b""))
+        with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
+            self.assertEqual(state(db),self.new)
+            self.finish(p)
+            db.execute("BEGIN IMMEDIATE")
+            self.finish(self.start(),7)
+            db.execute("UPDATE state_floor SET version=6")
+            db.commit()
+            db.execute("BEGIN")
+            latest = state(db)
+            self.assertEqual(latest["state_floor"],[(1,1,6)])
+            before = raw(self.shm)
+            self.finish(self.start(),7)
+            self.assertEqual(raw(self.shm),before)
+            db.rollback()
+            self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(state(db),latest)
+        calls = trace.read_text()
+        self.assertNotIn("pwrite64(",calls)
+        for offset,length in [(128,1),(120,3),(124,4)]:
+            self.assertRegex(calls,rf"db-shm>.*F_WRLCK.*l_start={offset}, l_len={length}.*= 0")
+        self.assertRegex(calls,r"db-shm>.*F_RDLCK.*l_start=128, l_len=1.*= 0")
+
+    def test_tails(self):
+        suffix = self.encode(self.prefix)
+        stale = oracle(self.base,self.prefix+suffix)[1]
+        bad = bytearray(suffix)
+        bad[STEP+46] ^= 1
+        for i,tail in enumerate((suffix[:24],suffix[:2*STEP],suffix[:-1],bad,suffix)):
+            with self.subTest(i=i):
+                log = self.prefix+tail
+                self.cold(str(i),log,stale)
+                inode = self.shm.stat().st_ino
+                p = self.start("ready0")
+                expected,index = oracle(self.base,log)
+                self.assertEqual(raw(self.shm),index)
+                self.assertEqual(self.shm.stat().st_ino,inode)
+                self.assertEqual((raw(self.path),raw(self.wal)),(self.base,log))
+                with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
+                    self.assertEqual(state(db),expected)
+                    db.execute("UPDATE state_floor SET version=9")
+                    self.assertEqual(state(db)["state_floor"],[(1,1,9)])
+                self.finish(p)
+                with closing(sqlite3.connect(self.path)) as db:
+                    self.assertEqual(state(db),{**expected,"state_floor":[(1,1,9)]})
+
+    def test_ownership(self):
+        self.cold("blocked",stale=bytes(32768))
+        with self.shm.open("r+b") as f:
+            for byte in (120,121,122,124,125,126,127,128):
+                fcntl.lockf(f,fcntl.LOCK_SH,1,byte)
+                self.finish(self.start(),7)
+                fcntl.lockf(f,fcntl.LOCK_UN,1,byte)
+        self.assertEqual(self.shm.read_bytes(),bytes(32768))
+        self.cold("alias")
+        self.shm.hardlink_to(self.wal)
+        self.finish(self.start(),3)
+        self.assertEqual(raw(self.wal),self.prefix)
+        self.cold("short",stale=bytes(128))
+        self.finish(self.start(),6)
+        self.assertEqual(raw(self.shm),bytes(128))
+        self.cold("damaged",log=self.prefix[:31],stale=bytes(32768))
+        self.finish(self.start(),3)
+        self.assertEqual(raw(self.shm),bytes(32768))
+
+    def test_interrupt(self):
+        log = self.prefix+self.encode(self.prefix)
+        stale = oracle(self.base,self.prefix)[1]
+        expected,index = oracle(self.base,log)
+        for i,stop in enumerate(("exclusive0","invalid0","directory0","lookup0",
+                                 "half48","copy48","half0","copy0")):
+            with self.subTest(stop=stop):
+                self.cold(stop,log,stale)
+                p = self.start(stop)
+                self.finish(self.start(),7)
+                self.assertEqual((raw(self.path),raw(self.wal)),(self.base,log))
+                if i%2 == 0:
+                    waiter = self.waiter()
+                self.kill(p)
+                if i%2 == 0:
+                    self.assertEqual(waiter.communicate(timeout=5),(b"5\nok\n",b""))
+                    self.assertEqual(waiter.returncode,0)
+                if i%2:
+                    p = self.start("ready0")
+                    self.assertEqual(raw(self.shm),index)
+                with closing(sqlite3.connect(self.path)) as db:
+                    self.assertEqual(state(db),expected)
+                if i%2:
+                    self.finish(p)

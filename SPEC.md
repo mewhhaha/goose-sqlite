@@ -307,3 +307,16 @@ Both direct profiles run `tests/gate.py wal-recover`. [The recovery scanner](sql
 - **test_boundaries** truncates each header and payload in both checksum orders, including complete but uncommitted frames.
 - **test_malformed** damages a stock WAL followed by another commit, including checksum-correct zero page numbers. No later transaction may become visible.
 - **test_reject** requires no result for incomplete or damaged WAL headers, no commits or physical region overflow.
+
+## Exclusive first-owner recovery · partial B2, B5 and B6
+
+[The live recovery path](sqlite/live_recover.goose) opens a trusted, stable local database/WAL pair under database SHARED. It requires no rollback journal and distinct regular inodes. Open the existing SHM file or create it exclusively. Hold exclusive DMS and the recovery lock set before reading the generation. A stock connection holding DMS returns Busy even when idle. Require an empty or exactly 32 KiB SHM extent. Grow only an empty file and never truncate a mapped extent. Rebuild from the validated WAL independently of the prior index. Invalidate both headers, overwrite all metadata and lookup words except the eight OS lock bytes, publish copy two then copy one with fences and verify. Retain shared DMS and database SHARED for the caller. Reacquire a snapshot pin for subsequent reads. The database and WAL bytes remain unchanged.
+
+[The live gate](tests/wal_recover.py) runs as part of `wal-recover` in both profiles. All files are disposable.
+
+- **test_lease** traces the recovery lock set, DMS downgrade and absence of data writes. Starting with no SHM or stock owner, another Goose process appends under the recovered lease. Stock reads, appends, truncates and reopens. Active stock writers and readers prevent recovery.
+- **test_tails** replaces stale index contents on the same inode. Require stock-equivalent reconstruction, old or new visibility, a subsequent stock append and clean reopen for partial headers, partial payloads, valid uncommitted frames, damage and complete commits.
+- **test_ownership** exercises each required byte conflict, an aliased WAL, short SHM and invalid WAL. No takeover or destructive resize is permitted.
+- **test_interrupt** kills the owner at eight phases from lock acquisition through both header copies. Alternate Goose and stock recovery. Trace the stock writer encountering the exclusive DMS before killing the owner. Require the latest whole revision and integrity.
+
+This is explicit first-owner recovery. A missing or empty WAL, a generation with no commits, multiple regions, existing owners, file replacement and network filesystems are outside the contract. No repair of a live stale index, tail truncation, automatic takeover, final-close unlink or DD worker integration. A dirty tail remains in place. Goose append still requires an exact committed end.

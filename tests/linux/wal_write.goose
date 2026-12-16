@@ -1,3 +1,4 @@
+import sqlite.live_recover;
 import sqlite.live_write;
 import linux.file;
 import sqlite.wal_append;
@@ -20,6 +21,7 @@ fn main() {
     var argv = args();
     let op = sqlite::Mutation { identity: sqlite::Key { worker: "w", binding: "b", key: "73" },
                                 value: "a\0b", encoding: "binary", .. };
+    if argv.len == 4 && argv[1] == "recover" { recover(argv[2],argv[3]); return; }
     if argv.len == 2 && argv[1] == "scan" { scan(); return; }
     if argv.len == 2 && argv[1] == "encode" { encode(op); return; }
     if argv.len == 5 && argv[1] == "disposable" { live(argv[2],argv[3],argv[4],op); return; }
@@ -63,4 +65,18 @@ fn scan() {
         || sqlite::recover_index(base[..],log[..],image,region).len != 0 { exit(3); }
     write_stdout(region[..]);
     write_stdout(image[..]);
+}
+
+fn recover(name: const u8[:], stop: const u8[:]) {
+    var dir = linux::Directory {};
+    if linux::directory(".",dir) != 0 { exit(2); }
+    var observer = Pause { stop: stop };
+    var r = pager_linux::WalReader {};
+    let result = pager_linux::recover_live(r,dir,name,observer);
+    if result == sqlite::Outcome.Recovered && !pager_linux::end_read(r) { exit(6); }
+    if linux::close(dir) != 0 { exit(6); }
+    if result == sqlite::Outcome.Recovered { write_stdout("recovered\n"); return; }
+    if result == sqlite::Outcome.Rejected { exit(3); }
+    if result == sqlite::Outcome.Busy { exit(7); }
+    exit(6);
 }

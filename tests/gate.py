@@ -4,7 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
-    "wal-recover": ("wal_recover", {"TestScan": "boundaries malformed reject"}),
+    "wal-recover": ("wal_recover", {"TestScan": "boundaries malformed reject", "TestRebuild": "lease tails ownership interrupt"}),
     "wal-write": ("wal_write", {"TestWrite": "publish stale region kill io short directory"}),
     "wal-append": ("wal_append", {"TestAppend": "recovery refuse"}),
     "wal-reader": ("wal_live", {"TestLiveReader": "dd_checkpoint killed_reader spill detached assign allocated_checkpoint assignment_faults assignment_race database_only zero_busy zero_race zero_damage"}),
