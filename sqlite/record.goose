@@ -1,0 +1,106 @@
+namespace sqlite;
+import binary;
+
+// The ninth byte contributes eight bits, including the low bit of a signed rowid.
+fn read_varint(data: const u8[:], pos: i64&) -> i64, bool {
+    var bits: u64 = 0;
+    for i in 9 {
+        if pos >= data.len { return 0, false; }
+        let b = data[pos];
+        pos += 1;
+        if i == 8 { return ((bits << 8) | b) as! i64, true; }
+        bits = (bits << 7) | (b & 127);
+        if b < 128 { return bits as! i64, true; }
+    }
+    return 0, false;
+}
+
+enum Kind { Null, Integer, Real, Text, Blob }
+
+struct Value {
+    kind: Kind = Kind.Null,
+    integer: i64 = 0,
+    real: f64 = 0.0,
+    start: i64 = 0,
+    end: i64 = 0,
+}
+
+// Offsets into the current row's payload survive buffer growth.
+root struct Row {
+    rowid: i64 = 0,
+    values: Value[>..] = [],
+    payload: u8[>..] = [],
+}
+
+fn bytes(row: const Row&, v: Value) -> const u8[:] {
+    return row.payload[v.start..v.end];
+}
+
+// Keep malformed text out of the UTF-8 output while preserving embedded NULs.
+fn valid_utf8(s: const u8[:]) -> bool {
+    var i = 0;
+    while i < s.len {
+        let b = s[i];
+        i += 1;
+        if b < 128 { continue; }
+        if b < 0xc2 || b > 0xf4 { return false; }
+        let n = if b < 0xe0 { 1 } else if b < 0xf0 { 2 } else { 3 };
+        if n > s.len - i { return false; }
+        let second = s[i];
+        if (b == 0xe0 && second < 0xa0) || (b == 0xed && second >= 0xa0)
+            || (b == 0xf0 && second < 0x90) || (b == 0xf4 && second >= 0x90) {
+            return false;
+        }
+        for j in n {
+            if (s[i + j] & 0xc0) != 0x80 { return false; }
+        }
+        i += n;
+    }
+    return true;
+}
+
+fn decode(row: Row&) -> const u8[:] {
+    row.values.clear();
+    let data = row.payload[..];
+    var pos = 0;
+    let header, ok = read_varint(data, pos);
+    if !ok || header < pos || header > data.len { return "bad record header"; }
+    var body = header;
+    while pos < header {
+        if row.values.len >= 32767 { return "too many columns"; }
+        let code, complete = read_varint(data[..header], pos);
+        if !complete || code < 0 || code == 10 || code == 11 { return "bad serial type"; }
+        let size = match code {
+            1..5 => code,
+            5 => 6,
+            6, 7 => 8,
+            0, 8, 9 => 0,
+            _ => (code - 12) / 2,
+        };
+        if size > data.len - body { return "short record body"; }
+        var v = Value { start: body, end: body + size, .. };
+        if code >= 12 {
+            v.kind = if code % 2 == 0 { Kind.Blob } else { Kind.Text };
+            if v.kind == Kind.Text && !valid_utf8(data[body..v.end]) { return "invalid UTF-8"; }
+        } else if code == 7 {
+            v.kind = Kind.Real;
+            let bits = binary::u64be(data, body);
+            if ((bits >> 52) & 2047) == 2047 { return "unsupported non-finite REAL"; }
+            v.real = binary::f64_of_bits(bits);
+        } else if code != 0 {
+            v.kind = Kind.Integer;
+            if code >= 8 {
+                v.integer = code - 8;
+            } else {
+                // Extend the top sign bit before shifting in each big-endian byte.
+                var bits: u64 = if data[body] < 128 { 0 } else { (-1) as! u64 };
+                for b in data[body..v.end] { bits = (bits << 8) | b; }
+                v.integer = bits as! i64;
+            }
+        }
+        row.values.push(v);
+        body += size;
+    }
+    if body != data.len { return "extra record bytes"; }
+    return "";
+}

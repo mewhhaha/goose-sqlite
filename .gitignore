@@ -1,0 +1,4 @@
+/out/
+/toolchain/
+*.db
+*.db-*
