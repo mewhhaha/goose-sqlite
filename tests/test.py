@@ -385,6 +385,65 @@ class TestPager(unittest.TestCase):
             self.verify(after, 2)
         self.stage(before, 0, "w","b","k", output="journal", error="stale floor")
 
+    def replay(self, image, journal, error=None):
+        root = self.path.parent
+        (root / "database.copy").write_bytes(image)
+        (root / "journal.copy").write_bytes(journal)
+        p = subprocess.run([ROOT / "out/replay-example", "--allow-files", ".", "--"],
+                           cwd=root, capture_output=True, timeout=5)
+        self.assertEqual((root / "database.copy").read_bytes(), image)
+        self.assertEqual((root / "journal.copy").read_bytes(), journal)
+        if error is None:
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout
+        self.assertGreater(p.returncode, 0)
+        self.assertEqual(p.stdout, b"")
+        self.assertIn(error.encode(), p.stderr)
+
+    def test_stock_spill_replay(self):
+        # SQLite alone decides the record order, checksums and segment boundaries.
+        # Save a matching pair while the only connection is idle between statements.
+        from contextlib import closing
+        import sqlite3
+        self.path.write_bytes(self.base)
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as stock:
+            stock.executescript("""
+                PRAGMA journal_mode=DELETE;
+                PRAGMA synchronous=FULL;
+                PRAGMA cache_size=1;
+                PRAGMA cache_spill=1;
+                BEGIN IMMEDIATE;
+                UPDATE state_floor SET version=1;
+                INSERT INTO worker_kv VALUES('a','b','c',X'AA','text',0,1);
+                INSERT INTO memory_meta VALUES('w','b','k',1,2);
+                INSERT INTO memory_commands VALUES('w','b','k','cmd',X'00',1);
+            """)
+            partial = self.path.read_bytes()
+            journal = Path(str(self.path) + "-journal").read_bytes()
+            self.assertNotEqual(partial, self.base)
+            self.assertGreaterEqual(journal.count(bytes.fromhex("d9d505f920a163d7")), 2)
+            stock.rollback()
+        self.assertEqual(self.path.read_bytes(), self.base)
+        restored = self.replay(partial, journal)
+        self.assertEqual(restored, self.base)
+        self.verify(restored, 0)
+
+    def test_bad_journal(self):
+        args = (self.base, 0, "w", "b", "k", "raw", "0080")
+        after = self.stage(*args)
+        journal = self.stage(*args, output="journal")
+        self.assertEqual(self.replay(after, journal), self.base)
+        self.replay(after, journal[:-1], "short journal record")
+        for offset, message in [(0, "invalid journal segment"), (19, "geometry"),
+                                (23, "sector size"), (4096, "bad journal page"),
+                                (4100 + 3896, "checksum"), (len(journal)-1, "checksum")]:
+            broken = bytearray(journal)
+            broken[offset] ^= 1
+            self.replay(after, broken, message)
+        duplicate = bytearray(journal)
+        duplicate[4100 + 4100:4100 + 4104] = journal[4096:4100]
+        self.replay(after, duplicate, "bad journal page")
+
     def test_rejected_changes(self):
         self.stage(self.base, 1, "w","b","k", error="stale floor")
         # The row fits on page 3, but its PK needs overflow on page 4.

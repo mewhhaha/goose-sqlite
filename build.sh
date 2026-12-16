@@ -45,3 +45,4 @@ build() {
 
 build main.goose goose-sqlite "$@"
 build example.goose example "$@"
+build replay_example.goose replay-example "$@"

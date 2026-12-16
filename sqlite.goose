@@ -93,9 +93,15 @@ fn descend(c: Cursor&, number: i64) -> const u8[:] {
 
 fn start(c: Cursor&, number: i64) -> const u8[:] {
     c.stack.clear();
-    c.seen.clear();
     if c.db.pages < 1 { return "database not open"; }
-    c.seen.resize(c.db.pages, 0);
+    // A cursor is bound to one immutable database. Reset the visitation
+    // bitmap in place so unrelated consumers need no shrinking borrows.
+    if c.seen.len == 0 {
+        for i in c.db.pages { c.seen.push(0); }
+    } else {
+        if c.seen.len != c.db.pages { return "cursor database changed"; }
+        for i in c.seen.len { c.seen[i] = 0; }
+    }
     c.started = false;
     c.schema = number == 1;
     if !c.schema { c.seen[0] = 1; }

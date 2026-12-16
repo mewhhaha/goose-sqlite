@@ -4,7 +4,7 @@ The release decision has two independent gates. **Offline images** permit dispos
 
 ## Authorities
 
-- [SQLite file format §§1–2](https://sqlite.org/fileformat2.html) defines header validity, table and index b-trees, overflow and serial types. Compare physical records, including the NULL rowid alias. SQL affinity, defaults and views require a separate layer.
+- [SQLite file format §§1–3](https://sqlite.org/fileformat2.html) defines header validity, table and index b-trees, overflow and serial types. Compare physical records, including the NULL rowid alias. SQL affinity, defaults and views require a separate layer.
 - [Transactions](https://sqlite.org/lang_transaction.html), [locking](https://sqlite.org/lockingv3.html), [atomic commit](https://sqlite.org/atomiccommit.html), [WAL](https://sqlite.org/wal.html) and [Online Backup](https://sqlite.org/backup.html) define the concurrency and recovery contract. A backup of a WAL database tests snapshot interoperability only.
 - The consumer is [DD ca6dff2](https://github.com/mewhhaha/dd/tree/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae), specifically src/dd_storage.goose, src/dd_crypto.goose, src/sqlite/host.goose and host/native/sqlite.c. Target SQLite 3.46.1 as the independent oracle. Require goosew v2026.6-2 direct WebAssembly and wtime-aot v0.14.0 native x64. No C fallback.
 
@@ -21,6 +21,7 @@ Each positive case must produce identical ordered keys, storage classes and valu
 | A5 · SQLite edits a scratch copy and Goose rescans. Goose also rebuilds stock records into a new image for SQLite | test_goose_to_sqlite_and_back, test_sqlite_to_goose_to_new_image | Supported for entries |
 | A6 · Staged KV insert, overwrite and tombstone with PK consistency, stale-version and capacity rejection | TestPager.test_kv_index_and_floor, test_stock_round_trip, test_rejected_changes | Offline only |
 | A7 · SQLite rollback journal preimages for inserted and overwritten keys | TestPager.test_stock_hot_journal_recovery | Stock SQLite plays back staged interruptions, no live commit |
+| A8 · Offline replay of stock-generated multi-segment rollback journals and malformed input rejection | TestPager.test_stock_spill_replay, test_bad_journal | Trusted 12-page fixture pairs only |
 
 Reader limits are 128 MiB per image, 16 MiB per record, 32 tree levels and 32,767 fields. The `create` command emits a fresh two-page 8192-byte image and accepts only `entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)`. See [README](README.md) for invocation. Single-page records are limited to 4061 payload bytes. The separate `create-shard` initializer emits 12 pages (49,152 bytes) with the exact initial DD state layout. The library accepts no destination file handle.
 
@@ -73,8 +74,8 @@ The independent `./scripts/check.sh replacement` gate exits **2 (blocked)**. It 
 
 | Profile | goosew ms | wtime-aot ms | Scan 4,001 rows ms | Create 100 rows ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fast | 38.144 | 16.104 | 7.933 | 0.412 | 67,880 / 147,736 |
-| Release | 37.489 | 20.426 | 6.509 | 0.425 | 88,034 / 179,128 |
+| Fast | 34.608 | 27.402 | 7.527 | 0.407 | 121,230 / 280,280 |
+| Release | 43.581 | 33.052 | 6.729 | 0.380 | 184,342 / 381,176 |
 
 The scan uses the 588,288-byte test fixture and checks 4,001 output lines (782,826 bytes here). Creation uses 100 ascending keys, five-byte labels and two-byte blobs, producing 8,192 bytes. These figures include serialization and are independent of the DD reference process.
 
