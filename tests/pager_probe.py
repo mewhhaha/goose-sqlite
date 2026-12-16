@@ -37,16 +37,6 @@ import os;
 fn main() { var data: u8[>..] = []; print(read_file("test", 0, 1, data)); }
 """
     }
-    # These names are a proposed interface, not advertised runtime functions.
-    for name, signature, call in [
-        ("lock_range", "handle: i64, offset: i64, count: i64, mode: i64", "-1, 0, 1, 0"),
-        ("sync", "handle: i64", "-1"),
-        ("write_at", "handle: i64, offset: i64, data: const u8[:]", '-1, 0, "a"'),
-        ("truncate", "handle: i64, size: i64", "-1, 0"),
-    ]:
-        symbol = "gs_os_" + name
-        probes[symbol] = (f'extern fn probe({signature}) -> i64 = "{symbol}";\n'
-                          f'fn main() {{ print(probe({call})); }}')
     for symbol, source in probes.items():
         result = build(work, source)
         expected = f'standalone executable import "env"::"{symbol}"'.encode()

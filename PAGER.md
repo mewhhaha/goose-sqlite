@@ -1,12 +1,12 @@
 # Pager and recovery design
 
-**Next slice.** Stage a bounded DD KV transaction in private changed pages. Validate the input snapshot, physical schema and existing key index. Update the floor, table, composite index and header together. Prove independently that SQLite can consume the result and roll back partial page application using an ordinary SQLite rollback journal. Keep the caller's original bytes untouched. An offline result cannot acknowledge a durable commit.
+**Next slice.** Drive the existing staged DD change set through the rollback protocol with a fault-injectable storage implementation. Verify ordering, busy and error exits, stock recovery and the acknowledged state independently. The fault model cannot acknowledge a live commit.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 
 ## Host boundary
 
-Run `./build.sh && /usr/bin/python3 tests/pager_probe.py` on Linux x86-64. The pinned direct AOT host admits the granted-directory whole-file and entropy control. It rejects the standard library range-read import. The remaining probes deliberately request proposed imports missing from this standard library. An expected rejection records the current blocker only. A changed diagnostic or successful admission requires a new behavioral test. The probe does not establish what other host APIs or future versions support.
+Run `./build.sh && /usr/bin/python3 tests/pager_probe.py` on Linux x86-64. The pinned direct AOT host admits the granted-directory whole-file and entropy control. It rejects the standard library range-read import. The filesystem integration belongs to [goose-linux](https://github.com/mewhhaha/goose-linux/tree/c6dd87ee3321ef336394c822d8c1c9c73c650111/src/linux). This inspected revision has no pager filesystem module. Do not add speculative host symbols here. Pin a revision of its typed file API and use its verified direct memory64 / wtime-aot build whenever the required operations become available. Keep SQLite lock policy and journal ordering inside this repository. An expected rejection records the current blocker only. A changed diagnostic or successful admission requires a new behavioral test. The probe does not establish what other host APIs or future versions support.
 
 A production adapter must provide these operations under an explicit directory grant.
 
