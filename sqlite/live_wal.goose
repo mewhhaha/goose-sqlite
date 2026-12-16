@@ -1,5 +1,5 @@
-// Read-only attachment to a regular local database with an active stock
-// WAL owner. Use only an already-published mark equal to the current mxFrame.
+// A stock owner maintains the WAL index. Database and WAL are read-only.
+// Optional mark allocation writes just one native u32 in the shared index.
 namespace pager_linux;
 import sqlite;
 import sqlite.wal;
@@ -58,7 +58,7 @@ fn index_header(region: const linux::Region&, buf: u8[:]) -> bool {
         && binary::u32le(buf,44) == sum.b;
 }
 
-fn attach_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:]) -> bool {
+fn attach_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool) -> bool {
     // Require an existing DMS owner before attaching and after taking our
     // shared lock. A detached index may need stock crash recovery.
     var path: u8[>..] = [];
@@ -67,44 +67,90 @@ fn attach_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:]) -
     if linux::open_readonly(dir, name, r.db) != 0
         || linux::lock_shared(r.db, 0x40000000, 1) != 0
         || linux::lock_shared(r.db, 0x40000002, 510) != 0
-        || linux::unlock(r.db, 0x40000000, 1) != 0
-        || linux::open_readonly(dir, path[..], r.shm) != 0
+        || linux::unlock(r.db, 0x40000000, 1) != 0 { return false; }
+    let opened = if allocate { linux::open_file(dir, path[..], r.shm) }
+        else { linux::open_readonly(dir, path[..], r.shm) };
+    if opened != 0
         || linux::lock_conflict(r.shm, WAL_DMS, 1) != 1
         || linux::lock_shared(r.shm, WAL_DMS, 1) != 0
         || linux::lock_conflict(r.shm, WAL_DMS, 1) != 1
-        || linux::map_shared(r.shm, 0, SHM_SIZE, false, r.region) != 0 { return false; }
+        || linux::map_shared(r.shm, 0, SHM_SIZE, allocate, r.region) != 0 { return false; }
     path.clear();
     path.append(name);
     path.append("-wal");
     if linux::open_readonly(dir, path[..], r.log) != 0
         || !index_header(r.region, r.header[..]) { return false; }
-    let mx: i64 = binary::u32le(r.header[..], 16);
-    if mx == 0 || mx > (sqlite::MAX_IMAGE-32) / 4120 { return false; }
-    // Lock a nonzero reader slot before trusting its value. A racing commit,
-    // reset or reassignment requires a fresh attempt from the beginning.
-    for i in 1..5 {
-        let mark = linux::load_acquire(r.region, 100+i*4);
-        if mark < 0 { return false; }
-        if mark != mx { continue; }
-        if linux::lock_shared(r.shm, WAL_READ+i, 1) != 0 { return false; }
-        r.slot = i;
-        linux::shared_barrier();
-        var check: u8[48] = [0; 48];
-        let backfill = linux::load_acquire(r.region, 96);
-        return backfill >= 0 && backfill <= mx && linux::load_acquire(r.region, 100+i*4) == mx
-            && index_header(r.region, check[..]) && check[..] == r.header[..];
-    }
-    return false;
+    return true;
 }
 
-fn begin_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:]) -> bool {
-    if r.db.handle != 0 || r.region.token != 0 || name.len > 251 || !linux::leaf(name) { return false; }
-    if !attach_read(r, dir, name) {
-        let _ = end_read(r);
-        return false;
+enum Pin { Pinned, Busy, Refused }
+
+fn consistent(r: const WalReader&, mx: i64) -> bool {
+    linux::shared_barrier();
+    var check: u8[48] = [0; 48];
+    let backfill = linux::load_acquire(r.region, 96);
+    let attempted = linux::load_acquire(r.region, 128);
+    return backfill >= 0 && backfill <= mx && attempted >= 0 && attempted <= mx
+        && index_header(r.region, check[..]) && check[..] == r.header[..];
+}
+
+// Derive every byte address from the owned slot, including the conversion
+// after publishing. Never carry the scan's loop index across a host store.
+fn publish_mark(r: const WalReader&) -> bool {
+    if r.slot < 1 || r.slot > 4 { return false; }
+    let mx = binary::u32le(r.header[..], 16);
+    if !consistent(r, mx) { return false; }
+    let current = linux::load_acquire(r.region, 100+r.slot*4);
+    if current < 0 || (current > mx && current != 0xffffffff) { return false; }
+    if current != mx && linux::store_release(r.region, 100+r.slot*4, mx) != 0 { return false; }
+    linux::shared_barrier();
+    // Same open file description and byte. No unlocked window.
+    return linux::lock_shared(r.shm, WAL_READ+r.slot, 1) == 0;
+}
+
+fn confirm_slot(r: const WalReader&) -> bool {
+    linux::shared_barrier();
+    let mx = binary::u32le(r.header[..], 16);
+    return linux::load_acquire(r.region, 100+r.slot*4) == mx && consistent(r, mx);
+}
+
+// First share a current mark. If permitted, try each reader slot once
+// under EXCLUSIVE. Only actual lock conflicts may advance the search.
+// Slot zero protects database-only readers and must never be assigned.
+fn pin_slot(r: WalReader&, allocate: bool) -> Pin {
+    let mx: i64 = binary::u32le(r.header[..], 16);
+    if mx == 0 || mx > (sqlite::MAX_IMAGE-32) / 4120 || !consistent(r, mx) { return Pin.Refused; }
+    var busy = false;
+    for pass in 2 {
+        if pass == 1 && !allocate { break; }
+        for i in 1..5 {
+            let offset = 100+i*4;
+            let mark = linux::load_acquire(r.region, offset);
+            if mark < 0 || (mark > mx && mark != 0xffffffff) { return Pin.Refused; }
+            let assign = mark != mx;
+            if assign && pass == 0 { continue; }
+            let rc = if assign { linux::lock_exclusive(r.shm, WAL_READ+i, 1) }
+                else { linux::lock_shared(r.shm, WAL_READ+i, 1) };
+            if linux::lock_busy(rc) { busy = true; continue; }
+            if rc != 0 { return Pin.Refused; }
+            r.slot = i;
+            if assign && !publish_mark(r) { return Pin.Refused; }
+            if !confirm_slot(r) { return Pin.Refused; }
+            return Pin.Pinned;
+        }
+    }
+    return if busy { Pin.Busy } else { Pin.Refused };
+}
+
+fn begin_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool = false) -> Pin {
+    if r.db.handle != 0 || r.region.token != 0 || name.len > 251 || !linux::leaf(name) { return Pin.Refused; }
+    let status = if attach_read(r, dir, name, allocate) { pin_slot(r, allocate) } else { Pin.Refused };
+    if status != Pin.Pinned {
+        if !end_read(r) { return Pin.Refused; }
+        return status;
     }
     r.pinned = true;
-    return true;
+    return Pin.Pinned;
 }
 
 // Serialize just the base copy with the checkpointer. A reader mark excludes

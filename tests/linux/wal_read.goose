@@ -8,12 +8,14 @@ import os;
 
 fn main() {
     var argv = args();
-    if argv.len != 3 || argv[1] != "disposable" { exit(2); return; }
+    if argv.len != 3 || (argv[1] != "disposable" && argv[1] != "disposable-allocate") { exit(2); return; }
     var dir = linux::Directory {};
     var reader = pager_linux::WalReader {};
     if linux::directory(".", dir) != 0 { exit(2); }
-    if !pager_linux::begin_read(reader, dir, argv[2]) {
-        let _ = linux::close(dir);
+    let status = pager_linux::begin_read(reader, dir, argv[2], argv[1] == "disposable-allocate");
+    if status != pager_linux::Pin.Pinned {
+        if linux::close(dir) != 0 { exit(4); }
+        if status == pager_linux::Pin.Busy { write_stderr("busy\n"); exit(7); }
         write_stderr("refused\n");
         exit(3);
     }

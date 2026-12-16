@@ -40,7 +40,7 @@ jobs:
           echo "::warning::DD replacement is BLOCKED. DD candidate coverage is limited to synchronous rollback fixtures."
           {
             echo 'Gate A passed. Gate B remains **blocked**.'
-            echo 'DD rollback KV, Memory and cache ran against both engines. The WAL reader pinned existing stock marks. WAL writes and recovery remain blocked.'
+            echo 'DD rollback KV, Memory and cache ran against both engines. The WAL reader shared and allocated marks with stock SQLite. WAL writes and recovery remain blocked.'
             echo '```json'
             cat "out/metrics-${{ matrix.profile }}.json"
             echo '```'

@@ -1,9 +1,12 @@
 """Live read-only WAL attachment. Only the independent stock DD owner writes."""
 from contextlib import closing
 import fcntl
+import re
 import select
+import struct
 import sqlite3
 import subprocess
+import time
 import unittest
 
 import dd_oracle
@@ -26,8 +29,14 @@ class TestLiveReader(unittest.TestCase):
         return {t: db.execute(f"SELECT rowid,* FROM {t} ORDER BY rowid").fetchall()
                 for t in ["sqlite_schema", *dd_oracle.TABLES]}
 
-    def pin(self):
-        p = subprocess.Popen(self.cmd, cwd=self.path.parent, stdin=subprocess.PIPE,
+    def command(self, allocate):
+        return [*self.cmd[:-2], "disposable-allocate", self.path.name] if allocate else self.cmd
+
+    def pin(self, allocate=False, trace=None):
+        cmd = self.command(allocate)
+        if trace:
+            cmd = ["strace","-qq","-e","trace=fcntl","-o",trace,*cmd]
+        p = subprocess.Popen(cmd, cwd=self.path.parent, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         def cleanup():
             if p.poll() is None:
@@ -47,10 +56,11 @@ class TestLiveReader(unittest.TestCase):
         with closing(sqlite3.connect(path)) as restored:
             self.assertEqual(self.capture(restored),expected)
 
-    def refuse(self):
-        p = subprocess.run(self.cmd, cwd=self.path.parent, input=b"read\n",
+    def refuse(self, allocate=False, busy=False):
+        p = subprocess.run(self.command(allocate), cwd=self.path.parent, input=b"read\n",
                            capture_output=True, timeout=5)
-        self.assertEqual((p.returncode,p.stdout,p.stderr),(3,b"",b"refused\n"))
+        self.assertEqual((p.returncode,p.stdout,p.stderr),
+                         (7,b"",b"busy\n") if busy else (3,b"",b"refused\n"))
 
     def test_dd_checkpoint(self):
         original = self.capture(self.db)
@@ -118,6 +128,7 @@ class TestLiveReader(unittest.TestCase):
                         self.path.with_suffix(".db-shm"), duplicate], check=True)
         self.path = duplicate / self.path.name
         self.refuse()  # no external DMS owner
+        self.refuse(allocate=True)
         with self.path.with_suffix(".db-shm").open("r+b", buffering=0) as shm:
             fcntl.lockf(shm,fcntl.LOCK_SH|fcntl.LOCK_NB,1,128)
             original = shm.read(136)
@@ -137,6 +148,10 @@ class TestLiveReader(unittest.TestCase):
                     shm.seek(0)
                     shm.write(changed)
                     self.refuse()
+                    if variant != "marks":
+                        self.refuse(allocate=True)
+                        shm.seek(0)
+                        self.assertEqual(shm.read(136),changed)
             shm.seek(0)
             shm.write(original)
             # Simulate a competing checkpointer during the database copy.
@@ -156,3 +171,143 @@ class TestLiveReader(unittest.TestCase):
                 self.assertEqual(reader.communicate(b"read\n",timeout=5),(b"",b""))
                 self.assertEqual(reader.returncode,4)
                 wal.write_bytes(pristine)
+
+    def sidecars(self):
+        # The helper process owns no SQLite locks. Do not drop the stock
+        # connections' POSIX locks by opening their files in this process.
+        return tuple(subprocess.check_output(["cat",str(self.path)+suffix],timeout=5)
+                     for suffix in ("","-wal","-shm"))
+
+    def stock_pin(self, floor):
+        reader = self.ref.connect(self.path)
+        reader.execute("BEGIN")
+        self.assertEqual(reader.execute("SELECT version FROM state_floor").fetchall(),[(floor,)])
+        return reader
+
+    def advance(self):
+        self.db.execute("UPDATE state_floor SET version=version+1")
+
+    def test_assign(self):
+        # The stock writer leaves its previous read mark behind. Keep each
+        # new revision pinned by a genuine stock reader to force the next slot.
+        held = []
+        for slot in range(1,5):
+            self.advance()
+            base, log, before = self.sidecars()
+            mx, = struct.unpack_from("<I",before,16)
+            self.assertNotIn(mx,struct.unpack_from("<4I",before,104))
+            self.refuse()
+            trace = self.ref.root/f"slot-{slot}.log"
+            reader = self.pin(allocate=True, trace=trace)
+            expected = bytearray(before)
+            struct.pack_into("<I",expected,100+4*slot,mx)
+            self.assertEqual(self.sidecars(),(base,log,expected))
+            # A second reader can share this slot while Goose holds it.
+            peer = self.pin()
+            stock = self.stock_pin(4+slot)
+            held.append(stock)
+            rows = self.capture(stock)
+            self.read(peer,rows,f"peer-{slot}.db")
+            self.read(reader,rows,f"slot-{slot}.db")
+            # Require the lock conversion to hit precisely the same byte on
+            # both AOT profiles, even if holding EXCLUSIVE would hide a bug.
+            locks = re.findall(r"l_type=(F_\w+), l_whence=SEEK_SET, l_start=(\d+), l_len=1\}\) = 0",
+                               trace.read_text())
+            self.assertEqual([(kind,int(off)) for kind,off in locks if 124 <= int(off) <= 127],
+                             [(kind,123+slot) for kind in ("F_WRLCK","F_RDLCK","F_UNLCK")])
+        # Four distinct readers hold older snapshots. The new commit needs
+        # its own exact mark, and a busy response must leave all bytes alone.
+        self.advance()
+        before = self.sidecars()
+        self.refuse(allocate=True,busy=True)
+        self.assertEqual(self.sidecars(),before)
+        for i,stock in enumerate(held):
+            self.assertEqual(stock.execute("SELECT version FROM state_floor").fetchone(),(5+i,))
+        held[1].rollback()
+        retry = self.pin(allocate=True)
+        self.read(retry,self.capture(self.db),"retry.db")
+        for stock in held:
+            stock.rollback()
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+
+    def test_allocated_checkpoint(self):
+        old = self.stock_pin(4)
+        self.advance()
+        self.refuse()
+        reader = self.pin(allocate=True)
+        selected = self.capture(self.db)
+        mx, = struct.unpack_from("<I",self.sidecars()[2],16)
+        old.rollback()
+        self.advance()
+        newest = self.capture(self.db)
+        end = struct.unpack_from("<I",self.sidecars()[2],16)[0]
+        self.assertGreater(end,mx)
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone(),(0,end,mx))
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(1,end,mx))
+        self.read(reader,selected,"allocated.db")
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(self.capture(self.db),newest)
+        self.refuse(allocate=True)
+        self.advance()
+        killed = self.pin(allocate=True)
+        self.advance()
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0],1)
+        killed.kill()
+        self.assertEqual(killed.communicate(timeout=5),(b"",b""))
+        self.assertEqual(killed.returncode,-9)
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(self.capture(self.db)["state_floor"][0][-1],8)
+
+    def test_assignment_faults(self):
+        # Fail the exclusive acquisition and the downgrade separately. An
+        # already-published mark is harmless once the failed attempt unlocks.
+        self.advance()
+        before = self.sidecars()
+        for event,kind in ((7,"F_WRLCK"),(8,"F_RDLCK")):
+            trace = self.ref.root/"fault.log"
+            proc = subprocess.run(["strace","-qq","-o",trace,"-e","trace=fcntl",
+                                   "-e",f"inject=fcntl:error=EIO:when={event}",
+                                   *self.command(True)],input=b"read\n",capture_output=True,
+                                  cwd=self.path.parent,timeout=5)
+            self.assertEqual((proc.returncode,proc.stdout,proc.stderr),(3,b"",b"refused\n"))
+            failed = [line for line in trace.read_text().splitlines() if "(INJECTED)" in line]
+            self.assertEqual(len(failed),1)
+            self.assertIn("l_start=124,",failed[0])
+            self.assertIn("l_type="+kind,failed[0])
+            if event == 7:
+                self.assertEqual(self.sidecars(),before)
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(self.capture(self.db)["state_floor"][0][-1],5)
+
+    def test_assignment_race(self):
+        # Delay the first exclusive slot acquisition after the initial header
+        # read. Observe that exact syscall before allowing the owner to advance.
+        for reset in (False,True):
+            with self.subTest(reset=reset):
+                self.advance()
+                before = self.sidecars()[2]
+                self.assertNotIn(struct.unpack_from("<I",before,16)[0],
+                                 struct.unpack_from("<4I",before,104))
+                trace = self.ref.root/f"race-{reset}.log"
+                cmd = ["strace","-qq","-o",trace,"-e","trace=fcntl",
+                       "-e","inject=fcntl:delay_enter=1s:when=7",*self.command(True)]
+                with subprocess.Popen(cmd,cwd=self.path.parent,stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+                    deadline = time.monotonic()+5
+                    while not trace.exists() or "l_start=124," not in trace.read_text():
+                        self.assertIsNone(p.poll())
+                        self.assertLess(time.monotonic(),deadline)
+                        time.sleep(0.002)
+                    self.assertNotIn("(DELAYED)",trace.read_text())
+                    if reset:
+                        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+                    self.advance()
+                    latest = self.sidecars()
+                    self.assertNotEqual(before[:48],latest[2][:48])
+                    if reset:
+                        self.assertNotEqual(before[32:40],latest[2][32:40])
+                    self.assertEqual(p.communicate(b"read\n",timeout=5),(b"",b"refused\n"))
+                    self.assertEqual(p.returncode,3)
+                self.assertIn("(DELAYED)",trace.read_text())
+                self.assertEqual(self.sidecars(),latest)
+                self.read(self.pin(allocate=True),self.capture(self.db),f"after-race-{reset}.db")
