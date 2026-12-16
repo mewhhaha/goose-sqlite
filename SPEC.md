@@ -1,0 +1,39 @@
+# SQLite interoperability contract
+
+The release decision has two independent gates. **Offline images** permit disposable, complete snapshots and fresh output only. **DD replacement is blocked** until the same consumer traces run against a durable Goose candidate and stock SQLite, including failure paths. A successful reference trace establishes expected behavior only. No production data, migrations or default switches belong in these tests.
+
+## Authorities
+
+- [SQLite file format §§1–2](https://sqlite.org/fileformat2.html) defines header validity, table and index b-trees, overflow and serial types. Compare physical records, including the NULL rowid alias. SQL affinity, defaults and views require a separate layer.
+- [Transactions](https://sqlite.org/lang_transaction.html), [locking](https://sqlite.org/lockingv3.html), [atomic commit](https://sqlite.org/atomiccommit.html), [WAL](https://sqlite.org/wal.html) and [Online Backup](https://sqlite.org/backup.html) define the concurrency and recovery contract. A backup of a WAL database tests snapshot interoperability only.
+- The consumer is [DD ca6dff2](https://github.com/mewhhaha/dd/tree/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae), specifically src/dd_storage.goose, src/dd_crypto.goose, src/sqlite/host.goose and host/native/sqlite.c. Target SQLite 3.46.1 as the independent oracle. Require goosew v2026.6-2 direct WebAssembly and wtime-aot v0.14.0 native x64. No C fallback.
+
+## Gate A · offline images
+
+Each positive case must produce identical ordered keys, storage classes and values with exact BLOB bytes, and stock SQLite must return exactly one `ok` from `PRAGMA integrity_check`. Reject invalid inputs through the documented entry point. A failed scan may emit a prefix. A rejected creation must emit zero bytes.
+
+| Requirement | Executable evidence in tests/test.py | Status |
+| --- | --- | --- |
+| A1 · UTF-8 format 4, valid counters, rollback header 1/1, all page sizes, schema and rowid tree order | TestReader.test_page_sizes_and_wide_header, test_dd_and_all_serial_types | Supported |
+| A2 · Signed keys, physical serial classes, overflow | test_dd_and_all_serial_types, test_overflow_boundaries | Supported for finite numbers and valid UTF-8 |
+| A3 · Invalid headers, pointers, chains, serial codes, UTF-16, WAL and non-finite REALs | test_headers, test_record_errors, test_cycles_and_truncated_links, test_unsupported_images_and_values | Reject, no complete corruption audit |
+| A4 · New fixed entries table, unique ascending keys, exact limits, all varint width transitions | TestWriter.test_capacity, test_invalid_arguments_emit_no_image, test_goose_to_sqlite_and_back | Supported on one data leaf |
+| A5 · SQLite edits a scratch copy and Goose rescans. Goose also rebuilds stock records into a new image for SQLite | test_goose_to_sqlite_and_back, test_sqlite_to_goose_to_new_image | Supported for entries |
+
+Reader limits are 128 MiB per image, 16 MiB per record, 32 tree levels and 32,767 fields. The writer emits a fresh two-page 8192-byte image and accepts only `entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)`. See [README](README.md) for invocation. Single-page records are limited to 4061 payload bytes. The library accepts no destination file handle.
+
+## Gate B · DD storage
+
+These are mandatory acceptance cases. **All remain unsupported by the candidate** until demonstrated end-to-end. Record reference-only and blocked cases separately. Do not replace missing coverage with a green skip.
+
+| ID | Required trace and result |
+| --- | --- |
+| B1 | Route length-prefixed worker, binding and key through DD's SHA-256 across 32 shards. Match all six tables (state_floor, worker_kv, memory_state, memory_meta, memory_commands, memory_outbox), five automatic PK indexes, their schema and contents. Verify fresh Goose shard creation and stock read, write, integrity and reopen. |
+| B2 | With a live disposable WAL and uncheckpointed commit, back up through SQLite Online Backup. Switch the destination alone to DELETE. Verify latest committed rows through Goose and exclude uncommitted rows. Direct WAL reads remain rejected until snapshot isolation and checkpoints interoperate. |
+| B3 | Reserve monotonic versions inside BEGIN IMMEDIATE, preserve persisted floor across restart and contention. Apply newer KV versions, tombstone deletes and rollback a failed group. Reject stale Memory revisions. |
+| B4 | Commit state, metadata, command result and ordered outbox effects together. Replay an idempotency key before checking a stale revision. Inject late failure and prove zero partial effects. Verify cache TTL expiry and unexpired data independently of state shards. |
+| B5 | Competing writers must surface busy after bounded retries, without partial effects, and succeed after release. Match DD's 500 ms handler, eight attempts and bounded backoff. Check readers retain committed snapshots. |
+| B6 | Interrupt before and after commit, then verify reopen and integrity. Fault-inject writes, sync, truncation, journal recovery and WAL checkpoints. Require whole pre- or post-commit state and survival of acknowledged durable commits. A process kill alone cannot prove power-loss behavior. |
+| B7 | Run DD's actual opt-in storage path with no native SQLite dependency. Compare with the pinned stock baseline and revert to stock on the same disposable files. Verify operations, indexes and integrity after reopen. |
+
+Unmodified DD's direct Wasm build currently reaches an unsupported wtime-aot x64 import, env.sql_open. Capture this separately from the offline gate. An oracle adapter must never become a shipped dependency or a substitute for B7.
