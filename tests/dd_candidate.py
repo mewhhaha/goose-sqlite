@@ -278,3 +278,61 @@ class CandidateContract(unittest.TestCase):
                     self.assertEqual(rows, before)
                     self.assertEqual(path.read_bytes(), original)
                 self.assertFalse(path.with_suffix(".db-journal").exists())
+
+    def test_repeated_recovery(self):
+        path = self.snapshot()
+        original = path.read_bytes()
+        log = path.with_suffix(".db-journal")
+        before = self.contents(self.db)
+
+        def invoke(action, fault=None):
+            cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", action]
+            if fault:
+                cmd = ["strace", "-qq", "-e", "inject=" + fault, *cmd]
+            p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=10)
+            if fault:
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn(b"SIGKILL" if "signal" in fault else b"(INJECTED)", p.stderr)
+                self.assertFalse(p.stdout)
+            else:
+                self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout
+
+        for action in ("read", "put"):
+            with self.subTest(action=action):
+                path.write_bytes(original)
+                invoke("memory", "fsync:signal=SIGKILL:when=4")
+                dirty = path.read_bytes()
+                self.assertNotEqual(dirty, original)
+                journal = log.read_bytes()
+                invoke(action, "pwrite64:error=EIO:when=3")
+                self.assertEqual(log.read_bytes(), journal)
+                self.assertNotIn(path.read_bytes(), [dirty, original])
+                # No intervening stock open. Another candidate must recover
+                # before it can return a value or reserve the next version.
+                value = invoke(action)
+                self.assertFalse(log.exists())
+                if action == "read":
+                    self.assertEqual(value, b"latest")
+                    self.assertEqual(path.read_bytes(), original)
+                with closing(sqlite3.connect(path)) as db:
+                    actual = self.contents(db)
+                if action == "put":
+                    self.assertEqual(actual["worker_kv"], [(1,"w","b","k",b"winner","text",0,5)])
+                    self.assertEqual(actual["state_floor"], [(1,1,5)])
+                for table in oracle.TABLES[2:]:
+                    self.assertEqual(actual[table], before[table])
+
+        # A nonmatching checksum must stop both callers before any write.
+        path.write_bytes(original)
+        invoke("memory", "fsync:signal=SIGKILL:when=4")
+        damaged = bytearray(log.read_bytes())
+        damaged[-1] ^= 1
+        log.write_bytes(damaged)
+        dirty = path.read_bytes()
+        for action in ("read", "put"):
+            cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", action]
+            p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=5)
+            self.assertEqual((p.returncode,p.stdout), (7,b""))
+            self.assertEqual(path.read_bytes(), dirty)
+            self.assertEqual(log.read_bytes(), damaged)

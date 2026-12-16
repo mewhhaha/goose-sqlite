@@ -187,3 +187,46 @@ fn read_base(f: Files&, out: u8[>..]&) -> sqlite::Io {
 fn read_journal(f: Files&, out: u8[>..]&) -> sqlite::Io {
     return load(f.undo, 0, out);
 }
+
+// A sidecar can disappear while reopening. Always recheck under SHARED.
+// Permit one recovery per operation. A different subsequent journal requires
+// the caller to reopen again. Never clear malformed or unpublished evidence.
+fn recover_named(name: const u8[:]) -> sqlite::Outcome {
+    var active = Files {};
+    if !open_files(active, name) { return sqlite::Outcome.Failed; }
+    return sqlite::recover(active);
+}
+
+// Failed acquisition leaves no descriptors open. The initial read path also
+// releases on success. The reserved writer owns the descriptors through finish.
+fn acquire(f: Files&, name: const u8[:], writer: bool, image: u8[>..]&) -> sqlite::Io {
+    var wait = BusyWait {};
+    var recovered = false;
+    loop {
+        if !open_files(f, name) { return sqlite::Io.Error; }
+        let rc = if writer { sqlite::begin_write(f) } else { sqlite::read_snapshot(f, image) };
+        if rc == sqlite::Io.Ok { return rc; }
+        // Never retain SHARED during a wait for another writer.
+        if writer && close_files(f) != sqlite::Io.Ok { return sqlite::Io.Error; }
+        if rc == sqlite::Io.JournalPresent && !recovered {
+            let status = recover_named(name);
+            if status == sqlite::Outcome.Recovered || status == sqlite::Outcome.Rejected {
+                recovered = true;
+                continue;
+            }
+            if status == sqlite::Outcome.Busy && retry(wait) { continue; }
+            return sqlite::Io.JournalPresent;
+        }
+        if rc != sqlite::Io.Busy || !retry(wait) { return rc; }
+    }
+}
+
+fn reserve(f: Files&, name: const u8[:]) -> sqlite::Io {
+    var unused: u8[>..] = [];
+    return acquire(f, name, true, unused);
+}
+
+fn committed_snapshot(name: const u8[:], image: u8[>..]&) -> sqlite::Io {
+    var f = Files {};
+    return acquire(f, name, false, image);
+}

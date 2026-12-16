@@ -21,14 +21,7 @@ fn state_kv_get(st: DdStorage&, worker: const u8[:], binding: const u8[:], key: 
     var name: u8[>..] = [];
     shard_name(state_shard_index(worker, binding, key), name);
     var image: u8[>..] = [];
-    var wait = pager_linux::BusyWait {};
-    loop {
-        var f = pager_linux::Files {};
-        if !pager_linux::open_files(f, name[..]) { return -1; }
-        let rc = sqlite::read_snapshot(f, image);
-        if rc == sqlite::Io.Ok { break; }
-        if rc != sqlite::Io.Busy || !pager_linux::retry(wait) { return -1; }
-    }
+    if pager_linux::committed_snapshot(name[..], image) != sqlite::Io.Ok { return -1; }
     let db, err = sqlite::open(image[..]);
     if err.len != 0 { return -1; }
     return sqlite::get_kv(db, sqlite::Key { worker, binding, key }, value, encoding);
@@ -58,16 +51,7 @@ fn kv_group_begin(st: DdStorage&, shard: i64) -> KvGroup {
     var group = KvGroup { shard: shard, .. };
     var name: u8[>..] = [];
     shard_name(shard, name);
-    var wait = pager_linux::BusyWait {};
-    loop {
-        if !pager_linux::open_files(group.files, name[..]) { break; }
-        let rc = sqlite::begin_write(group.files);
-        if rc == sqlite::Io.Ok { return group; }
-        // A losing writer must not retain SHARED during its sleep.
-        if pager_linux::close_files(group.files) != sqlite::Io.Ok
-            || rc != sqlite::Io.Busy || !pager_linux::retry(wait) { break; }
-    }
-    group.failed = true;
+    group.failed = pager_linux::reserve(group.files, name[..]) != sqlite::Io.Ok;
     return group;
 }
 

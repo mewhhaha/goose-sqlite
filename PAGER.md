@@ -1,6 +1,6 @@
 # Pager and recovery design
 
-**Next slice.** Extend recovery coverage to repeated opens and failed recovery of populated shards. Keep independent DD cache TTL and grouped savepoint checks visible. Keep the actual DD WAL adoption gate separate.
+**Next slice.** Measure the synchronous rollback consumer workloads and keep DD cache TTL and grouped savepoint checks visible. Keep the actual DD WAL adoption gate separate.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 
@@ -57,3 +57,5 @@ Run both profiles in [SPEC.md](SPEC.md) with strace and permission to trace a ch
 The adapter takes a shared lock on PENDING before obtaining SHARED, releases the gate, checks conflicts on RESERVED, then follows the coordinator. It compares device and inode at inspection, checks the base again under EXCLUSIVE, and opens the journal exclusively for creation. Recovery reopens the journal under EXCLUSIVE. Closing the owning descriptor releases its OFD locks. Independent opens do not drop those locks. Failure to check lock ownership is an error. Busy is immediate by default. The DD adapter opts into bounded waits as documented in SPEC.md. A writer holding RESERVED blocks competing writers and recovery. A reader already holding SHARED can read committed bytes while that writer is unable to spill. A sidecar with no validated published header requires inspection and remains in place. Do not blindly retry, pair unrelated files or delete recovery evidence.
 
 The tests interrupt native processes and inject real syscall errors. Kernel caches survive SIGKILL. These checks provide no power-loss, device reordering, arbitrary journal recovery or cross-platform guarantee. The CLI remains offline only.
+
+The DD candidate opts into `pager_linux::reserve` and `committed_snapshot`. If a journal is present without a conflicting writer, these entry points close the first handles, reopen for recovery, inspect under SHARED and recheck under EXCLUSIVE. They attempt at most one successful replay before starting the requested operation again. An already absent sidecar permits one recheck. A malformed log, partial recovery error or uncertain outcome stops the operation. Automatic recovery assumes a trusted matching shard and journal and the fixed geometry above.

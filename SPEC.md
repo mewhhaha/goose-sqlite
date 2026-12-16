@@ -147,3 +147,5 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | B5 | DELETE contention, timeouts and retries | WAL concurrency and worker behavior |
 | B6 | Model cuts, Linux syscall failures, SIGKILL and stock reopen | File resize, WAL recovery, torn sectors and device durability validation |
 | B7 | Selected synchronous DD wrappers, rollback files and return to stock | Full opt-in DD integration and rollback rehearsals |
+
+**test_repeated_recovery** starts a new candidate get or put after killing the nine-page Memory write at database sync. An injected EIO on recovery write three must preserve the original journal and leave no success output. A subsequent process must recover before returning the old value or committing the next KV version. SQLite opens only afterwards to compare all Memory tables and integrity. With a damaged journal checksum, require both entry points to fail without changing either file.

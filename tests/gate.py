@@ -4,7 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group memory memory_cuts all_shards reader_isolation busy_schedule reserve_and_upgrade"}),
+    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade"}),
     "linux": ("linux_io", {
         "TestLinuxIO": """commit batch batch_rollback stock_owners goose_owners kill_reopen interrupted_recovery
                           killed_stock_writer refusals kernel_faults""",
