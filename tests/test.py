@@ -165,5 +165,108 @@ class TestReader(unittest.TestCase):
         self.reject(changed, "bad or repeated tree", "rows", "t")
 
 
+class TestWriter(unittest.TestCase):
+    schema = "CREATE TABLE entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)"
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+
+    def create(self, name, rows):
+        args = [field for key, label, data in rows for field in (str(key), label, data.hex())]
+        p = subprocess.run([CLI, "create", *args], stdin=subprocess.DEVNULL,
+                           capture_output=True, check=True, timeout=5)
+        self.assertEqual(p.stderr, b"")
+        self.assertEqual(len(p.stdout), 8192)
+        path = self.directory / name
+        with path.open("xb") as f:
+            f.write(p.stdout)
+        self.check_image(path, rows)
+        self.assertEqual(path.read_bytes(), p.stdout)
+        return path
+
+    def check_image(self, path, rows):
+        self.assertEqual(query(path, "PRAGMA integrity_check;"), [{"integrity_check": "ok"}])
+        self.assertEqual(query(path, "SELECT sql FROM sqlite_schema;"), [{"sql": self.schema}])
+        actual = query(path, """SELECT id,label,hex(data) AS b,typeof(id) AS i,
+                              typeof(label) AS t,typeof(data) AS d FROM entries ORDER BY id;""")
+        self.assertEqual(actual, [
+            dict(id=k, label=l, b=b.hex().upper(), i="integer", t="text", d="blob")
+            for k, l, b in rows
+        ])
+        with path.open("rb") as f:
+            scan = subprocess.run([CLI, "rows", "entries"], stdin=f, capture_output=True,
+                                  check=True, timeout=5)
+        self.assertEqual([json.loads(line) for line in scan.stdout.splitlines()], [
+            {"rowid": k, "values": [None, l, blob(b.hex().upper())]} for k, l, b in rows
+        ])
+
+    def test_goose_to_sqlite_and_back(self):
+        keys = [-2**63, -1, 0, 1]
+        for shift in range(7, 57, 7):
+            keys.extend([2**shift - 1, 2**shift])
+        keys.append(2**63 - 1)
+        rows = [(k, f"🪿 '{k}'\n", bytes([i, 0, 255])) for i, k in enumerate(keys)]
+        original = self.create("goose.db", rows)
+        # Let stock SQLite split pages and allocate overflow on a disposable copy.
+        copy = self.directory / "copy.db"
+        copy.write_bytes(original.read_bytes())
+        sqlite(copy, """UPDATE entries SET label='updated',data=zeroblob(9000) WHERE id=-1;
+                     DELETE FROM entries WHERE id=0;
+                     INSERT INTO entries VALUES(2,'new',X'00FF');""")
+        changed = [row for row in rows if row[0] not in (-1, 0)]
+        changed.extend([(-1, "updated", bytes(9000)), (2, "new", b"\x00\xff")])
+        self.check_image(copy, sorted(changed))
+        self.check_image(original, rows)
+
+    def test_sqlite_to_goose_to_new_image(self):
+        stock = self.directory / "stock.db"
+        sqlite(stock, f"""PRAGMA page_size=512; {self.schema};
+               INSERT INTO entries VALUES(99,'',X''),(-9,'雪',X'00A0'),(0,'abc',X'12');""")
+        self.assertEqual(query(stock, "PRAGMA integrity_check;"), [{"integrity_check": "ok"}])
+        before = stock.read_bytes()
+        p = subprocess.run([CLI, "rows", "entries"], input=before, capture_output=True,
+                           check=True, timeout=5)
+        rows = []
+        for line in p.stdout.splitlines():
+            record = json.loads(line)
+            alias, label, data = record["values"]
+            self.assertIsNone(alias)
+            rows.append((record["rowid"], label, bytes.fromhex(data["blob"])))
+        self.assertEqual(rows, [(-9, "雪", b"\x00\xa0"), (0, "abc", b"\x12"), (99, "", b"")])
+        self.create("rebuilt.db", rows)
+        self.assertEqual(stock.read_bytes(), before)
+
+    def test_capacity(self):
+        self.create("empty.db", [])
+        self.create("serial.db", [(n, "a"*n, bytes(n)) for n in (0, 57, 58, 60, 61, 127, 128)])
+        # Five header bytes + 4056 text bytes = maximum local payload (4096 - 35).
+        self.create("limit.db", [(0, "x"*4056, b"")])
+        self.reject("record needs overflow", "0", "x"*4057, "")
+        # 8 header bytes, 128 8-byte rows, 340 9-byte rows and 4 extra text bytes.
+        full = [(n, "abcd" if n == 0 else "", b"") for n in range(468)]
+        self.create("packed.db", full)
+        args = [arg for n, label, _ in full for arg in [str(n), label, ""]]
+        self.reject("table leaf is full", *args, "468", "", "")
+
+    def reject(self, message, *args):
+        p = subprocess.run([CLI, "create", *args], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=5)
+        self.assertGreater(p.returncode, 0)
+        self.assertEqual(p.stdout, b"")
+        self.assertIn(b"goose-sqlite: " + message.encode(), p.stderr)
+
+    def test_invalid_arguments_emit_no_image(self):
+        self.reject("usage", "path.db")
+        for bad in ("", "1.0", "9223372036854775808", "-9223372036854775809"):
+            self.reject("invalid signed", bad, "name", "")
+        self.reject("invalid UTF-8", "1", b"\xff", "")
+        self.reject("expected an even number", "0", "", "F")
+        self.reject("invalid hex", "1", "", "12", "2", "", "xz")
+        for second in ("-1", "0"):
+            self.reject("ids must strictly increase", "0", "ok", "", second, "bad", "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

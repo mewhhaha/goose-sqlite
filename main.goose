@@ -1,5 +1,6 @@
 import sqlite;
 import os;
+import std;
 import json;
 
 fn format_value(out: u8[>..]&, row: sqlite::Row&, v: sqlite::Value) {
@@ -19,13 +20,41 @@ fn format_value(out: u8[>..]&, row: sqlite::Row&, v: sqlite::Value) {
     }
 }
 
-fn inspect() -> const u8[:] {
+fn create_image() -> const u8[:] {
+    if (arg_count() - 2) % 3 != 0 { return "usage: goose-sqlite create [ID LABEL HEX]..."; }
+    var argv = args();
+    var blobs: u8[>..] = [];
+    var entries: sqlite::Entry[>..] = [];
+    var i = 2;
+    while i < argv.len {
+        let id, ok = parse_int(argv[i]);
+        if !ok { return "invalid signed 64-bit id"; }
+        let hex = argv[i + 2];
+        if hex.len % 2 != 0 { return "expected an even number of hex digits"; }
+        let start = blobs.len;
+        for j in 0..(hex.len / 2) {
+            let hi = parse_digit(hex[j * 2], 16);
+            let lo = parse_digit(hex[j * 2 + 1], 16);
+            if hi < 0 || lo < 0 { return "invalid hex digit"; }
+            blobs.push((16 * hi + lo) as u8);
+        }
+        entries.push(sqlite::Entry { id: id, label: argv[i + 1], data: blobs[start..] });
+        i += 3;
+    }
+    var image: u8[>..] = [];
+    let err = sqlite::create(entries[..], image);
+    if err.len == 0 { write_stdout(image[..]); }
+    return err;
+}
+
+fn run() -> const u8[:] {
     var cmd: u8[>..] = [];
     var name: u8[>..] = [];
     if arg_count() >= 2 { arg(1, cmd); }
+    if cmd[..] == "create" { return create_image(); }
     if cmd[..] == "rows" && arg_count() == 3 { arg(2, name); }
     else if cmd[..] != "schema" || arg_count() != 2 {
-        return "usage: goose-sqlite schema | rows TABLE < snapshot.db";
+        return "usage: goose-sqlite schema | rows TABLE | create [ID LABEL HEX]...";
     }
     var image: u8[>..] = [];
     while image.len <= sqlite::MAX_IMAGE && read_stdin(image, 65536) {}
@@ -51,11 +80,11 @@ fn inspect() -> const u8[:] {
 }
 
 fn main() {
-    let err = inspect();
+    let err = run();
     if err.len != 0 {
         write_stderr("goose-sqlite: ");
         write_stderr(err);
         write_stderr("\n");
-        abort("inspection failed");
+        abort("command failed");
     }
 }
