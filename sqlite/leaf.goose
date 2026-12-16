@@ -84,7 +84,7 @@ fn cache_layout(db: Database) -> bool {
 
 fn fixed_layout(db: Database) -> bool {
     if (db.pages != 12 && db.pages != 3) || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
-        || binary::u32be(db.image, 36) != 0 || binary::u32be(db.image, 52) != 0 {
+        || binary::u32be(page(db, 1), 36) != 0 || binary::u32be(page(db, 1), 52) != 0 {
         return false;
     }
     var reference: u8[>..] = [];
@@ -187,20 +187,25 @@ struct Cell {
     payload: const u8[:],
 }
 
+fn persisted_floor(db: Database) -> i64 {
+    var cur = Cursor { db: db, .. };
+    var row = Row {};
+    if start(cur, 2).len != 0 || binary::u16be(page(db, 2), 3) != 1 { return -1; }
+    let found, why = next(cur, row);
+    if !found || why.len != 0 || row.rowid != 1 || row.values.len != 2
+        || row.values[0].kind != Kind.Null || row.values[1].kind != Kind.Integer {
+        return -1;
+    }
+    return row.values[1].integer;
+}
+
 fn reserve_versions(tx: ChangeSet&, hint: i64, count: i64, exact: bool, base: i64&) -> const u8[:] {
     if count < 1 { return "invalid version count"; }
     let db = tx.db;
     if !shard_layout(db) { return "unsupported shard layout"; }
-    var cur = Cursor { db: db, .. };
-    var row = Row {};
-    if start(cur, 2).len != 0 || binary::u16be(page(db, 2), 3) != 1 { return "bad floor"; }
-    let found, why = next(cur, row);
-    if !found || why.len != 0 || row.rowid != 1 || row.values.len != 2
-        || row.values[0].kind != Kind.Null || row.values[1].kind != Kind.Integer {
-        return "bad floor";
-    }
-    let expected = row.values[1].integer;
-    if expected < 0 || hint < 0 || (exact && expected != hint) {
+    let expected = persisted_floor(db);
+    if expected < 0 { return "bad floor"; }
+    if hint < 0 || (exact && expected != hint) {
         return "stale floor";
     }
     base = max(expected, hint);

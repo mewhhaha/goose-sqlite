@@ -20,7 +20,7 @@ fn journal_checksum(data: const u8[:], nonce: u32) -> u32 {
 // Emit the finalized representation of one sector-aligned segment, without
 // claiming it has been synchronized. A VFS must publish the header last.
 fn journal(tx: const ChangeSet&, nonce: u32, out: u8[>..]&) -> const u8[:] {
-    if !tx.ready || tx.numbers.len == 0 || tx.db.page_size != 4096 || out.len != 0 {
+    if tx.db.local || !tx.ready || tx.numbers.len == 0 || tx.db.page_size != 4096 || out.len != 0 {
         return "invalid journal request";
     }
     out.append(JOURNAL_MAGIC);

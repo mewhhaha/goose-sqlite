@@ -7,8 +7,14 @@ import sqlite.create;
 const MAX_IMAGE: i64 = 128 * 1024 * 1024;
 const MAX_PAYLOAD: i64 = 16 * 1024 * 1024;
 
+const NO_CHANGES: i64[0] = [];
+
 struct Database {
     image: const u8[:],
+    // Immutable borrow of the outer write set during one command.
+    local: bool = false,
+    changed: const i64[:] = NO_CHANGES[..],
+    staged: const u8[:] = "",
     page_size: i64 = 0,
     usable: i64 = 0,
     pages: i64 = 0,
@@ -77,6 +83,12 @@ fn claim(c: Cursor&, number: i64) -> bool {
 }
 
 fn page(db: Database, number: i64) -> const u8[:] {
+    for n, i in db.changed {
+        if n == number {
+            let off = i * db.page_size;
+            return db.staged[off..off+db.usable];
+        }
+    }
     let base = (number - 1) * db.page_size;
     return db.image[base..base + db.usable];
 }

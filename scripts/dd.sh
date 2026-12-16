@@ -25,9 +25,11 @@ echo 'BLOCKED · unmodified DD adapter, env.sql_open. Testing synchronous stock 
 kv="$stage/kv"
 mkdir -p "$kv/platform"
 cp "$src/platform/ascii.goose" "$kv/platform/"
+cp "$src/dd_common.goose" tests/dd/group_trace.goose "$kv"
 cp -R sqlite sqlite.goose vendor/goose-linux/src/linux "$src/dd_crypto.goose" tests/dd/{state_trace,state_candidate}.goose "$kv"
 {
     cat tests/dd/candidate.goose
+    /usr/bin/python3 -B tests/dd/group_source.py "$src/dd_storage.goose"
     sed -n '/^fn state_mem_commit(/,/^}/p; /^fn now_unix_ms(/,/^}/p; /^root struct DdStorage {/,/^}/p; /^fn state_kv_put(/,/^}/p; /^fn state_kv_delete(/,/^}/p' "$src/dd_storage.goose"
 } > "$kv/dd_storage.goose"
 (cd vendor/goose-linux && sha256sum -c SHA256SUMS)

@@ -20,7 +20,9 @@ fn edit(tx: ChangeSet&, number: i64) -> u8[:] {
     }
     let start = tx.dirty.len;
     tx.numbers.push(number);
-    tx.dirty.append(tx.db.image[(number - 1) * width..number * width]);
+    // All writable layouts have zero reserved tail. A savepoint starts from
+    // the most recently released version, even for an incremental PK edit.
+    tx.dirty.append(page(tx.db, number));
     return tx.dirty[start..];
 }
 
@@ -45,4 +47,37 @@ fn snapshot(tx: const ChangeSet&, out: u8[>..]&) -> const u8[:] {
         copy_from(out[(number-1)*width..number*width], tx.dirty[i*width..(i+1)*width]);
     }
     return "";
+}
+
+
+// A DD command has one nested page set. It can read earlier accepted items,
+// but cannot affect the enclosing group unless release_item succeeds. Dropping
+// the child is ROLLBACK TO followed by RELEASE. No full-file clone or undo I/O.
+fn local_view(tx: const ChangeSet&) -> Database {
+    var db = tx.db;
+    db.local = true;
+    db.changed = tx.numbers[..];
+    db.staged = tx.dirty[..];
+    return db;
+}
+
+fn release_item(tx: ChangeSet&, item: const ChangeSet&) -> bool {
+    if tx.ready || tx.db.local || !item.db.local || item.ready { return false; }
+    let width = tx.db.page_size;
+    if width != item.db.page_size || item.dirty.len != item.numbers.len * width { return false; }
+    for n in item.numbers {
+        if n <= 1 || n > tx.db.pages { return false; }
+    }
+    for n, i in item.numbers {
+        copy_from(edit(tx, n), item.dirty[i*width..(i+1)*width]);
+    }
+    return true;
+}
+
+// Seal only the enclosing transaction. A replay-only group needs no writes.
+fn seal_group(tx: ChangeSet&) -> bool {
+    if tx.db.local || tx.ready || tx.numbers.len == 0 { return false; }
+    bump_generation(tx);
+    tx.ready = true;
+    return true;
 }

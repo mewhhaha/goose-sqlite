@@ -3,10 +3,25 @@ import std;
 import dd_storage;
 import dd_crypto;
 import state_trace;
+import group_trace;
 
 fn main() {
     var st = DdStorage {};
     var argv = args();
+    if argv.len == 2 && (argv[1] == "group" || argv[1] == "replay-group") {
+        let idx = state_shard_index("w", "b", "k");
+        var job = SqlJob { db: idx, token: idx, write: true, batch: [], .. };
+        fill_group(job, argv[1]);
+        var result = MemoryResult {};
+        var rows: u8[>..] = [];
+        if !execute_group(job, result, rows) {
+            if result.committed != 0 || rows.len != 0 { abort("leaked actions"); }
+            exit(8);
+            return;
+        }
+        publish_group(result, rows[..]);
+        return;
+    }
     if argv.len == 2 && argv[1] == "expire" {
         var body: u8[>..] = [];
         if cache_get_json(st, "ns", "old", body) != 0 || body.len != 0 { abort("expected miss"); }

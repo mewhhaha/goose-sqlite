@@ -9,6 +9,7 @@ import sqlite.memory;
 import sqlite.cache;
 import base64;
 import json;
+import dd_common;
 import platform.ascii;
 
 fn shard_name(idx: i64, name: u8[>..]&) {
@@ -30,7 +31,7 @@ fn state_kv_get(st: DdStorage&, worker: const u8[:], binding: const u8[:], key: 
 }
 
 // Own every parameter through finish, including caller scratch buffers.
-struct Span {
+struct KvSpan {
     start: i64 = 0,
     worker: i64 = 0,
     binding: i64 = 0,
@@ -45,7 +46,7 @@ struct KvGroup {
     failed: bool = false,
     files: pager_linux::Files = pager_linux::Files { wait_for_readers: true, .. },
     count: i64 = 0,
-    fields: Span[256] = [Span {}; 256],
+    fields: KvSpan[256] = [KvSpan {}; 256],
     data: u8[>..] = [],
 }
 
@@ -62,7 +63,7 @@ fn kv_group_write(st: DdStorage&, group: KvGroup&, worker: const u8[:], binding:
     if group.failed { return; }
     if group.shard != state_shard_index(worker, binding, key) { group.failed = true; return; }
     if group.count >= 256 { group.failed = true; return; }
-    var span = Span { start: group.data.len, deleted: deleted, .. };
+    var span = KvSpan { start: group.data.len, deleted: deleted, .. };
     group.data.append(worker);
     span.worker = group.data.len;
     group.data.append(binding);
@@ -127,6 +128,22 @@ fn memory_locked(files: pager_linux::Files&, cmd: sqlite::Command, ops: const js
     let db, err = sqlite::open(base[..]);
     if err.len != 0 { return 0; }
     var tx = sqlite::ChangeSet { db: db, .. };
+    let status = stage_nodes(tx, cmd, ops, outbox, replay, hint, version);
+    if status != 1 { return status; }
+    return publish_memory(files, tx);
+}
+
+fn publish_memory(files: pager_linux::Files&, tx: sqlite::ChangeSet&) -> i64 {
+    if !sqlite::seal_group(tx) { return 0; }
+    var nonce: u8[4] = [0; 4];
+    if !random_bytes(nonce[..]) { return 0; }
+    let result = sqlite::write_locked(files, tx, binary::u32be(nonce[..], 0));
+    if result == sqlite::Outcome.Uncertain { abort("uncertain commit"); }
+    return if result == sqlite::Outcome.Committed { 1 } else { 0 };
+}
+
+fn stage_nodes(tx: sqlite::ChangeSet&, cmd: sqlite::Command, ops: const json::Node&,
+        outbox: const json::Node?, replay: u8[>..]&, hint: i64, version: i64&) -> i64 {
     var epoch = 0;
     let decision = sqlite::begin_memory(tx, cmd, hint, replay, version, epoch);
     if decision == sqlite::Decision.Replay { return 2; }
@@ -173,11 +190,7 @@ fn memory_locked(files: pager_linux::Files&, cmd: sqlite::Command, ops: const js
         }
     }
     if !sqlite::stage_effects(tx, effects, version) { return 0; }
-    var nonce: u8[4] = [0; 4];
-    if !random_bytes(nonce[..]) { return 0; }
-    let result = sqlite::write_locked(files, tx, binary::u32be(nonce[..], 0));
-    if result == sqlite::Outcome.Uncertain { abort("uncertain commit"); }
-    return if result == sqlite::Outcome.Committed { 1 } else { 0 };
+    return 1;
 }
 
 fn cache_mutate(key: sqlite::CacheKey, value: sqlite::CacheValue, op: sqlite::CacheAction, now: i64) -> bool {
@@ -241,4 +254,50 @@ fn cache_get_json(st: DdStorage&, ns: const u8[:], key: const u8[:], out: u8[>..
     json::format_string(out, sqlite::bytes(row, v[5]));
     out.push('}');
     return 1;
+}
+
+// Called only by DD's grouped commit dispatcher. It owns no file handles.
+// Publishing command replies must wait until the outer commit and close.
+fn group_nodes(item: sqlite::ChangeSet&, st: DdStorage&, worker: const u8[:], binding: const u8[:],
+        entity: const u8[:], ops: const json::Node&, has_token: bool, token: const u8[:],
+        result: const u8[:], outbox: const json::Node?, replay: u8[>..]&, expected: i64) -> i64 {
+    let idx = state_shard_index(worker, binding, entity);
+    if !st.grouping_memory || st.shard_dbs[idx] < 0 { return 0; }
+    let cmd = sqlite::Command { entity: sqlite::Key { worker, binding, entity }, expected: expected,
+        token: if has_token { token } else { "" }, result: result };
+    var version = 0;
+    let rc = stage_nodes(item, cmd, ops, outbox, replay, st.shard_versions[idx], version);
+    if rc == 1 {
+        st.shard_versions[idx] = version;
+        st.committed_commands += 1;
+    }
+    return rc;
+}
+
+fn execute_group(job: SqlJob&, result: MemoryResult&, output: u8[>..]&) -> bool {
+    var name: u8[>..] = [];
+    shard_name(job.token, name);
+    var f = pager_linux::Files { wait_for_readers: true, .. };
+    if pager_linux::reserve(f, name[..]) != sqlite::Io.Ok { return false; }
+    var pending = MemoryResult {};
+    var rows: u8[>..] = [];
+    let ok = group_locked(f, job, pending, rows);
+    if pager_linux::close_files(f) != sqlite::Io.Ok { abort("uncertain group close"); }
+    if !ok { return false; }
+    result = pending;
+    output.append(rows[..]);
+    return true;
+}
+
+fn group_locked(f: pager_linux::Files&, job: SqlJob&, pending: MemoryResult&, rows: u8[>..]&) -> bool {
+    var image: u8[>..] = [];
+    if pager_linux::read_base(f, image) != sqlite::Io.Ok { return false; }
+    let db, err = sqlite::open(image[..]);
+    if err.len != 0 || !sqlite::shard_layout(db) { return false; }
+    job.floor = sqlite::persisted_floor(db);
+    if job.floor < 0 { return false; }
+    var tx = sqlite::ChangeSet { db: db, .. };
+    if !apply_memory_group(tx, job, pending, rows) { return false; }
+    if pending.committed == 0 { return tx.numbers.len == 0; }
+    return publish_memory(f, tx) == 1;
 }

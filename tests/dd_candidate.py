@@ -453,3 +453,86 @@ class CandidateContract(unittest.TestCase):
             self.assertEqual(db.execute("SELECT value,version FROM worker_kv").fetchall(), [(value,44)])
             self.contents(db)
         self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_group(self):
+        path = self.snapshot()
+        prior = path.read_bytes()
+        self.close_stock()
+        start = time.time_ns() // 1_000_000
+        self.run_consumer("group")
+        self.assertEqual(self.group, oracle.GROUP)
+        expected = self.contents(self.db)
+        self.close_stock()
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--"]
+        trace = ["strace", "-qq", "-yy", "-e", "trace=pwrite64,fsync,unlinkat"]
+        p = subprocess.run([*trace, *cmd, "group"], cwd=path.parent, capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        end = time.time_ns() // 1_000_000
+        line, done = p.stdout.splitlines()
+        self.assertEqual(oracle.group_result(line), self.group)
+        self.assertEqual(done, f"DONE {self.shard}".encode())
+        # A single transaction publishes the final version of each page once.
+        calls = p.stderr.decode().splitlines()
+        offsets = [int(s.split(", ")[-1].split(")")[0]) for s in calls
+                   if s.startswith("pwrite64(") and f"<{path}>" in s]
+        self.assertEqual(offsets, [4096*(n-1) for n in (2,5,6,7,9,10,11,12,1)])
+        self.assertEqual(sum(s.startswith("fsync(") for s in calls), 5)
+        self.assertEqual(sum(s.startswith("unlinkat(") for s in calls), 1)
+        committed = path.read_bytes()
+        self.assertEqual(int.from_bytes(committed[24:28],"big"), int.from_bytes(prior[24:28],"big")+1)
+        with closing(sqlite3.connect(path)) as db:
+            actual = self.contents(db)
+        for content in (expected,actual):
+            effects = content["memory_outbox"]
+            self.assertEqual(len(effects), 6)
+            for i in range(2,6):
+                self.assertIs(type(effects[i][-1]), int)
+                self.assertTrue(start <= effects[i][-1] <= end)
+                effects[i] = effects[i][:-1]
+        self.assertEqual(actual, expected)
+        # No writes, including page one, when all commands replay or fail.
+        p = subprocess.run([*trace,*cmd,"replay-group"], cwd=path.parent, capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(oracle.group_result(p.stdout.splitlines()[0]), oracle.REPLAY)
+        self.assertEqual(p.stderr, b"")
+        self.assertEqual(path.read_bytes(), committed)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        self.root = self.fixture
+        self.path = path
+        self.run_consumer("replay-group")
+        self.assertEqual(self.group, oracle.REPLAY)
+        self.assertEqual(self.contents(self.db)["memory_commands"], expected["memory_commands"])
+
+    def test_group_outer_failure(self):
+        path = self.snapshot()
+        before = self.contents(self.db)
+        original = path.read_bytes()
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "group"]
+        for fault in ("pwrite64:error=ENOSPC:when=18", "fsync:error=EIO:when=4",
+                      "fsync:signal=SIGKILL:when=5"):
+            with self.subTest(fault=fault):
+                path.write_bytes(original)
+                p = subprocess.run(["strace","-qq","-e","inject="+fault,*cmd],
+                                   cwd=path.parent, capture_output=True, timeout=10)
+                self.assertEqual(p.stdout, b"", "leaked replies from an unacknowledged group")
+                committed = "SIGKILL" in fault
+                if committed:
+                    self.assertIn(b"SIGKILL", p.stderr)
+                    self.assertNotEqual(p.returncode, 0)
+                else:
+                    self.assertIn(b"(INJECTED)", p.stderr)
+                    self.assertEqual(p.returncode, 8)
+                self.assertEqual(path.with_suffix(".db-journal").exists(), not committed)
+                with closing(sqlite3.connect(path)) as db:
+                    actual = self.contents(db)
+                if not committed:
+                    self.assertEqual(actual, before)
+                    self.assertEqual(path.read_bytes(), original)
+                else:
+                    self.assertEqual(actual["state_floor"], [(1,1,7)])
+                    self.assertEqual([r[4] for r in actual["memory_commands"]], ["id","g1","g2","g3"])
+                    self.assertEqual([r[4] for r in actual["memory_outbox"]],
+                                     ["4:0","4:1","5:0","5:1","6:0","7:0"])
+                    p = subprocess.run([*cmd[:-1],"replay-group"], cwd=path.parent, check=True,
+                                       capture_output=True, timeout=8)
+                    self.assertEqual(oracle.group_result(p.stdout.splitlines()[0]),oracle.REPLAY)

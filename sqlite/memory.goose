@@ -13,7 +13,9 @@ struct Command {
 enum Decision { Apply, Replay, Stale, Reject }
 
 // Compare text by BINARY collation. Each supported root occupies one leaf.
-fn memory_lookup(db: Database, number: i64, k: Key, token: const u8[:], row: Row&) -> i64 {
+fn memory_lookup(db: Database, number: i64, k: Key, token: const u8[:], matched: Row&) -> i64 {
+    if matched.payload.len != 0 || matched.values.len != 0 { return -1; }
+    var row = Row {};
     var cur = Cursor { db: db, .. };
     if start(cur, number).len != 0 { return -1; }
     loop {
@@ -24,6 +26,9 @@ fn memory_lookup(db: Database, number: i64, k: Key, token: const u8[:], row: Row
         if !valid_record(number, v, 9223372036854775807, false) { return -1; }
         if bytes(row, v[0]) == k.worker && bytes(row, v[1]) == k.binding
             && bytes(row, v[2]) == k.key && (number == 7 || bytes(row, v[3]) == token) {
+            matched.rowid = row.rowid;
+            matched.payload.append(row.payload[..]);
+            matched.values.append(row.values[..]);
             return 1;
         }
     }
@@ -134,7 +139,5 @@ fn add_effect(changes: Revisions&, entity: Key, version: i64, kind: const u8[:],
 
 fn stage_effects(tx: ChangeSet&, effects: const Revisions&, version: i64) -> bool {
     if stage_rows(tx, 11, effects, version-1).len != 0 { return false; }
-    bump_generation(tx);
-    tx.ready = true;
     return true;
 }
