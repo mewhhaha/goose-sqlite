@@ -5,6 +5,9 @@ import os;
 import binary;
 import dd_crypto;
 import sqlite.linux_store;
+import sqlite.memory;
+import json;
+import platform.ascii;
 
 fn shard_name(idx: i64, name: u8[>..]&) {
     name.append("shard-");
@@ -110,4 +113,83 @@ fn kv_group_finish(st: DdStorage&, group: KvGroup&) -> bool {
     st.committed_commands += group.count;
     if group.count > 1 { st.group_commits += 1; }
     return true;
+}
+
+fn state_mem_commit_nodes(st: DdStorage&, worker: const u8[:], binding: const u8[:],
+        entity: const u8[:], ops: const json::Node&, has_token: bool, token: const u8[:],
+        result: const u8[:], outbox: const json::Node?, replay: u8[>..]&, expected: i64) -> i64 {
+    if st.grouping_memory { return 0; }
+    let idx = state_shard_index(worker, binding, entity);
+    var group = kv_group_begin(st, idx);
+    if group.failed { return 0; }
+    let cmd = sqlite::Command { entity: sqlite::Key { worker, binding, entity }, expected: expected,
+        token: if has_token { token } else { "" }, result: result };
+    var version = 0;
+    let rc = memory_locked(group.files, cmd, ops, outbox, replay, st.shard_versions[idx], version);
+    if pager_linux::close_files(group.files) != sqlite::Io.Ok { abort("uncertain close"); }
+    if rc == 1 {
+        st.shard_versions[idx] = version;
+        st.committed_commands += 1;
+    }
+    return rc;
+}
+
+fn memory_locked(files: pager_linux::Files&, cmd: sqlite::Command, ops: const json::Node&,
+        outbox: const json::Node?, replay: u8[>..]&, hint: i64, version: i64&) -> i64 {
+    var base: u8[>..] = [];
+    if pager_linux::read_base(files, base) != sqlite::Io.Ok { return 0; }
+    let db, err = sqlite::open(base[..]);
+    if err.len != 0 { return 0; }
+    var tx = sqlite::ChangeSet { db: db, .. };
+    var epoch = 0;
+    let decision = sqlite::begin_memory(tx, cmd, hint, replay, version, epoch);
+    if decision == sqlite::Decision.Replay { return 2; }
+    if decision == sqlite::Decision.Stale { return -1; }
+    if decision != sqlite::Decision.Apply { return 0; }
+
+    var items = sqlite::Revisions {};
+    var cur .= ops.first;
+    while cur {
+        let op_n = json::member(cur, "op");
+        let key_n = json::member(cur, "k");
+        if op_n && key_n {
+            let op, ok = json::as_string(op_n);
+            let key, named = json::as_string(key_n);
+            if ok && named && (op == "put" || op == "del") {
+                var value: u8[>..] = [];
+                var encoding: u8[>..] = [];
+                let v = json::member(cur, "v");
+                let e = json::member(cur, "e");
+                if v { let data, valid = json::as_string(v); if valid { value.append(data); } }
+                if e { let data, valid = json::as_string(e); if valid { encoding.append(data); } }
+                if encoding.len == 0 { encoding.append("v1"); }
+                if !sqlite::add_item(items, cmd.entity, key, value[..], encoding[..], op == "del", version) {
+                    return 0;
+                }
+            }
+        }
+        cur .= cur.next;
+    }
+    if !sqlite::stage_command(tx, cmd, items, version, epoch) { return 0; }
+    var effects = sqlite::Revisions {};
+    if outbox {
+        match outbox.val { json::Arr _ => {}, _ => { return 0; } }
+        var effect .= outbox.first;
+        while effect {
+            let kind = json::member(effect, "kind");
+            let payload = json::member(effect, "payload");
+            if !kind || !payload { return 0; }
+            let name, named = json::as_string(kind);
+            let blob, encoded = json::as_string(payload);
+            if !named || ascii_trim(name).len == 0 || !encoded
+                || !sqlite::add_effect(effects, cmd.entity, version, name, blob, now_unix_ms()) { return 0; }
+            effect .= effect.next;
+        }
+    }
+    if !sqlite::stage_effects(tx, effects, version) { return 0; }
+    var nonce: u8[4] = [0; 4];
+    if !random_bytes(nonce[..]) { return 0; }
+    let result = sqlite::write_locked(files, tx, binary::u32be(nonce[..], 0));
+    if result == sqlite::Outcome.Uncertain { abort("uncertain commit"); }
+    return if result == sqlite::Outcome.Committed { 1 } else { 0 };
 }

@@ -55,6 +55,7 @@ struct Frame {
 root struct Cursor {
     db: Database,
     stack: Frame[>..] = [],
+    depth: i64 = 0,
     seen: u8[>..] = [],
     last: i64 = 0,
     started: bool = false,
@@ -75,7 +76,7 @@ fn page(db: Database, number: i64) -> const u8[:] {
 
 fn descend(c: Cursor&, number: i64) -> const u8[:] {
     let db = c.db;
-    if c.stack.len >= 32 { return "tree too deep"; }
+    if c.depth >= 32 { return "tree too deep"; }
     if !claim(c, number) { return "bad or repeated tree page"; }
     let data = page(db, number);
     let h = if number == 1 { 100 } else { 0 };
@@ -86,13 +87,16 @@ fn descend(c: Cursor&, number: i64) -> const u8[:] {
     let raw: i64 = binary::u16be(data, h + 5);
     let content = if raw == 0 { 65536 } else { raw };
     if pointers + count * 2 > content || content > db.usable { return "bad cell area"; }
-    c.stack.push(Frame { page: number, leaf: leaf, pointers: pointers,
-        content: content, count: count, .. });
+    let frame = Frame { page: number, leaf: leaf, pointers: pointers,
+        content: content, count: count, .. };
+    if c.depth == c.stack.len { c.stack.push(frame); }
+    else { c.stack[c.depth] = frame; }
+    c.depth += 1;
     return "";
 }
 
 fn start(c: Cursor&, number: i64) -> const u8[:] {
-    c.stack.clear();
+    c.depth = 0;
     if c.db.pages < 1 { return "database not open"; }
     // A cursor is bound to one immutable database. Reset the visitation
     // bitmap in place so unrelated consumers need no shrinking borrows.
@@ -167,12 +171,12 @@ fn valid_schema(row: const Row&, pages: i64) -> bool {
 // separator, not a row. Their rightmost child lives in the page header.
 fn next(c: Cursor&, row: Row&) -> bool, const u8[:] {
     let db = c.db;
-    while c.stack.len > 0 {
-        let top = c.stack.len - 1;
+    while c.depth > 0 {
+        let top = c.depth - 1;
         let f = c.stack[top];
         let data = page(db, f.page);
         if f.index > f.count || (f.leaf && f.index == f.count) {
-            c.stack.pop();
+            c.depth -= 1;
             continue;
         }
         c.stack[top].index += 1;

@@ -2,11 +2,16 @@ import os;
 import std;
 import dd_storage;
 import dd_crypto;
-import kv_trace;
+import state_trace;
 
 fn main() {
     var st = DdStorage {};
     var argv = args();
+    if argv.len == 2 && argv[1] == "memory" {
+        memory_trace(st);
+        print("DONE ", state_shard_index("w", "b", "k"));
+        return;
+    }
     if argv.len == 2 && argv[1] == "put" {
         if !state_kv_put(st, "w", "b", "k", "winner", "text") { exit(7); }
         return;

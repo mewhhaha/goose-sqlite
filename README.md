@@ -2,9 +2,9 @@
 
 A pure-Goose library for scanning offline SQLite 3 images and creating new images with fixed schemas. The library uses the Goose standard library and has no SQLite binding. The CLI compiles through WebAssembly to a standalone Linux executable.
 
-The CLI remains offline. A separate Linux test driver performs in-place rollback-mode KV commits and recovery on fixed disposable shards. SQL execution and WAL are unsupported. Use disposable fixtures or consistent offline snapshots only. Never point it at a live database or rely on it for production data.
+The CLI remains offline. A separate Linux test driver performs in-place rollback-mode KV and Memory commits and recovery on fixed disposable shards. SQL execution and WAL are unsupported. Use disposable fixtures or consistent offline snapshots only. Never point it at a live database or rely on it for production data.
 
-See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification harness. Run `./scripts/check.sh fast` or `./scripts/check.sh release` on Debian 13 x86-64. Both require strace for the Linux fault tests and include a separate stock DD reference, a differential rollback KV trace and benchmarks. The DD replacement gate is blocked.
+See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification harness. Run `./scripts/check.sh fast` or `./scripts/check.sh release` on Debian 13 x86-64. Both require strace for the Linux fault tests and include a separate stock DD reference, differential rollback KV and Memory traces and benchmarks. The DD replacement gate is blocked.
 
 ## Try it
 

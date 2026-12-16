@@ -40,3 +40,27 @@ fn routes(st: DdStorage&, argv: u8[:][:]) {
     }
     if st.committed_commands != 32 { abort("command count"); }
 }
+
+// Start with the stock trace's version 4, existing item and saved command.
+fn memory_trace(st: DdStorage&) {
+    let effects = "[{\"kind\":\"log\",\"payload\":\"x\"},{\"kind\":\"send\",\"payload\":\"y\"}]";
+    let ops = "[{\"op\":\"put\",\"k\":\"z\",\"v\":\"three\"},{\"op\":\"del\",\"k\":\"x\"},{\"op\":\"put\",\"k\":\"a\",\"v\":\"two\",\"e\":\"text\"}]";
+    var replay: u8[>..] = [];
+    if state_mem_commit(st, "w", "b", "k", ops, true, "id", "ignored", effects, replay, 0) != 2
+        || replay[..] != "ok" { abort("existing replay"); }
+    replay.clear();
+    if state_mem_commit(st, "w", "b", "k", ops, false, "", "", effects, replay, 0) != -1 {
+        abort("stale");
+    }
+    if state_mem_commit(st, "w", "b", "k", ops, true, "bad", "lost", "[{}]", replay, 4) != 0 {
+        abort("late failure");
+    }
+    if state_mem_commit(st, "w", "b", "k", ops, true, "again", "accepted", effects, replay, 4) != 1 {
+        abort("memory write");
+    }
+    if state_mem_commit(st, "w", "b", "k", ops, true, "again", "ignored", effects, replay, 4) != 2
+        || replay[..] != "accepted" { abort("repeat"); }
+    if st.committed_commands != 1 || st.shard_versions[state_shard_index("w","b","k")] != 5 {
+        abort("memory counters");
+    }
+}

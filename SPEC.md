@@ -27,11 +27,11 @@ Reader limits are 128 MiB per image, 16 MiB per record, 32 tree levels and 32,76
 
 A6 accepts a known-good 12-page DD rollback snapshot with 4096-byte pages, no reserved tail, freelist or auto-vacuum, canonical schema payloads and one leaf per root. The table must use positive rowids and the stock UTF-8 BINARY composite key representation. The caller handles routing. The input must pass stock integrity checking independently. The staging layer compares the old KV index with sorted table keys and rejects stale floors, non-increasing versions, overflow and splits. After validation the writer binary-searches the ordered composite keys. It preserves existing index cells and freeblocks when the gap fits the new cell, otherwise compacts a fragmented leaf. It does not audit all unrelated pages.
 
-`import sqlite.kv;` provides `sqlite::stage_kv(tx, expected, op)` on a fresh `sqlite::ChangeSet { db: db, .. }`. Keep the base immutable until discard. Only a complete preparation sets `ready`. `sqlite::snapshot(tx, out)` exports into an empty buffer. `sqlite::discard(tx)` drops dirty pages. A live writer must acquire locks before reading and must never publish this buffer via a file rename.
+`import sqlite.kv;` provides `sqlite::stage_kv(tx, expected, op)` on a fresh `sqlite::ChangeSet { db: db, .. }`. Keep the base immutable for the lifetime of the change set. Only a complete preparation sets `ready`. `sqlite::snapshot(tx, out)` exports into an empty buffer. Drop the entire change set on failure. Each transaction owns a fresh change set. A live writer must acquire locks before reading and must never publish this buffer via a file rename.
 
 ## Gate B · DD storage
 
-These are mandatory acceptance cases. **All remain unsupported by the candidate** until demonstrated end-to-end. Record reference-only and blocked cases separately. Do not replace missing coverage with a green skip.
+These are mandatory acceptance cases. **The combined replacement gate remains blocked.** The measured subsets are listed below. Record reference-only and blocked cases separately. Do not replace missing coverage with a green skip.
 
 | ID | Required trace and result |
 | --- | --- |
@@ -60,7 +60,7 @@ In a temporary source copy the harness removes the asynchronous worker entry poi
 | test_busy_rollback_and_retry | B5 · stock busy result with a competing connection, previous committed read and successful retry. DD retry scheduling remains unverified. |
 | test_process_kill_and_legacy_reopen | B6 · kill an independent stock writer before/after commit and reopen in stock SQLite. No simulated device faults or candidate recovery. |
 
-Candidate KV transactions are restricted to the fixed rollback fixture below. DD native transactions and Memory index updates still use stock SQLite. B7 remains blocked.
+Candidate KV and Memory transactions are restricted to the fixed rollback fixtures below. B7 remains blocked.
 
 ## Reproduce both profiles
 
@@ -107,11 +107,11 @@ The low-level fixture driver uses immediate busy reporting. It does not implemen
 
 Run `./scripts/check.sh fast` and `./scripts/check.sh release`. The focused invocation is `./build.sh && ./scripts/dd.sh -O2`. [CandidateContract.test_routed_group](tests/dd_candidate.py) is mandatory in a separate gate. The pinned DD consumer first creates a populated six-table shard in WAL mode via the stock transport. Online Backup makes an independent candidate copy and only the destination switches to DELETE. Both start with the same rows and schema.
 
-The two binaries execute [one shared trace](tests/dd/kv_trace.goose). The stock build uses DD's synchronous statements through the oracle. The direct memory64 candidate uses the pinned DD storage struct, crypto module and unmodified state_kv_put and state_kv_delete functions. The [test-only typed adapter](tests/dd/candidate.goose) replaces group storage and get, opens only existing shard-NN.db files in a granted directory, and commits through the Linux pager. No SQL strings or oracle transport are included in this build. The adapter copies queued fields, resolves the persisted version inside the writer lock and publishes the resulting floor to the caller only after a successful commit and release.
+The two binaries execute [one shared trace](tests/dd/state_trace.goose). The stock build uses DD's synchronous statements through the oracle. The direct memory64 candidate uses the pinned DD storage struct, crypto module and unmodified state_kv_put and state_kv_delete functions. The [test-only typed adapter](tests/dd/candidate.goose) replaces group storage and get, opens only existing shard-NN.db files in a granted directory, and commits through the Linux pager. No SQL strings or oracle transport are included in this build. The adapter copies queued fields, resolves the persisted version inside the writer lock and publishes the resulting floor to the caller only after a successful commit and release.
 
 Require identical get, tombstone, replacement, grouped binary insert and repeated-key behavior. Compare all six tables with rowids, schema, counters, versions 8 and 9, integrity and inode continuity. Reopen the exact candidate database through stock DD in WAL mode. Verify the binary value, Memory replay, unchanged Memory tables and floor 10 after another stock write.
 
-This is a test-only source integration with synchronous KV entry points on an existing shard. DD startup, async workers, automatic shard initialization, recovery of invalid pre-existing floors, WAL and candidate Memory/cache behavior remain outside it. The unmodified build probe and the full replacement gate remain blocked.
+This is a test-only source integration with synchronous KV entry points on an existing shard. DD startup, async workers, automatic shard initialization, recovery of invalid pre-existing floors, WAL and candidate cache behavior remain outside it. The unmodified build probe and the full replacement gate remain blocked.
 
 
 [CandidateContract.test_all_shards](tests/dd_candidate.py) uses independent Python length framing and SHA-256 to select 32 Unicode keys. Two sets of worker and binding fields concatenate to the same bytes without framing. Both DD builds execute the same put and get for each target shard. Stock creates its own files from DD DDL. Goose creates its own empty images. Require all 32 names and all tables, rowids, schema, exact bytes, version 1 and integrity on every file. The candidate still requires precreated files.
@@ -127,3 +127,23 @@ The DD test adapter acquires RESERVED at group begin, copies inputs through fini
 - **test_reserve_and_upgrade** holds a stock writer, waits for a candidate lock conflict, advances the persisted version to 20 and releases. While the candidate holds RESERVED a new stock writer must fail and a reader must see the previous committed value. Observe a blocked upgrade before releasing the reader, then require exactly revision 21 and passing integrity.
 
 This is a comparison of requested sleep intervals on Linux. Scheduling, interrupted sleeps and OS latency can change elapsed time. The test does not cover WAL contention or asynchronous DD retry accounting.
+
+
+### Synchronous Memory · partial B3, B4, B6 and B7
+
+The test build additionally compiles DD's pinned state_mem_commit JSON parser, ASCII helper and wall clock. The typed storage adapter replaces state_mem_commit_nodes. [Memory](sqlite/memory.goose) and KV share the [table and PK leaf editor](sqlite/leaf.goose), the reserved floor, journal, lock protocol and sync barriers. All three- and four-text-column keys use BINARY order followed by the rowid. Item deletion removes the table and index entries. Existing metadata retains its owner epoch. New commands and effects are insert-only. One entity transaction uses one version. A matching command returns its saved result before checking the expected revision. Invalid effects after staging metadata and command changes must leave no persisted version, result, state or effect.
+
+- **test_memory** runs the same trace through both builds on separate copies of the populated DD fixture. Verify a prior command replay, stale revision, invalid late effect, a successful delete and two puts, one command, two ordered effects and a repeat with a stale expected revision. Compare the schema and all six tables with rowids. Independently bound both engines' new next_attempt_at_ms values by the test's start and end times. Check all other columns exactly. Reopen in stock DD, advance to version 6 and check the saved command and integrity.
+- **test_memory_cuts** verifies the syscall trace for one transaction changing pages 2, 5, 6, 7, 9, 10, 11, 12 and 1. Require one unlink and five syncs. Inject ENOSPC on each database page write individually. Kill at database sync and again at the final directory sync in separate processes. Before unlink, stock SQLite must recover byte-for-byte original contents. After unlink, require the complete new six-table state. The kernel remains running.
+
+This covers synchronous commands on one precreated 12-page shard. It does not cover grouped Memory savepoints, async workers, effect delivery or general SQL. The current per-table staging limit is 256 edits plus the existing single-leaf capacity limits.
+
+| Gate | Evidence now | Still required for adoption |
+| --- | --- | --- |
+| B1 | 32 routed files, six tables and five PK indexes | Automatic startup, larger trees and overflow writes |
+| B2 | Online Backup to DELETE | Native WAL snapshots, index and checkpoints |
+| B3 | Reserved groups, monotonic floors, stale Memory checks | Async grouping, savepoints and restart repair of regressed floors |
+| B4 | Atomic Memory and replay | Candidate cache TTL and delivery lifecycle |
+| B5 | DELETE contention, timeouts and retries | WAL concurrency and worker behavior |
+| B6 | Model cuts, Linux syscall failures, SIGKILL and stock reopen | File resize, WAL recovery, torn sectors and device durability validation |
+| B7 | Selected synchronous DD wrappers, rollback files and return to stock | Full opt-in DD integration and rollback rehearsals |

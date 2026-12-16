@@ -20,5 +20,5 @@ timeout 90 /usr/bin/python3 -B tests/gate.py linux
 echo "REFERENCE ONLY · POSIX lock oracle vs separate SQLite processes"
 timeout 30 /usr/bin/python3 -B tests/gate.py kernel-oracle
 ./scripts/dd.sh "$opt"
-echo 'PARTIAL · DD rollback KV tested. Gate B replacement remains BLOCKED'
+echo 'PARTIAL · DD rollback KV and Memory tested. Gate B replacement remains BLOCKED'
 /usr/bin/python3 -B tests/metrics.py "${1:-release}"

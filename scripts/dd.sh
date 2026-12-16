@@ -18,20 +18,21 @@ if "$aot" "$stage/native.wasm" --backend x64 -o "$stage/native" 2>"$stage/probe.
 fi
 cat "$stage/probe.log" >&2
 grep -Fq 'standalone executable import "env"::"sql_open"' "$stage/probe.log"
-echo 'BLOCKED · unmodified DD adapter, env.sql_open. Testing synchronous stock reference and opt-in rollback KV separately.'
+echo 'BLOCKED · unmodified DD adapter, env.sql_open. Testing synchronous stock reference and opt-in rollback KV and Memory separately.'
 
-# Test opt-in KV integration in a fresh source tree. Reuse the pinned
+# Test opt-in state integration in a fresh source tree. Reuse the pinned
 # storage struct, DD crypto, public wrappers and the exact same call trace.
 kv="$stage/kv"
-mkdir "$kv"
-cp -R sqlite sqlite.goose vendor/goose-linux/src/linux "$src/dd_crypto.goose" tests/dd/{kv_trace,kv_candidate}.goose "$kv"
+mkdir -p "$kv/platform"
+cp "$src/platform/ascii.goose" "$kv/platform/"
+cp -R sqlite sqlite.goose vendor/goose-linux/src/linux "$src/dd_crypto.goose" tests/dd/{state_trace,state_candidate}.goose "$kv"
 {
     cat tests/dd/candidate.goose
-    sed -n '/^root struct DdStorage {/,/^}/p; /^fn state_kv_put(/,/^}/p; /^fn state_kv_delete(/,/^}/p' "$src/dd_storage.goose"
+    sed -n '/^fn state_mem_commit(/,/^}/p; /^fn now_unix_ms(/,/^}/p; /^root struct DdStorage {/,/^}/p; /^fn state_kv_put(/,/^}/p; /^fn state_kv_delete(/,/^}/p' "$src/dd_storage.goose"
 } > "$kv/dd_storage.goose"
 (cd vendor/goose-linux && sha256sum -c SHA256SUMS)
-BUILD_OUT="$PWD/toolchain/linux" GOOSE_OPT="${1:--O2}" /usr/bin/python3 vendor/goose-linux/build.py "$kv/kv_candidate.goose"
-cp toolchain/linux/kv_candidate.elf out/kv-candidate
+BUILD_OUT="$PWD/toolchain/linux" GOOSE_OPT="${1:--O2}" /usr/bin/python3 vendor/goose-linux/build.py "$kv/state_candidate.goose"
+cp toolchain/linux/state_candidate.elf out/state-candidate
 
 # Leave the checkout and all synchronous operations untouched. Drop the asynchronous
 # worker entry point from the test copy and keep the consumer's own open pragmas.
@@ -39,7 +40,7 @@ sed -i '/^thread_fn sql_worker()/,$d' "$src/dd_storage.goose"
 echo 'fn db_drain_workers() { abort("async worker outside oracle scope"); }' >> "$src/dd_storage.goose"
 sed -n '/^fn dd_db_open(/,$p' "$src/sqlite/host.goose" > "$stage/open.goose"
 cat tests/dd/transport.goose "$stage/open.goose" > "$src/sqlite/host.goose"
-cp tests/dd/kv_trace.goose "$src"
+cp tests/dd/state_trace.goose "$src"
 cp tests/dd/consumer.goose "$src/consumer.goose"
 "$goosew" "$src/consumer.goose" --target wasm-direct "${1:--O2}" -o out/dd.wasm
 "$aot" out/dd.wasm --backend x64 -o out/dd-consumer

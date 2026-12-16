@@ -38,7 +38,7 @@ class CandidateContract(unittest.TestCase):
                 for name in ["sqlite_schema", *oracle.TABLES]}
 
     def candidate(self, path, key):
-        cmd = [oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "disposable", key]
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "disposable", key]
         p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=12)
         self.assertEqual(p.returncode, 0, (p.stderr, p.stdout))
         self.assertEqual(p.stdout, f"DONE {self.shard}\n".encode())
@@ -91,7 +91,7 @@ class CandidateContract(unittest.TestCase):
         files = [candidate / f"shard-{i:02d}.db" for i in range(32)]
         for path in files:
             path.write_bytes(empty)
-        cmd = [oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "routes", *keys]
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "routes", *keys]
         p = subprocess.run(cmd, cwd=candidate, capture_output=True, timeout=15)
         self.assertEqual(p.returncode, 0, (p.stderr, p.stdout))
         self.assertEqual(sorted(candidate.iterdir()), files)
@@ -103,7 +103,7 @@ class CandidateContract(unittest.TestCase):
 
     def test_reader_isolation(self):
         path = self.snapshot()
-        cmd = [oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "read"]
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "read"]
 
         def read(code, value):
             p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=12)
@@ -125,7 +125,7 @@ class CandidateContract(unittest.TestCase):
         path = self.snapshot()
         before = path.read_bytes()
         trace = ["strace", "-qq", "-e", "trace=clock_nanosleep,nanosleep,fcntl"]
-        cmd = [oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "put"]
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "put"]
 
         def delays(p):
             return [int(n) for n in re.findall(rb"tv_sec=0, tv_nsec=(\d+)", p.stderr)]
@@ -160,7 +160,7 @@ class CandidateContract(unittest.TestCase):
         path = self.snapshot()
         trace = self.root / "wait.trace"
         cmd = ["strace", "-qq", "-o", trace, "-e", "trace=nanosleep",
-               oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "hold"]
+               oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "hold"]
 
         def wait_for_sleep():
             until = time.monotonic() + 3
@@ -204,3 +204,77 @@ class CandidateContract(unittest.TestCase):
             self.assertEqual(db.execute("SELECT value,version FROM worker_kv").fetchone(), (b"winner",21))
             self.assertEqual(db.execute("SELECT version FROM state_floor").fetchone(), (21,))
             self.contents(db)
+
+    def test_memory(self):
+        path = self.snapshot()
+        self.close_stock()
+        start = time.time_ns() // 1_000_000
+        self.run_consumer("memory")
+        expected = self.contents(self.db)
+        self.close_stock()
+        self.assertEqual(expected["state_floor"], [(1,1,5)])
+        self.assertEqual(expected["memory_state"], [
+            (2,"w","b","k","z",b"three","v1",0,5), (3,"w","b","k","a",b"two","text",0,5)])
+        self.assertEqual(expected["memory_commands"][-1], (2,"w","b","k","again",b"accepted",5))
+        self.assertEqual([r[4] for r in expected["memory_outbox"]], ["4:0","4:1","5:0","5:1"])
+        cmd = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "memory"]
+        p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=8)
+        self.assertEqual(p.returncode, 0, (p.stderr, p.stdout))
+        end = time.time_ns() // 1_000_000
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        with closing(sqlite3.connect(path)) as db:
+            actual = self.contents(db)
+        # Only the new effects use different, independently sampled wall clocks.
+        for rows in (expected, actual):
+            effects = rows["memory_outbox"]
+            for i in (2,3):
+                self.assertIs(type(effects[i][-1]), int)
+                self.assertTrue(start <= effects[i][-1] <= end, effects[i])
+                effects[i] = effects[i][:-1]
+        self.assertEqual(actual, expected)
+        self.root = self.fixture
+        self.path = path
+        self.run_consumer("reopen")
+        self.assertEqual(self.db.execute("SELECT version FROM state_floor").fetchone(), (6,))
+        self.assertEqual(self.db.execute("SELECT result_blob FROM memory_commands WHERE idempotency_key='again'").fetchall(),
+                         [(b"accepted",)])
+        self.contents(self.db)
+
+    def test_memory_cuts(self):
+        path = self.snapshot()
+        original = path.read_bytes()
+        before = self.contents(self.db)
+        run = [oracle.ROOT / "out/state-candidate", "--allow-files", ".", "--", "memory"]
+        trace = ["strace", "-qq", "-yy", "-e", "trace=pwrite64,fsync,unlinkat"]
+        control = subprocess.run([*trace, *run], cwd=path.parent, check=True, capture_output=True,
+                                 text=True, timeout=10)
+        with closing(sqlite3.connect(path)) as db:
+            after = self.contents(db)
+        writes = [s for s in control.stderr.splitlines() if s.startswith("pwrite64(")]
+        physical = [(i, int(s.split(", ")[-1].split(")")[0]) // 4096 + 1)
+                    for i, s in enumerate(writes, 1) if f"<{path}>" in s]
+        self.assertEqual([p for _,p in physical], [2,5,6,7,9,10,11,12,1])
+        self.assertEqual(control.stderr.count("unlinkat("), 1)
+        self.assertEqual(control.stderr.count("fsync("), 5)
+        faults = [f"pwrite64:error=ENOSPC:when={i}" for i, _ in physical]
+        faults += ["fsync:signal=SIGKILL:when=4", "fsync:signal=SIGKILL:when=5"]
+        for fault in faults:
+            with self.subTest(fault=fault):
+                path.write_bytes(original)
+                p = subprocess.run([*trace, "-e", "inject=" + fault, *run], cwd=path.parent,
+                                   capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(p.returncode, 0, p.stdout)
+                self.assertIn("SIGKILL" if "signal=" in fault else "(INJECTED)", p.stderr)
+                committed = fault == "fsync:signal=SIGKILL:when=5"
+                self.assertEqual(path.with_suffix(".db-journal").exists(), not committed)
+                with closing(sqlite3.connect(path)) as db:
+                    rows = self.contents(db)
+                if committed:
+                    # New effect timestamps legitimately differ across executions.
+                    for data in (rows, after):
+                        data["memory_outbox"][2:] = [r[:-1] for r in data["memory_outbox"][2:]]
+                    self.assertEqual(rows, after)
+                else:
+                    self.assertEqual(rows, before)
+                    self.assertEqual(path.read_bytes(), original)
+                self.assertFalse(path.with_suffix(".db-journal").exists())

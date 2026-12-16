@@ -12,12 +12,6 @@ root struct ChangeSet {
     ready: bool = false,
 }
 
-fn discard(tx: ChangeSet&) {
-    tx.ready = false;
-    tx.numbers.clear();
-    tx.dirty.clear();
-}
-
 // Called only after checking the physical layout and page numbers.
 fn edit(tx: ChangeSet&, number: i64) -> u8[:] {
     let width = tx.db.page_size;
