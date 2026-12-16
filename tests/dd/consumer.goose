@@ -9,6 +9,11 @@ fn main() {
     var st = DdStorage {};
     if !storage_init(st, "fixture", false) { abort("init"); }
     var argv = args();
+    if argv.len == 34 && argv[1] == "routes" {
+        routes(st, argv[..]);
+        print("DONE ", state_shard_index("w", "b", "k"));
+        return;
+    }
     if argv.len == 3 && argv[1] == "kv" {
         kv_trace(st, argv[2]);
         print("DONE ", state_shard_index("w", "b", "k"));

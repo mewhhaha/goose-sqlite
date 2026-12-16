@@ -13,14 +13,14 @@ enum Step {
     UnlinkJournal, SyncDeleted, Release,
 }
 
-enum Io { Ok, Busy, Error, JournalPresent }
+enum Io { Ok, Busy, Error, JournalPresent, ActiveWriter }
 
 enum Outcome {
     Committed, Recovered, Busy, Rejected, Failed, RecoveryRequired, Uncertain,
 }
 
 fn lock_result(rc: Io) -> Outcome {
-    if rc == Io.Busy { return Outcome.Busy; }
+    if rc == Io.Busy || rc == Io.ActiveWriter { return Outcome.Busy; }
     if rc == Io.JournalPresent { return Outcome.RecoveryRequired; }
     return Outcome.Failed;
 }
@@ -139,12 +139,12 @@ fn recover<S>(s: S&) -> Outcome {
     return release(s, result);
 }
 
-// Read a pinned rollback snapshot under SHARED. Conservatively surface Busy
-// for an active RESERVED writer until a read-only inspect policy is provided.
+// Read a pinned rollback snapshot under SHARED. A RESERVED writer cannot
+// spill or commit while this connection owns the shared range.
 fn read_snapshot<S>(s: S&, out: u8[>..]&) -> Io {
     var rc = s.step(Step.Shared, 0, "");
     if rc == Io.Ok { rc = s.step(Step.Inspect, 0, ""); }
-    if rc == Io.Ok { rc = s.read_base(out); }
+    if rc == Io.Ok || rc == Io.ActiveWriter { rc = s.read_base(out); }
     if s.step(Step.Release, 0, "") != Io.Ok { rc = Io.Error; }
     if rc != Io.Ok { out.clear(); }
     return rc;

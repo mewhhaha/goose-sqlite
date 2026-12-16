@@ -73,7 +73,7 @@ fn inspect_files(f: Files&) -> sqlite::Io {
     if !current_name(f) { return sqlite::Io.Error; }
     let active = linux::lock_conflict(f.db, 0x40000001, 1);
     if active < 0 { return sqlite::Io.Error; }
-    if active > 0 { return sqlite::Io.Busy; }
+    if active > 0 { return sqlite::Io.ActiveWriter; }
     // Recovery must reopen the named journal under EXCLUSIVE.
     if f.undo.handle != 0 && linux::close(f.undo) < 0 { return sqlite::Io.Error; }
     var journal: u8[>..] = [];

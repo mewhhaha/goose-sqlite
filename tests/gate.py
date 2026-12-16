@@ -4,7 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group"}),
+    "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group all_shards reader_isolation"}),
     "linux": ("linux_io", {
         "TestLinuxIO": """commit batch batch_rollback stock_owners goose_owners kill_reopen interrupted_recovery
                           killed_stock_writer refusals kernel_faults""",
@@ -39,7 +39,7 @@ def flatten(suite):
 
 def main(gate):
     if gate == "replacement":
-        print("BLOCKED B1–B7 · no durable Goose DD backend, crash campaign or opt-in cutover.")
+        print("BLOCKED B1–B7 · partial rollback KV only, missing DD WAL, Memory, TTL, retry and full cutover.")
         return 2
     module, groups = REQUIRED[gate]
     required = {f"{module}.{group}.test_{name}" for group, names in groups.items()

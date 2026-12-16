@@ -67,3 +67,53 @@ class CandidateContract(unittest.TestCase):
         self.assertEqual(reopened["worker_kv"][0], (1,"w","b","k",b"after restart","text",0,10))
         for table in ["sqlite_schema", *oracle.TABLES[2:]]:
             self.assertEqual(reopened[table], expected[table])
+
+    def test_all_shards(self):
+        keys = []
+        for idx in range(32):
+            parts = (b"a", b"bc") if idx % 2 else (b"ab", b"c")
+            keys.append(next(f"δ{n}" for n in range(2000)
+                             if oracle.route(*parts, f"δ{n}".encode()) == idx))
+        self.close_stock()
+        candidate = self.root / "candidate"
+        candidate.mkdir()
+        self.root = self.root / "reference"
+        self.root.mkdir()
+        self.path = self.root / f"fixture/state/shard-{self.shard:02d}.db"
+        self.run_consumer("routes", *keys)
+        expected = [self.contents(self.handles[3+i]) for i in range(32)]
+        self.close_stock()
+
+        empty = subprocess.check_output([oracle.CLI, "create-shard"], timeout=5)
+        files = [candidate / f"shard-{i:02d}.db" for i in range(32)]
+        for path in files:
+            path.write_bytes(empty)
+        cmd = [oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "routes", *keys]
+        p = subprocess.run(cmd, cwd=candidate, capture_output=True, timeout=15)
+        self.assertEqual(p.returncode, 0, (p.stderr, p.stdout))
+        self.assertEqual(sorted(candidate.iterdir()), files)
+        for i, path in enumerate(files):
+            with closing(sqlite3.connect(path)) as actual:
+                self.assertEqual(self.contents(actual), expected[i])
+                self.assertEqual(actual.execute("SELECT key,value,version FROM worker_kv").fetchall(),
+                                 [(keys[i], keys[i].encode(), 1)])
+
+    def test_reader_isolation(self):
+        path = self.snapshot()
+        cmd = [oracle.ROOT / "out/kv-candidate", "--allow-files", ".", "--", "read"]
+
+        def read(code, value):
+            p = subprocess.run(cmd, cwd=path.parent, capture_output=True, timeout=5)
+            self.assertEqual(p.returncode, code, p.stderr)
+            self.assertEqual(p.stdout, value)
+
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE worker_kv SET value=?", (b"changed",))
+            read(0, b"latest")
+            db.commit()
+            read(0, b"changed")
+            db.execute("BEGIN EXCLUSIVE")
+            read(7, b"")
+            db.rollback()
+            read(0, b"changed")

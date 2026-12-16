@@ -23,3 +23,20 @@ fn kv_trace(st: DdStorage&, key: const u8[:]) {
         || val.len != 2 || val[0] != 255 || val[1] != 0 || enc[..] != "raw" { abort("group"); }
     if st.committed_commands != 5 || st.group_commits != 1 || st.shard_versions[idx] != 9 { abort("counters"); }
 }
+
+// Keys arrive in target-shard order from an independent SHA-256 implementation.
+// Include identities whose unframed concatenation would be ambiguous.
+fn routes(st: DdStorage&, argv: u8[:][:]) {
+    for idx in 32 {
+        let worker = if idx % 2 == 0 { "ab" } else { "a" };
+        let binding = if idx % 2 == 0 { "c" } else { "bc" };
+        let key = argv[idx+2];
+        if state_shard_index(worker, binding, key) != idx { abort("route"); }
+        if !state_kv_put(st, worker, binding, key, key, "text") { abort("write"); }
+        var val: u8[>..] = [];
+        var enc: u8[>..] = [];
+        if state_kv_get(st, worker, binding, key, val, enc) != 1
+            || val[..] != key || enc[..] != "text" { abort("read"); }
+    }
+    if st.committed_commands != 32 { abort("command count"); }
+}

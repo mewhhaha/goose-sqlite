@@ -85,6 +85,7 @@ class StockContract(unittest.TestCase):
         return db
 
     def run_consumer(self, *args):
+        all_shards = args[:1] == ("routes",)
         # Only this stock oracle receives SQL. The CLI receives a DELETE snapshot.
         with subprocess.Popen([ROOT / "out/dd-consumer", *args], cwd=self.root,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
@@ -122,9 +123,9 @@ class StockContract(unittest.TestCase):
             finally:
                 if p.poll() is None:
                     p.kill()
-        self.assertEqual(len(self.handles), 3)
+        self.assertEqual(len(self.handles), 34 if all_shards else 3)
         self.assertTrue(self.path.exists())
-        self.db = self.handles[3]
+        self.db = self.handles[3 + self.shard if all_shards else 3]
         self.assertEqual(self.db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
         self.assertEqual(self.db.execute("PRAGMA synchronous").fetchone(), (2,))
 
