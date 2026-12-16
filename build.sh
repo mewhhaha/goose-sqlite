@@ -47,3 +47,9 @@ build main.goose goose-sqlite "$@"
 build example.goose example "$@"
 build replay_example.goose replay-example "$@"
 build wal_example.goose wal-example "$@"
+
+# Exercise the public API at payload sizes beyond Linux's argv limit.
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cp -R sqlite sqlite.goose tests/writer_limits.goose "$stage"
+build "$stage/writer_limits.goose" writer-limits "$@"

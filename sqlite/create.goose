@@ -3,6 +3,7 @@ import binary;
 import std;
 import sqlite.record;
 
+const MAX_PAYLOAD: i64 = 16 * 1024 * 1024;
 const MAX_IMAGE: i64 = 128 * 1024 * 1024;
 const PAGE_SIZE: i64 = 4096;
 const LEAF_FULL: const u8[:] = "table leaf is full";
@@ -51,6 +52,17 @@ fn init_leaf(page: u8[:], h: i64) {
     put16(page, h + 5, PAGE_SIZE);
 }
 
+// SQLite file format §1.6. A table leaf keeps a prefix chosen to leave
+// whole overflow pages when possible. Each overflow page spends 4 bytes
+// on a link, including the final page whose link must be zero.
+fn local_size(usable: i64, size: i64) -> i64 {
+    let limit = usable - 35;
+    if size <= limit { return size; }
+    let minimum = (usable - 12) * 32 / 255 - 23;
+    let candidate = minimum + (size - minimum) % (usable - 4);
+    return if candidate <= limit { candidate } else { minimum };
+}
+
 // The pointer array grows forward and packed cells grow backward.
 fn insert_leaf(page: u8[:], h: i64, id: i64, record: const u8[:]) -> const u8[:] {
     return insert_leaf_at(page, h, id, record, binary::u16be(page, h + 3));
@@ -65,6 +77,10 @@ fn insert_leaf_at(page: u8[:], h: i64, id: i64, record: const u8[:], slot: i64) 
     var prefix: u8[>..] = [];
     write_varint(prefix, record.len);
     if !index { write_varint(prefix, id); }
+    return insert_encoded(page, h, slot, prefix[..], record);
+}
+
+fn insert_encoded(page: u8[:], h: i64, slot: i64, prefix: const u8[:], record: const u8[:]) -> const u8[:] {
     let count: i64 = binary::u16be(page, h + 3);
     let end: i64 = binary::u16be(page, h + 5);
     let start = end - prefix.len - record.len;
@@ -204,8 +220,29 @@ fn finish_tree(image: u8[>..]&, root_page: i64, nodes: Child[>..]&) -> const u8[
     if !table_interior(page_buffer(image[..], root_page), nodes[start..]) {
         return "invalid table root";
     }
-    put32(image[..], 28, image.len / PAGE_SIZE);
     return "";
+}
+
+// Reserve the entire chain before writing links. The record is scratch
+// space. Replace its copied suffix with the first overflow page number.
+// The leaf prefix still contains the full payload length across all pages.
+fn spill_record(image: u8[>..]&, record: u8[:]) -> i64 {
+    let local = local_size(PAGE_SIZE, record.len);
+    if local == record.len { return local; }
+    let capacity = PAGE_SIZE - 4;
+    let count = (record.len - local + capacity - 1) / capacity;
+    if count > (MAX_IMAGE - image.len) / PAGE_SIZE { return 0; }
+    let first = image.len / PAGE_SIZE + 1;
+    image.resize(image.len + count * PAGE_SIZE, 0);
+    for i in count {
+        let data = page_buffer(image[..], first+i);
+        if i+1 < count { put32(data, 0, first+i+1); }
+        let start = local + i*capacity;
+        let take = min(capacity, record.len-start);
+        copy_from(data[4..4+take], record[start..start+take]);
+    }
+    put32(record, local, first);
+    return local+4;
 }
 
 // Only a complete new image is published. Errors leave the caller's buffer intact.
@@ -219,10 +256,11 @@ fn create(entries: const Entry[:], out: u8[>..]&) -> const u8[:] {
     var leaf = 2;
     var nodes: Child[>..] = [];
     var record: u8[>..] = [];
+    var prefix: u8[>..] = [];
     for entry, i in entries {
         if i > 0 && entry.id <= entries[i - 1].id { return "ids must strictly increase"; }
-        if entry.label.len > PAGE_SIZE || entry.data.len > PAGE_SIZE {
-            return "record needs overflow pages";
+        if entry.label.len > MAX_PAYLOAD || entry.data.len > MAX_PAYLOAD {
+            return "record too large";
         }
         if !valid_utf8(entry.label) { return "invalid UTF-8 label"; }
         record.clear();
@@ -231,9 +269,16 @@ fn create(entries: const Entry[:], out: u8[>..]&) -> const u8[:] {
         write_varint(record, 13 + 2 * entry.label.len);
         write_varint(record, 12 + 2 * entry.data.len);
         record[0] = record.len as u8;
+        if record.len + entry.label.len + entry.data.len > MAX_PAYLOAD { return "record too large"; }
         record.append(entry.label);
         record.append(entry.data);
-        let problem = insert_leaf(page_buffer(image[..], leaf), 0, entry.id, record[..]);
+        prefix.clear();
+        write_varint(prefix, record.len);
+        write_varint(prefix, entry.id);
+        let used = spill_record(image, record[..]);
+        if used == 0 { return "image too large"; }
+        let slot = binary::u16be(page_buffer(image[..], leaf), 3);
+        let problem = insert_encoded(page_buffer(image[..], leaf), 0, slot, prefix[..], record[..used]);
         if problem.len == 0 { continue; }
         if problem != LEAF_FULL || i == 0 { return problem; }
         if leaf == 2 {
@@ -246,7 +291,7 @@ fn create(entries: const Entry[:], out: u8[>..]&) -> const u8[:] {
         leaf = append_page(image);
         if leaf == 0 { return "image too large"; }
         init_leaf(page_buffer(image[..], leaf), 0);
-        let why = insert_leaf(page_buffer(image[..], leaf), 0, entry.id, record[..]);
+        let why = insert_encoded(page_buffer(image[..], leaf), 0, 0, prefix[..], record[..used]);
         if why.len != 0 { return why; }
     }
     if nodes.len != 0 {
@@ -254,6 +299,7 @@ fn create(entries: const Entry[:], out: u8[>..]&) -> const u8[:] {
         let issue = finish_tree(image, 2, nodes);
         if issue.len != 0 { return issue; }
     }
+    put32(image[..], 28, image.len / PAGE_SIZE);
     out.append(image[..]);
     return "";
 }

@@ -48,7 +48,7 @@ sqlite3 -readonly "$tmp/new.db" 'PRAGMA integrity_check; SELECT id,label,hex(dat
 out/goose-sqlite rows entries < "$tmp/new.db"
 ```
 
-The expected result is `ok`, then `-7|雪|00FF` and `42|second|`. Page one contains the schema and page two remains the table root. Small images fit in two 4096-byte pages. Larger inputs allocate leaves and interior levels up to the 128 MiB image limit. Each record including its header is limited to 4061 bytes. Invalid input or insufficient space produces a nonzero exit and no image bytes. Command arguments cannot contain NULs and are visible to other processes on some systems. Use the library for binary or private inputs. Check the destination length and integrity before use since a failed redirect or interrupted pipe can leave incomplete data.
+The expected result is `ok`, then `-7|雪|00FF` and `42|second|`. Page one contains the schema and page two remains the table root. Small images fit in two 4096-byte pages. Larger inputs allocate leaves, interior levels and overflow pages up to the 128 MiB image limit. Records above 4061 bytes use overflow chains. The library accepts records of at most 16 MiB including the header. Command-line argument limits are smaller. Invalid input or insufficient space produces a nonzero exit and no image bytes. Command arguments cannot contain NULs and are visible to other processes on some systems. Use the library for binary or private inputs. Check the destination length and integrity before use since a failed redirect or interrupted pipe can leave incomplete data.
 
 ### Initialize a disposable DD shard
 
@@ -94,6 +94,6 @@ To build a fresh database, pass a slice of `sqlite::Entry` values to `sqlite::cr
 
 The design follows the [SQLite file format](https://sqlite.org/fileformat2.html) and takes inspiration from [Turso](https://github.com/tursodatabase/turso)'s independent implementation. Future work has separate acceptance criteria.
 
-1. **Interoperable writes.** Extend fresh images with overflow chains, then connect tree growth to rollback-safe page allocation and index maintenance.
+1. **Interoperable writes.** Connect the fresh writer’s tree and overflow encoders to rollback-safe page allocation and index maintenance.
 2. **Durability and concurrency.** Extend the existing rollback pager beyond fixed-size files. Move from frozen WAL frames to pinned reader snapshots, shared lock coordination and checkpoints. Inject interruptions around writes, syncs and checkpoints. Require coherent pre- or post-commit state and a clean SQLite integrity check after restart.
 3. **DD behavior.** Differentially test a scratch implementation against [DD storage](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose). Cover 32-shard routing, persisted version floors, monotonic conditional KV writes, tombstones, transactional memory conflicts, idempotent command replay and ordered outbox effects. Include restart, contention and rollback tests before considering integration.

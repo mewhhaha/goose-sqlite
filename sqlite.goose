@@ -4,8 +4,6 @@ import binary;
 import sqlite.record;
 import sqlite.create;
 
-const MAX_PAYLOAD: i64 = 16 * 1024 * 1024;
-
 const NO_CHANGES: i64[0] = [];
 
 struct Database {
@@ -132,17 +130,6 @@ fn start(c: Cursor&, number: i64) -> const u8[:] {
 
 fn schema(c: Cursor&) -> const u8[:] {
     return start(c, 1);
-}
-
-// SQLite file format §1.6. A table leaf keeps a prefix chosen to leave
-// whole overflow pages when possible. Each overflow page spends 4 bytes
-// on a link, including the final page whose link must be zero.
-fn local_size(usable: i64, size: i64) -> i64 {
-    let limit = usable - 35;
-    if size <= limit { return size; }
-    let minimum = (usable - 12) * 32 / 255 - 23;
-    let candidate = minimum + (size - minimum) % (usable - 4);
-    return if candidate <= limit { candidate } else { minimum };
 }
 
 fn read_leaf(c: Cursor&, cell: const u8[:], row: Row&) -> const u8[:] {

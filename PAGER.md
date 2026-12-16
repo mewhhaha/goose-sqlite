@@ -1,6 +1,6 @@
 # Pager and recovery design
 
-**Next slice.** Add standard overflow chains to fresh records. Before admitting growth on a live connection, journal the original length and test truncation on failed extension. Coordinate the WAL shared-memory contract through goose-linux. Keep the actual DD WAL adoption gate separate.
+**Next slice.** Use the original page count in a rollback journal to recover a partially extended file. Require explicit truncate, sync, interruption and stock reopen tests before connecting the fresh writer’s overflow and branch logic to live mutations. Coordinate the WAL shared-memory contract through goose-linux. Keep the actual DD WAL adoption gate separate.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 

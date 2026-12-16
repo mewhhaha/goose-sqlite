@@ -20,7 +20,7 @@ REQUIRED = {
         "TestPager": "kv_index_and_floor fragmented_index stock_round_trip stock_hot_journal_recovery stock_spill_replay bad_journal rejected_changes",
         "TestReader": """dd_and_all_serial_types page_sizes_and_wide_header overflow_boundaries
                          unsupported_images_and_values headers record_errors cycles_and_truncated_links""",
-        "TestWriter": """goose_to_sqlite_and_back sqlite_to_goose_to_new_image capacity interior_growth
+        "TestWriter": """goose_to_sqlite_and_back sqlite_to_goose_to_new_image capacity interior_growth write_overflow writer_limits
                          invalid_arguments_emit_no_image""",
     }),
     "reference": ("dd_oracle", {

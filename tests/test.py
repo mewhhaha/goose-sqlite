@@ -1,5 +1,7 @@
 """Differential checks against the stock SQLite shell, using only temp databases."""
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -243,11 +245,55 @@ class TestWriter(unittest.TestCase):
         self.create("serial.db", [(n, "a"*n, bytes(n)) for n in (0, 57, 58, 60, 61, 127, 128)])
         # Five header bytes + 4056 text bytes = maximum local payload (4096 - 35).
         self.create("limit.db", [(0, "x"*4056, b"")])
-        self.reject("record needs overflow", "0", "x"*4057, "")
+        self.create("spill.db", [(0, "x"*4057, b"")], pages=3)
         # 8 header bytes, 128 8-byte rows, 340 9-byte rows and 4 extra text bytes.
         full = [(n, "abcd" if n == 0 else "", b"") for n in range(468)]
         self.create("packed.db", full)
         self.create("split.db", full+[(468,"",b"")], pages=4)
+
+    def test_writer_limits(self):
+        # The API probe rejects one byte over the record limit and an
+        # oversized image before producing the maximum legal record.
+        path = self.directory / "maximum.db"
+        with path.open("xb") as f:
+            subprocess.run([ROOT/"out/writer-limits"],stdout=f,check=True,timeout=30)
+        self.assertEqual(query(path, "PRAGMA integrity_check;"), [{"integrity_check":"ok"}])
+        self.assertEqual(query(path, "SELECT sum(payload) AS size FROM dbstat WHERE name='entries';"),
+                         [{"size":2**24}])
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+            rows = db.execute("SELECT id,label,data FROM entries").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][:2], (0,""))
+        self.assertTrue(rows[0][2] == b"\x00" + b"\xa5"*(2**24-9) + b"\xff",
+                        "blob changed across overflow pages")
+
+    def test_write_overflow(self):
+        # Let stock SQLite choose the local prefix, page count and final
+        # fragment independently. For these lengths the header is five bytes.
+        shape = """SELECT pagetype,payload FROM dbstat WHERE name='entries'
+                   ORDER BY path;"""
+        for size in (4061, 4062, 4580, 4581, 4582, 8153, 8154, 8189):
+            with self.subTest(payload=size):
+                stock = self.directory / f"stock-{size}.db"
+                label = "a"*(size-5)
+                sqlite(stock, f"""PRAGMA page_size=4096; {self.schema};
+                                INSERT INTO entries VALUES(-1,'{label}',x'');""")
+                layout = query(stock, shape)
+                self.assertEqual(sum(r["payload"] for r in layout), size)
+                fresh = self.create(f"fresh-{size}.db", [(-1,label,b"")], pages=1+len(layout))
+                self.assertEqual(query(fresh,shape), layout)
+        # Spills occur before a split, on the row that causes it and after it.
+        # Use nonuniform bytes so duplicate or swapped fragments cannot pass.
+        rows = [(i,"雪"*100,bytes((j*17+i)%251 for j in range(29900))) for i in range(10)]
+        # Each 30207-byte record keeps 1563 bytes and spills seven full pages.
+        path = self.create("mixed.db",rows,pages=1+1+5+70)
+        self.assertEqual(query(path, """SELECT count(*) AS n FROM dbstat
+                                          WHERE name='entries' AND pagetype='overflow';"""), [{"n":70}])
+        sqlite(path, """DELETE FROM entries WHERE id=3;
+                       UPDATE entries SET data=x'00' WHERE id=0;
+                       INSERT INTO entries VALUES(20,'stock',zeroblob(48000));""")
+        self.check_image(path,[(0,rows[0][1],b"\x00")]+rows[1:3]+rows[4:]+[(20,"stock",bytes(48000))])
+        self.reject("ids must strictly increase","1","z"*25000,"","1","bad","")
 
     def test_interior_growth(self):
         # One large local record per leaf. The 274th child forces a second
