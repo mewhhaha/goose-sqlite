@@ -1,5 +1,5 @@
-// SQLite file format §4. Operate only on immutable, matched copies. A live
-// view also needs the WAL index, locking and a pinned reader end mark.
+// SQLite file format §4. Inputs are immutable matched copies, a pinned
+// snapshot or files protected by exclusive recovery locks.
 namespace sqlite;
 import sqlite;
 import std;
@@ -33,7 +33,7 @@ fn matches_sum(sum: WalSum, data: const u8[:], offset: i64) -> bool {
     return binary::u32be(data, offset) == sum.a && binary::u32be(data, offset+4) == sum.b;
 }
 
-fn scan_wal(log: const u8[:], boundary: WalBoundary&) -> const u8[:] {
+fn scan_wal(log: const u8[:], boundary: WalBoundary&, recovery: bool = false) -> const u8[:] {
     if log.len < 32 || log.len > MAX_IMAGE { return "invalid WAL length"; }
     let magic = binary::u32be(log, 0);
     if (magic != 0x377f0682 && magic != 0x377f0683) || binary::u32be(log, 4) != 3007000 {
@@ -52,9 +52,13 @@ fn scan_wal(log: const u8[:], boundary: WalBoundary&) -> const u8[:] {
         if frame[8..16] != log[16..24] { break; }
         accumulate(sum, frame[..8]);
         accumulate(sum, frame[24..]);
-        if !matches_sum(sum, frame, 16) { return "WAL frame checksum"; }
+        if !matches_sum(sum, frame, 16) {
+            if recovery { break; }
+            return "WAL frame checksum";
+        }
         let n: i64 = binary::u32be(frame, 0);
         let pages: i64 = binary::u32be(frame, 4);
+        if recovery && n == 0 { break; }
         if n < 1 || n > MAX_IMAGE / width || pages > MAX_IMAGE / width {
             return "WAL page outside supported range";
         }
@@ -73,10 +77,10 @@ fn scan_wal(log: const u8[:], boundary: WalBoundary&) -> const u8[:] {
 
 // Copy only through the last commit. Multiple versions of a page can appear
 // in a single log. Never consult a later transaction for missing base pages.
-fn wal_snapshot(base: const u8[:], log: const u8[:], out: u8[>..]&, end: WalBoundary&) -> const u8[:] {
+fn wal_snapshot(base: const u8[:], log: const u8[:], out: u8[>..]&, end: WalBoundary&, recovery: bool = false) -> const u8[:] {
     if out.len != 0 || base.len < 100 || base.len > MAX_IMAGE || base[..16] != "SQLite format 3\0"
         || base[18] != 2 || base[19] != 2 { return "expected immutable WAL database copy"; }
-    let err = scan_wal(log, end);
+    let err = scan_wal(log, end, recovery);
     if err.len != 0 { return err; }
     let raw: i64 = binary::u16be(base, 16);
     let width = if raw == 1 { 65536 } else { raw };

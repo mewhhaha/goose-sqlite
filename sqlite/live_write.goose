@@ -2,7 +2,7 @@
 // x64 and powersafe overwrite as on the default SQLite unix VFS.
 namespace pager_linux;
 import sqlite.live_wal;
-import sqlite.wal_append;
+import sqlite.wal_index;
 import sqlite.transaction;
 import linux.file;
 import linux.lock;
@@ -12,48 +12,12 @@ import std;
 
 const WAL_WRITE: i64 = 120;
 
-fn native32(buf: u8[:], offset: i64, value: i64) {
-    for j in 4 { buf[offset+j] = (value >> (8*j)) as! u8; }
-}
-
-fn next_header(old: const u8[:], frames: const u8[:], header: u8[:]) {
-    copy_from(header, old);
-    let last = frames[frames.len-sqlite::FRAME_SIZE..];
-    let change: i64 = binary::u32le(old, 8);
-    native32(header, 8, change+1);
-    native32(header, 16, binary::u32le(old,16) + frames.len/sqlite::FRAME_SIZE);
-    native32(header, 20, binary::u32be(last,4));
-    native32(header, 24, binary::u32be(last,16));
-    native32(header, 28, binary::u32be(last,20));
-    var sum = sqlite::WalSum { big: false, .. };
-    sqlite::accumulate(sum, header[..40]);
-    native32(header, 40, sum.a);
-    native32(header, 44, sum.b);
-}
-
-// Canonical index for a clean generation. Requiring unused slots to be zero
-// refuses rollback debris, interrupted publication and stale tail entries.
-fn index_entry(buf: u8[:], frame: i64, page: i64) -> i64 {
-    native32(buf,136+4*(frame-1),page);
-    var slot = (page*383) % 8192;
-    for probe in frame {
-        let pos = 16384+2*slot;
-        if binary::u16le(buf,pos) == 0 {
-            buf[pos] = frame as! u8;
-            buf[pos+1] = (frame >> 8) as! u8;
-            return pos;
-        }
-        slot = (slot+1) % 8192;
-    }
-    return -1;
-}
-
 fn clean_index(r: const WalReader&, log: const u8[:], buf: u8[:]) -> bool {
     let count: i64 = binary::u32le(r.header[..],16);
     if count < 1 || count > sqlite::FIRST_REGION_FRAMES { return false; }
     for i in count {
         let page = binary::u32be(log,32+i*sqlite::FRAME_SIZE);
-        if index_entry(buf,i+1,page) < 0 { return false; }
+        if sqlite::index_entry(buf,i+1,page) < 0 { return false; }
     }
     for i in 34..8192 {
         if linux::load_acquire(r.region,i*4) != binary::u32le(buf,i*4) { return false; }
@@ -70,7 +34,7 @@ fn publish_word(r: const WalReader&, offset: i64, word: u32) -> bool {
 // aligned x64 release store replaces an empty u16 and preserves the adjacent
 // u16 exactly. Stock readers can only observe an old or new complete lane.
 fn publish_entry(r: const WalReader&, buf: u8[:], frame: i64, page: u32) -> bool {
-    let pos = index_entry(buf,frame,page);
+    let pos = sqlite::index_entry(buf,frame,page);
     if pos < 0 { return false; }
     let aligned = pos - pos%4;
     let word = binary::u32le(buf,aligned);
@@ -116,7 +80,7 @@ fn append_locked<S>(r: const WalReader&, expected: i64, op: sqlite::Mutation,
 fn publish_frames<S>(r: const WalReader&, mx: i64, start: i64, frames: const u8[:],
                      buf: u8[:], observer: S&) -> sqlite::Outcome {
     var header: u8[48] = [0; 48];
-    next_header(r.header[..],frames[..],header[..]);
+    sqlite::next_header(r.header[..],frames[..],header[..]);
     let count = frames.len/sqlite::FRAME_SIZE;
     observer.phase("locked",0);
     for i in count {

@@ -297,3 +297,13 @@ Both profiles require `tests/gate.py wal-write`. [The Linux test executable](tes
 A complete commit can be recoverable before publication. A surviving stock connection can still read the previous revision. A torn header pair can require recovery. The tests leave the WAL intact, reject further Goose appends to ambiguous tails, kill the last owner and have stock recover before allowing new writes. A competing stock writer or clean last close could discard an unpublished tail. Reconcile before resuming. These process-interruption results do not certify media durability.
 
 A write or release error after append begins is uncertain. Never infer rollback from a missing acknowledgment. The application cannot yet resolve that uncertainty through Goose. Live append is a low-level fixture operation. DD workers, Memory groups through WAL, first-owner recovery, automatic retry, checkpoint, reset and device durability remain outside this gate.
+
+## Recovery scan · partial B2 and B6
+
+Both direct profiles run `tests/gate.py wal-recover`. [The recovery scanner](sqlite/wal_index.goose) consumes a matched base and WAL, independently of existing SHM. It follows [SQLite WAL recovery](https://sqlite.org/walformat.html#recovery). A bad frame checksum, zero page number, different salt or incomplete frame ends the scan. Never resume after an invalid frame. The strict frozen reader retains its error on checksum failure. For a 4096-byte generation with at least one commit and at most 4062 physical frames, construct the native little-endian index through all valid frames, including uncommitted ones. Use the last commit alone for visibility, page count and header checksum seed. Set nBackfill to zero and nBackfillAttempted to mxFrame. A bad WAL header, unsupported geometry, missing growth pages or shrink fails closed.
+
+[The oracle](tests/wal_recover.py) opens a second copy without SHM in pinned SQLite 3.46.1. Each successful scan requires byte equality across the whole 32 KiB reconstructed region, typed rows and rowids from all DD tables, schema, indexed lookup and integrity. The scan executable only emits bytes.
+
+- **test_boundaries** truncates each header and payload in both checksum orders, including complete but uncommitted frames.
+- **test_malformed** damages a stock WAL followed by another commit, including checksum-correct zero page numbers. No later transaction may become visible.
+- **test_reject** requires no result for incomplete or damaged WAL headers, no commits or physical region overflow.

@@ -20,6 +20,7 @@ fn main() {
     var argv = args();
     let op = sqlite::Mutation { identity: sqlite::Key { worker: "w", binding: "b", key: "73" },
                                 value: "a\0b", encoding: "binary", .. };
+    if argv.len == 2 && argv[1] == "scan" { scan(); return; }
     if argv.len == 2 && argv[1] == "encode" { encode(op); return; }
     if argv.len == 5 && argv[1] == "disposable" { live(argv[2],argv[3],argv[4],op); return; }
     exit(2);
@@ -51,4 +52,15 @@ fn live(name: const u8[:], floor: const u8[:], stop: const u8[:], op: sqlite::Mu
     if result == sqlite::Outcome.Busy { exit(7); }
     if result == sqlite::Outcome.RecoveryRequired { exit(9); }
     exit(6);
+}
+
+fn scan() {
+    var base: u8[>..] = [];
+    var log: u8[>..] = [];
+    var image: u8[>..] = [];
+    var region: u8[>..] = [];
+    if !read_file("database.copy",base) || !read_file("wal.copy",log)
+        || sqlite::recover_index(base[..],log[..],image,region).len != 0 { exit(3); }
+    write_stdout(region[..]);
+    write_stdout(image[..]);
 }
