@@ -268,5 +268,98 @@ class TestWriter(unittest.TestCase):
             self.reject("ids must strictly increase", "0", "ok", "", second, "bad", "")
 
 
+class TestPager(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "shard.db"
+        self.base = subprocess.check_output([CLI, "create-shard"], timeout=5)
+
+    def stage(self, image, floor, *fields, error=None, output="image"):
+        p = subprocess.run([CLI, "stage-kv", output, str(floor), *fields],
+                           input=image, capture_output=True, timeout=5)
+        if error is not None:
+            self.assertGreater(p.returncode, 0)
+            self.assertEqual(p.stdout, b"")
+            self.assertIn(error.encode(), p.stderr)
+            return
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr, b"")
+        return p.stdout
+
+    def verify(self, image, floor):
+        self.path.write_bytes(image)
+        self.assertEqual(query(self.path, "PRAGMA integrity_check;"), [{"integrity_check": "ok"}])
+        self.assertEqual(query(self.path, "SELECT version FROM state_floor;"), [{"version": floor}])
+        self.assertEqual(self.path.read_bytes(), image)
+
+    def test_kv_index_and_floor(self):
+        image = self.base
+        identities = [("w","b","z"), ("w","b","a"), ("w","b","雪"), ("w","a","b"),
+                      ("a","b","c"), ("w","b","aa"), ("w","b","A"), ("w","b","")]
+        identities.extend(("w","b",f"{i:03d}") for i in reversed(range(35)))
+        for n, identity in enumerate(identities):
+            new = self.stage(image, n, *identity, "raw", "00FF")
+            self.assertEqual(new[4*4096:], image[4*4096:])
+            self.assertEqual(int.from_bytes(new[24:28], "big"), n + 2)
+            self.assertEqual(new[24:28], new[92:96])
+            image = new
+        n = len(identities)
+        self.verify(image, n)
+        rows = query(self.path, """SELECT rowid,worker,binding,key FROM worker_kv
+                     INDEXED BY sqlite_autoindex_worker_kv_1 ORDER BY worker,binding,key""")
+        self.assertEqual([(r["worker"], r["binding"], r["key"], r["rowid"]) for r in rows],
+                         sorted((*k, i+1) for i, k in enumerate(identities)))
+        tombstone = self.stage(image, n, *identities[0])
+        self.verify(tombstone, n+1)
+        self.assertEqual(tombstone[3*4096:], image[3*4096:])
+        self.assertEqual(query(self.path, """SELECT rowid,deleted,encoding,typeof(value) AS t,
+                         hex(value) AS v,version FROM worker_kv WHERE key='z'"""),
+                         [dict(rowid=1, deleted=1, encoding="json", t="blob", v="", version=n+1)])
+        updated = self.stage(tombstone, n+1, *identities[0], "bytes", "AB00FF")
+        self.verify(updated, n+2)
+        self.assertEqual(query(self.path, """SELECT rowid,deleted,hex(value) AS v,version
+                         FROM worker_kv WHERE key='z'"""),
+                         [dict(rowid=1, deleted=0, v="AB00FF", version=n+2)])
+
+    def test_stock_round_trip(self):
+        self.path.write_bytes(self.base)
+        for width in (7, 15, 23, 31, 47, 62):
+            floor = 2**width - 1
+            sqlite(self.path, f"""BEGIN IMMEDIATE;
+                UPDATE state_floor SET version={floor};
+                INSERT OR REPLACE INTO worker_kv(rowid,worker,binding,key,value,encoding,deleted,version)
+                VALUES({floor},'w','b','other',X'00','blob',0,{floor});
+                COMMIT;""")
+            base = self.path.read_bytes()
+            image = self.stage(base, floor, "w","b","k","text","6162")
+            self.assertEqual(self.path.read_bytes(), base)
+            self.verify(image, floor + 1)
+            self.assertEqual(query(self.path, "SELECT version FROM worker_kv WHERE key='k';"),
+                             [{"version": floor + 1}])
+            sqlite(self.path, "UPDATE worker_kv SET value=X'CD' WHERE key='k';")
+            read = subprocess.check_output([CLI, "rows", "worker_kv"], input=self.path.read_bytes())
+            row, = [json.loads(s) for s in read.splitlines() if json.loads(s)["values"][2] == "k"]
+            self.assertEqual(row["values"], ["w","b","k",blob("CD"),"text",0,floor+1])
+
+    def test_rejected_changes(self):
+        self.stage(self.base, 1, "w","b","k", error="stale floor")
+        # The row fits on page 3, but its PK needs overflow on page 4.
+        self.stage(self.base, 0, "w","b","x"*1000,"text","01", error="overflow")
+        image = self.stage(self.base, 0, "w","b","z","text","ff")
+        bad = bytearray(image)
+        bad[4*4096 - 1] ^= 1
+        self.stage(bad, 1, "w","b","k", error="inconsistent KV index")
+        self.path.write_bytes(image)
+        sqlite(self.path, "UPDATE state_floor SET version=0;")
+        self.stage(self.path.read_bytes(), 0, "w","b","k", error="invalid KV record")
+        sqlite(self.path, "INSERT INTO memory_meta VALUES('w','b','k',9,1);")
+        self.stage(self.path.read_bytes(), 0, "w","b","k", error="floor behind Memory")
+        sqlite(self.path, "UPDATE state_floor SET version=9223372036854775807;")
+        self.stage(self.path.read_bytes(), 2**63-1, "w","b","k", error="version exhausted")
+        sqlite(self.path, "CREATE TRIGGER extra AFTER INSERT ON worker_kv BEGIN SELECT 1; END;")
+        self.stage(self.path.read_bytes(), 0, "w","b","k", error="unsupported shard layout")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

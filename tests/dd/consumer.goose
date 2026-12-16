@@ -7,9 +7,17 @@ import dd_crypto;
 fn main() {
     var st = DdStorage {};
     if !storage_init(st, "fixture", false) { abort("init"); }
-    if arg_count() == 2 {
+    if arg_count() >= 2 {
         var saved: u8[>..] = [];
         var encoding: u8[>..] = [];
+        if arg_count() == 3 {
+            var key: u8[>..] = [];
+            arg(2, key);
+            if state_kv_get(st, "w", "b", key[..], saved, encoding) != 1
+                || saved.len != 2 || saved[0] != 255 || saved[1] != 0 || encoding[..] != "raw" { abort("staged record"); }
+            saved.clear();
+            encoding.clear();
+        }
         if state_kv_get(st, "w", "b", "k", saved, encoding) != 1 || saved[..] != "latest" {
             abort("reopen kv");
         }

@@ -54,7 +54,21 @@ The expected result is `ok`, then `-7|雪|00FF` and `42|second|`. The image cons
 
 `out/goose-sqlite create-shard` takes no arguments and writes a fresh 49,152-byte image on stdout. Use the same fresh-path and noclobber precautions. It initializes DD's six state tables, five empty primary-key index roots and `state_floor(1,0)`. To call this from Goose, add `import sqlite.dd;` and call `sqlite::create_shard(out)` with an empty builder.
 
-The pinned DD reference harness compares every schema row, then runs DD's synchronous storage operations using stock SQLite on the generated image. Stock SQLite owns all later writes, index maintenance, WAL handling and restart behavior. This initializer does not replace a running DD database.
+The pinned DD reference harness compares every schema row, then runs DD's synchronous storage operations using stock SQLite on the generated image. Stock SQLite owns the live file, index maintenance, WAL handling and restart behavior in this test. This initializer does not replace a running DD database.
+
+### Stage a single KV change offline
+
+The command below runs entirely on a synthetic image. It prepares a changed snapshot on stdout. It never opens an existing database file.
+
+```sh
+out/goose-sqlite create-shard |
+  out/goose-sqlite stage-kv image 0 w b k raw 00ff |
+  out/goose-sqlite rows worker_kv
+```
+
+The arguments after `image` are the expected state floor, worker, binding, key, encoding and hexadecimal value. Omit both encoding and value to stage a DD tombstone. The caller selects the correct shard. A successful operation increments the floor once, preserves an existing rowid or inserts a new composite primary key, and updates the generation. The floor precondition detects a mismatched snapshot only. It cannot serialize concurrent writers.
+
+Only use complete, independently integrity-checked disposable snapshots with the fixed layout in [SPEC.md](SPEC.md). Live publication, locking and durability remain blocked. See the [pager design](PAGER.md).
 
 ## Embed in Goose
 

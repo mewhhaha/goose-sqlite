@@ -5,13 +5,14 @@ import unittest
 
 REQUIRED = {
     "offline": ("test", {
+        "TestPager": "kv_index_and_floor stock_round_trip rejected_changes",
         "TestReader": """dd_and_all_serial_types page_sizes_and_wide_header overflow_boundaries
                          unsupported_images_and_values headers record_errors cycles_and_truncated_links""",
         "TestWriter": """goose_to_sqlite_and_back sqlite_to_goose_to_new_image capacity
                          invalid_arguments_emit_no_image""",
     }),
     "reference": ("dd_oracle", {
-        "StockContract": """dd_operations goose_shard_reopen backup_snapshot busy_rollback_and_retry
+        "StockContract": """dd_operations goose_shard_reopen stage_stock_shard backup_snapshot busy_rollback_and_retry
                             process_kill_and_legacy_reopen""",
     }),
 }

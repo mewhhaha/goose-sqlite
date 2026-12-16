@@ -47,10 +47,12 @@ fn init_leaf(page: u8[:], h: i64) {
 
 // The pointer array grows forward and packed cells grow backward.
 fn insert_leaf(page: u8[:], h: i64, id: i64, record: const u8[:]) -> const u8[:] {
-    if record.len > PAGE_SIZE - 35 { return "record needs overflow pages"; }
+    let index = page[h] == 10;
+    let limit = if index { (PAGE_SIZE - 12) * 64 / 255 - 23 } else { PAGE_SIZE - 35 };
+    if record.len > limit { return "record needs overflow pages"; }
     var prefix: u8[>..] = [];
     write_varint(prefix, record.len);
-    write_varint(prefix, id);
+    if !index { write_varint(prefix, id); }
     let count: i64 = binary::u16be(page, h + 3);
     let end: i64 = binary::u16be(page, h + 5);
     let start = end - prefix.len - record.len;

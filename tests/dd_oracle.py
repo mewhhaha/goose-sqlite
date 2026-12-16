@@ -209,6 +209,37 @@ class StockContract(unittest.TestCase):
                 expected.append({"rowid": key, "values": values})
             self.assertEqual(got, expected, name)
 
+    def test_stage_stock_shard(self):
+        # Input schema, indexes, content and page packing are all stock-generated.
+        source = self.root / "stock.db"
+        with closing(sqlite3.connect(source, isolation_level=None)) as dest:
+            self.db.backup(dest)
+            self.assertEqual(dest.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+        before = source.read_bytes()
+        key = next(str(i) for i in range(1000) if route(b"w", b"b", str(i).encode()) == self.shard)
+        cmd = [CLI, "stage-kv", "image", "4", "w", "b", key, "raw", "ff00"]
+        p = subprocess.run(cmd, input=before, capture_output=True, timeout=5)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(source.read_bytes(), before)
+        self.assertEqual(p.stdout[4*4096:], before[4*4096:])
+        for conn in self.handles.values():
+            conn.close()
+        self.handles.clear()
+        self.root = self.root / "candidate"
+        self.path = self.root / f"fixture/state/shard-{self.shard:02d}.db"
+        self.path.parent.mkdir(parents=True)
+        with self.path.open("xb") as f:
+            f.write(p.stdout)
+        with closing(sqlite3.connect(self.path)) as staged:
+            self.assertEqual(staged.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(staged.execute("SELECT * FROM state_floor").fetchall(), [(1,5)])
+            self.assertEqual(staged.execute("""SELECT value,version FROM worker_kv
+                             WHERE worker='w' AND binding='b' AND key=?""", (key,)).fetchall(),
+                             [(b"\xff\x00", 5)])
+        self.run_consumer("reopen", key)
+        self.assertEqual(self.db.execute("SELECT * FROM state_floor").fetchall(), [(1,6)])
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
     def test_busy_rollback_and_retry(self):
         other = self.connect(self.path)
         self.db.execute("BEGIN IMMEDIATE")

@@ -1,5 +1,6 @@
 import sqlite;
 import sqlite.dd;
+import sqlite.kv;
 import os;
 import std;
 import json;
@@ -31,14 +32,9 @@ fn create_image() -> const u8[:] {
         let id, ok = parse_int(argv[i]);
         if !ok { return "invalid signed 64-bit id"; }
         let hex = argv[i + 2];
-        if hex.len % 2 != 0 { return "expected an even number of hex digits"; }
         let start = blobs.len;
-        for j in 0..(hex.len / 2) {
-            let hi = parse_digit(hex[j * 2], 16);
-            let lo = parse_digit(hex[j * 2 + 1], 16);
-            if hi < 0 || lo < 0 { return "invalid hex digit"; }
-            blobs.push((16 * hi + lo) as u8);
-        }
+        let problem = decode_hex(hex, blobs);
+        if problem.len != 0 { return problem; }
         entries.push(sqlite::Entry { id: id, label: argv[i + 1], data: blobs[start..] });
         i += 3;
     }
@@ -48,10 +44,52 @@ fn create_image() -> const u8[:] {
     return err;
 }
 
+fn decode_hex(hex: const u8[:], blobs: u8[>..]&) -> const u8[:] {
+    if hex.len % 2 != 0 { return "expected an even number of hex digits"; }
+    for j in 0..(hex.len / 2) {
+        let hi = parse_digit(hex[j * 2], 16);
+        let lo = parse_digit(hex[j * 2 + 1], 16);
+        if hi < 0 || lo < 0 { return "invalid hex digit"; }
+        blobs.push((16 * hi + lo) as u8);
+    }
+    return "";
+}
+
+fn stage() -> const u8[:] {
+    var argv = args();
+    if (argv.len != 9 && argv.len != 7) || argv[2] != "image" {
+        return "usage: goose-sqlite stage-kv image FLOOR WORKER BINDING KEY [ENCODING HEX]";
+    }
+    let expected, ok = parse_int(argv[3]);
+    if !ok { return "invalid floor"; }
+    var value: u8[>..] = [];
+    if argv.len == 9 {
+        let why = decode_hex(argv[8], value);
+        if why.len != 0 { return why; }
+    }
+    let op = sqlite::Mutation {
+        identity: sqlite::Key { worker: argv[4], binding: argv[5], key: argv[6] },
+        value: value[..], encoding: if argv.len == 7 { "json" } else { argv[7] },
+        deleted: argv.len == 7,
+    };
+    var image: u8[>..] = [];
+    while image.len <= 49152 && read_stdin(image, 65536) {}
+    let db, err = sqlite::open(image[..]);
+    if err.len != 0 { return err; }
+    var tx = sqlite::ChangeSet { db: db, .. };
+    let issue = sqlite::stage_kv(tx, expected, op);
+    if issue.len != 0 { return issue; }
+    var out: u8[>..] = [];
+    let problem = sqlite::snapshot(tx, out);
+    if problem.len == 0 { write_stdout(out[..]); }
+    return problem;
+}
+
 fn run() -> const u8[:] {
     var cmd: u8[>..] = [];
     var name: u8[>..] = [];
     if arg_count() >= 2 { arg(1, cmd); }
+    if cmd[..] == "stage-kv" { return stage(); }
     if cmd[..] == "create-shard" && arg_count() == 2 {
         var shard: u8[>..] = [];
         let problem = sqlite::create_shard(shard);
@@ -61,7 +99,7 @@ fn run() -> const u8[:] {
     if cmd[..] == "create" { return create_image(); }
     if cmd[..] == "rows" && arg_count() == 3 { arg(2, name); }
     else if cmd[..] != "schema" || arg_count() != 2 {
-        return "usage: goose-sqlite schema | rows TABLE | create [ID LABEL HEX]... | create-shard";
+        return "usage: goose-sqlite schema | rows TABLE | create [ID LABEL HEX]... | create-shard | stage-kv";
     }
     var image: u8[>..] = [];
     while image.len <= sqlite::MAX_IMAGE && read_stdin(image, 65536) {}
