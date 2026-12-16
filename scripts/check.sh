@@ -10,6 +10,7 @@ case "${1:-release}" in
 esac
 ./build.sh "${flags[@]}"
 source scripts/reference.sh
+timeout 90 /usr/bin/python3 -B tests/pager_probe.py
 timeout 90 /usr/bin/python3 -B tests/gate.py offline
 echo "PASS · Gate A offline images"
 ./scripts/dd.sh "$opt"

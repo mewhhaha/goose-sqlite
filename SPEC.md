@@ -70,3 +70,5 @@ The independent `./scripts/check.sh replacement` gate exits **2 (blocked)**. It 
 | Release | 37.489 | 20.426 | 6.509 | 0.425 | 88,034 / 179,128 |
 
 The scan uses the 588,288-byte test fixture and checks 4,001 output lines (782,826 bytes here). Creation uses 100 ascending keys, five-byte labels and two-byte blobs, producing 8,192 bytes. These figures include serialization and are independent of the DD reference process.
+
+The [pager plan and direct backend probes](PAGER.md) define the host capability boundary for B5–B7. Both CI profiles check the blocker diagnostics.

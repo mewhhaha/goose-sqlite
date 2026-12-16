@@ -1,0 +1,26 @@
+# Pager and recovery design
+
+**Next slice.** Stage a bounded DD KV transaction in private changed pages. Validate the input snapshot, physical schema and existing key index. Update the floor, table, composite index and header together. Prove independently that SQLite can consume the result and roll back partial page application using an ordinary SQLite rollback journal. Keep the caller's original bytes untouched. An offline result cannot acknowledge a durable commit.
+
+**Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
+
+## Host boundary
+
+Run `./build.sh && /usr/bin/python3 tests/pager_probe.py` on Linux x86-64. The pinned direct AOT host admits the granted-directory whole-file and entropy control. It rejects the standard library range-read import. The remaining probes deliberately request proposed imports missing from this standard library. An expected rejection records the current blocker only. A changed diagnostic or successful admission requires a new behavioral test. The probe does not establish what other host APIs or future versions support.
+
+A production adapter must provide these operations under an explicit directory grant.
+
+- Open existing or create exclusively, retain a stable handle, identify the same underlying file, stat size and sector characteristics, close and report errors. Coordinate process-local descriptors so closing one does not silently release another connection's locks.
+- Positional reads and writes on that handle, with 64-bit offsets, exact byte counts, short-I/O handling, truncate, file sync, directory sync and unlink. Propagate interrupted operations, disk-full, permission and I/O failures separately. Never acknowledge an uncertain sync.
+- Nonblocking shared/exclusive/unlock and reserved-lock query on SQLite byte ranges, compatible with stock POSIX locking. Distinguish busy from I/O errors. The pinned [DD adapter](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/sqlite/host.goose) uses a 500 ms SQLite timeout, up to eight attempts and 5 ms times the retry number. Do not retry constraint failures.
+- For WAL, map and synchronize the shared index and its locks, or explicitly reject WAL. DD opens WAL with synchronous FULL. Rollback-mode interoperability alone cannot meet that contract.
+
+## Commit and recovery ordering
+
+Follow [SQLite transactions](https://sqlite.org/lang_transaction.html), [locking](https://sqlite.org/lockingv3.html), [atomic commit](https://sqlite.org/atomiccommit.html) and the [rollback journal format](https://sqlite.org/fileformat2.html#the_rollback_journal).
+
+1. Under SHARED, test for a hot journal, including whether another writer owns RESERVED. For recovery acquire PENDING then EXCLUSIVE without taking RESERVED. Validate the journal, replay preimages, restore the original length, sync the database, finalize the journal durably and downgrade. Never treat a live writer as a crashed one.
+2. Acquire RESERVED for a write transaction, pin the committed generation and stage private changes. Keep one original image per dirtied page and include page one. Abort before publication on conflicts or capacity failures.
+3. Create the journal exclusively beside the database. Write an initially invalid header, then original pages and their checksums. Sync records before publishing a valid sector-aligned header and count. Sync the journal and required directory metadata before touching the database. Cover every page sharing a written sector.
+4. Acquire PENDING then EXCLUSIVE, revalidate the base, write changed pages and sync. Commit by finalizing the journal under the lock, including directory durability for DELETE mode. Only acknowledge after successful durability barriers. On uncertainty retain recovery evidence, invalidate the cache and reopen under recovery rules.
+5. Test every interruption point, including partial sectors, disk-full, lock loss and failed sync, then prove legacy SQLite reopen, integrity, isolation and pre/post state. Separate process-kill tests from power-loss simulation. Require the [DD replacement gate](SPEC.md) before consumer use.
