@@ -12,10 +12,11 @@ A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DDâ
 
 ## DD read measurements
 
-The [cold shard experiment](SHARD_OPEN.md) cut first-request WAL
-validation from 426 scans to 106 at 33 frames. Median first response
-rose from 73.31 to 81.04 ms in release. The extra identity checks
-outweighed the savings. The experiment remains disabled by default.
+The [first-shard metadata comparison](SHARD_IDENTITY.md) reduced
+a 33-frame release cold list from 85.23 to 73.38 ms against the
+[earlier opt-in unit](SHARD_OPEN.md). Ordinary Goose took 75.25 ms,
+stock DD 41.19 ms. Ordinary Goose still used less first-request CPU
+at one frame and slightly less at 33. Reader retention remains opt-in.
 
 The [matched DD server comparison](PERFORMANCE.md) runs the same
 requests on stock DD and two registered Goose builds. The [readiness

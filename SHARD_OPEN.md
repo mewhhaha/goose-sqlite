@@ -1,5 +1,7 @@
 # Cold DD lists and reader ownership
 
+See the [follow-up measurements](SHARD_IDENTITY.md) for the consolidated checks.
+
 **Keep ordinary DD on 7951dc8 with list scope off.** The staged shard
 unit removed 320 redundant WAL scans. Median first response still rose
 from 73.31 to 81.04 ms in release with 33 frames. Stock took 41.25 ms.

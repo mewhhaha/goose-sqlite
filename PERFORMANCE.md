@@ -1,5 +1,9 @@
 # Matched DD read costs
 
+The [consolidated metadata trial](SHARD_IDENTITY.md) compares four
+servers and splits descriptor checks into open, fstat and close.
+The initial reader unit still requires a staged DD call site.
+
 See the [first-shard follow-up](SHARD_OPEN.md) for the 7951dc8
 control, stock and staged read unit across checkpointed, one-frame
 and 33-frame WALs. It includes fresh-process response time, group CPU,
