@@ -138,6 +138,37 @@ fn finish_batch(box: Inbox&, stamps: const Stamp[:], known: bool, results: Deliv
     return true;
 }
 
+// Each successful group has one length-prefixed response per admitted
+// command, including disconnected lanes. DD uses UINT32_MAX for rejection.
+// Validate the entire envelope before releasing any observer or pin.
+// Only pass a negative token for a confirmed rollback. Worker loss is
+// uncertain and must instead retire the generation through finish_batch.
+fn finish_memory(box: Inbox&, stamps: const Stamp[:], token: i64, rows: const u8[:],
+                 results: Delivery[:], ends: i64[:]) -> bool {
+    if stamps.len < 2 || stamps.len != box.running || stamps.len != ends.len
+        || stamps.len > 8 || rows.len > 49152 { return false; }
+    let first = stamps[0].serial;
+    if first <= 0 || first > 9223372036854775806 || (token != first && token != -2-first) { return false; }
+    var parsed = [0;8];
+    var offset = 0;
+    for stamp,i in stamps {
+        if !current(box,stamp) || !box.slots[stamp.lane].memory || !box.slots[stamp.lane].write { return false; }
+        if token < 0 { continue; }
+        if rows.len-offset < 4 { return false; }
+        let n = (rows[offset] as i64) + (rows[offset+1] as i64)*256
+            + (rows[offset+2] as i64)*65536 + (rows[offset+3] as i64)*16777216;
+        offset += 4;
+        if n != 4294967295 {
+            if n > rows.len-offset { return false; }
+            offset += n;
+        }
+        parsed[i] = offset;
+    }
+    if offset != rows.len || !finish_batch(box,stamps,true,results) { return false; }
+    for i in stamps.len { ends[i] = parsed[i]; }
+    return true;
+}
+
 fn finish(box: Inbox&, stamp: Stamp, known: bool) -> Delivery {
     let one = [stamp];
     var results = [Delivery.Stale];

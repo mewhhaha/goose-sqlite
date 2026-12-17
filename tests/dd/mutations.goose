@@ -120,8 +120,9 @@ fn mutation_test(fd: i64,mode: const u8[:]) {
     if cancelled { assert(lanes::cancel(box,stamps[2]) == lanes::Cancel.Draining); }
     assert(sql_memory_try_pin(db) == 0 && sql_version(obs) < 0);
     var receipts = [lanes::Delivery.Stale;8];
-    assert(lanes::finish_batch(box,stamps[..],true,receipts[..count]));
-    assert(!lanes::finish_batch(box,stamps[..],true,receipts[..count]));
+    var ends = [0;8];
+    assert(lanes::finish_memory(box,stamps[..],done,rows[..],receipts[..count],ends[..count]));
+    assert(!lanes::finish_memory(box,stamps[..],done,rows[..],receipts[..count],ends[..count]));
     assert(sql_version(obs) == initial+(if memory.committed > 0 { 1 } else { 0 }));
     assert(sql_memory_try_pin(db) == 1 && sql_memory_unpin(db) == 0);
     if done < 0 {
@@ -136,10 +137,7 @@ fn mutation_test(fd: i64,mode: const u8[:]) {
     var delivered: u8[>..] = [];
     var off = 0;
     for i in count {
-        assert(rows.len-off >= 4);
-        let n = get_u32_le(rows,off) as i64;
-        let end = off+4+(if n == 4294967295 { 0 } else { n });
-        assert(end <= rows.len);
+        let end = ends[i];
         if cancelled && (i == 0 || i == 2) {
             assert(receipts[i] == lanes::Delivery.Discard);
         } else {
