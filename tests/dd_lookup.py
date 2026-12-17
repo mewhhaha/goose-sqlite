@@ -13,6 +13,7 @@ from dd_list_phases import change, sample, timers
 
 
 HEADER="version frames trial sample total slots attach prepare other_open prefix catalog revision_fetch walk rows guards rest directory pairs checksum frame_io allocation finish page_io tick frames_seen"
+MAPPED="a3d5210cbdfe34379e6bf662a6e49d72831fa40e"
 VERSIONS=("49ee0bf243a5e6a03477c6629fd8f677055c97a0","ac15047c98fdc3693814cd568d420e1efd9f605b")
 
 
@@ -65,10 +66,15 @@ def instrument(app):
 
 def report(header,rows):
     assert header==HEADER
+    rows=list(rows)
+    candidate=rows[32].split()[0]
+    assert candidate in (VERSIONS[1],MAPPED)
+    versions=(VERSIONS[0],candidate)
+    rows=iter(rows)
     for frames in (33,1,0):
-        samples={(v,first):[] for v in VERSIONS for first in (True,False)}
+        samples={(v,first):[] for v in versions for first in (True,False)}
         for t in range(6):
-            for v in VERSIONS[::1 if t%2==0 else -1]:
+            for v in versions[::1 if t%2==0 else -1]:
                 for j in range(32):
                     rev,n,trial,i,*values=next(rows).split()
                     assert (rev,int(n),int(trial),int(i))==(v,frames,t,j)

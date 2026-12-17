@@ -6,13 +6,13 @@ from statistics import median
 import sys
 from tempfile import TemporaryDirectory
 
-from dd_boot_report import OPEN, LOOKUP, quantiles, times
+from dd_boot_report import OPEN, LOOKUP, MAPPED, quantiles, times
 
 STOCK="38ab9ebcaff9c8696d4026b0a59167ed4518f2dcd498faa689808e5cb3a86179"
 
 
 def verified_pair(profile,control,candidate):
-    return ((control,candidate)==LOOKUP[profile] or
+    return ((control,candidate) in (LOOKUP[profile],MAPPED[profile]) or
             (control==OPEN[profile][0] and candidate in OPEN[profile][1:]))
 
 

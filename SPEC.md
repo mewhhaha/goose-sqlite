@@ -1667,3 +1667,14 @@ separate. Measure CPU, elapsed time, run queue delay and faults on the
 same diagnostic request. Use 24 diagnostic starts for zero and one
 frame and six for 33. The checker verifies executable hashes, trial
 order, stable task membership, sample cardinality and logical I/O parity.
+
+For the guarded implementation use `DD_LIST_PHASES=mapped` and
+`DD_MATCHED_READS=mapped`. Both commands pin `49ee0bf` and
+`a3d5210`. Keep the earlier `lookup` comparison reproducible.
+Use the same stock DD executable, bootstrap sequence, copy schedule
+and timing columns for both experiments. Additionally, repeat 20
+pairs of ordinary Goose starts per short-WAL length and profile with
+`tests/dd_short_wal.py`. The two Goose versions must have identical
+base and WAL access counts and bytes in each primary comparison.
+Measure short-WAL latency independently even though the guard retains
+the original directory algorithm there.
