@@ -1738,3 +1738,11 @@ comparison uses the same order, binary checks, CPU and PSS diagnostics
 and repeated zero/one-frame trials as the earlier mapped comparison.
 The raw tag `lookup` identifies the candidate executable in this common
 harness. Compact lookup is disabled for ordinary calls at this pin.
+
+For the [full startup report](SHARD_STARTUP.md), also require
+`tests/dd_short_wal.py --retained` at 33 frames with the same two
+Goose binaries. Use 20 fresh pairs, reverse provider order in
+balanced blocks and check the complete list, retained reader and
+stock integrity on every copy. Reject a wrong binary or a missing,
+reordered or incomplete trial. Keep these wall samples distinct
+from the separate three-provider CPU and PSS runs.

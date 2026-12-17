@@ -111,6 +111,9 @@ if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
         if [[ $DD_MATCHED_READS == catalog || $DD_MATCHED_READS == mapped || $DD_MATCHED_READS == lookup ]]; then comparison=--lookup; fi
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$comparison" "$stock" "$stage/$baseline" "$stage/$rev"
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_short_wal.py" "$stock" "$stage/$baseline" "$stage/$rev"
+        if [[ $DD_MATCHED_READS == catalog ]]; then
+            PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_short_wal.py" --retained "$stock" "$stage/$baseline" "$stage/$rev"
+        fi
         exit 0
     fi
     if [[ $DD_MATCHED_READS == bootstrap ]]; then

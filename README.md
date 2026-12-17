@@ -12,6 +12,17 @@ A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DDâ
 
 ## DD read measurements
 
+**Stock DD still wins cold.** [Direct shard schema checks](SHARD_STARTUP.md)
+at `b1a7b82` cut release median startup schema work from 9.29 to
+4.71 ms on 32 closed stock shards. With no retained WAL the first
+HTTP list improved from 88.27 to **75.78 ms** against stock's
+65.09 ms. The warm median was **4.42 ms** versus 9.35 ms for stock.
+The cold median improvement held in 18 of 20 release repeat pairs.
+Fast zero-frame and release one-frame repeat cold p95 still regressed.
+Both profiles retain the original full WAL directory for ordinary calls.
+
+### Earlier experiments
+
 The [mapped WAL lookup](MAPPED_LOOKUP.md) at `a3d5210` reduced
 private lookup work from 3.12 to 1.86 ms on the first 33-frame list.
 **Stock DD still wins cold.** Release first p50 / p95 was
@@ -21,8 +32,6 @@ The fast build lost ground to the previous Goose build at 33 frames.
 Short WALs keep their original index. Cold p95 still rose at zero
 and one frame in both profiles in the 20-pair repeat. This build
 remains experimental.
-
-### Earlier experiments
 
 The [all-length comparison](LOOKUP_COSTS.md) at `ac15047` found
 lower private lookup costs with identical read counts. Short-WAL
