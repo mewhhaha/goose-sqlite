@@ -53,12 +53,13 @@ fn append_frames(tx: const ChangeSet&, prefix: const u8[:], out: u8[>..]&) -> co
     return "";
 }
 
-fn kv_frames(image: const u8[:], prefix: const u8[:], expected: i64, op: Mutation,
+fn batch_frames(image: const u8[:], prefix: const u8[:], batch: Batch,
              out: u8[>..]&) -> const u8[:] {
     let db, err = parse_header(image, true);
     if err.len != 0 { return err; }
     var tx = ChangeSet { db: db, .. };
-    let issue = stage_kv(tx, expected, op);
+    var reserved: i64 = 0;
+    let issue = stage_batch(tx, batch, reserved);
     if issue.len != 0 { return issue; }
     return append_frames(tx, prefix, out);
 }

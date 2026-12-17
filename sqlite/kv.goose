@@ -26,12 +26,15 @@ struct Batch {
     ops: const Mutation[:],
     floor: i64,
     exact: bool = false,
+    // DD can coalesce adjacent mutations while reserving every revision.
+    // Positions are one-based offsets from the pre-reservation floor.
+    positions: const i64[:] = NO_CHANGES[..],
 }
 
 fn stage_kv(tx: ChangeSet&, expected: i64, op: Mutation) -> const u8[:] {
     let ops = [op];
     var reserved = 0;
-    return stage_batch(tx, Batch { ops: ops[..], floor: expected, exact: true }, reserved);
+    return stage_batch(tx, Batch { ops: ops[..], floor: expected, exact: true, .. }, reserved);
 }
 
 fn stage_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
@@ -54,8 +57,17 @@ fn validate_mutation(op: Mutation) -> const u8[:] {
 
 fn prepare_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
     if batch.ops.len == 0 || batch.ops.len > 256 { return "invalid batch size"; }
+    var count = batch.ops.len;
+    if batch.positions.len != 0 {
+        if batch.positions.len != count { return "wrong revision count"; }
+        count = 0;
+        for position in batch.positions {
+            if position <= count || position > 256 { return "invalid revision order"; }
+            count = position;
+        }
+    }
     var base = 0;
-    let err = reserve_versions(tx, batch.floor, batch.ops.len, batch.exact, base);
+    let err = reserve_versions(tx, batch.floor, count, batch.exact, base);
     if err.len != 0 { return err; }
     var changes = Revisions {};
     var record: u8[>..] = [];
@@ -63,11 +75,12 @@ fn prepare_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
         let invalid = validate_mutation(op);
         if invalid.len != 0 { return invalid; }
         record.clear();
-        kv_record(record, op, base + i + 1);
+        let position = if batch.positions.len == 0 { i + 1 } else { batch.positions[i] };
+        kv_record(record, op, base + position);
         if !append_change(changes, record[..], Action.Upsert) { return "record needs overflow pages"; }
     }
     let issue = stage_rows(tx, 3, changes, base);
-    if issue.len == 0 { reserved = base + batch.ops.len; }
+    if issue.len == 0 { reserved = base + count; }
     return issue;
 }
 

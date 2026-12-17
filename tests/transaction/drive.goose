@@ -121,7 +121,7 @@ fn main() {
     let op = sqlite::Mutation { identity: sqlite::Key { worker: "w", binding: "b", key: "k" },
         value: "candidate", encoding: "text", .. };
     let ops = [op];
-    let batch = sqlite::Batch { ops: ops[..], floor: 0, exact: true };
+    let batch = sqlite::Batch { ops: ops[..], floor: 0, exact: true, .. };
     var committed = -1;
     let rc = if argv[1] == "recover" { sqlite::recover(disk) }
         else { sqlite::commit_batch(disk, batch, 123456, committed) };

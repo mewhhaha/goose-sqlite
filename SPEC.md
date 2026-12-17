@@ -454,3 +454,7 @@ The database stays unchanged during append. The original stock owner handles gro
 | TestGrowthPassive.test_zero, test_partial, test_race | Slot zero blocks all database growth. Hold readers across a partial page, retry and verify integrity. Let a stock writer commit between WAL sync and growth. Publish only the captured backfill without adjusting length to a racing end. |
 
 The strict frozen-copy reader still refuses unaligned files. For live pinned reads or recovery only, a trailing page fragment in an initialized 4096-byte-page base can be ignored when the committed log supplies page one, the entire damaged page and every missing page through the logical end. No shrink, initial database creation through checkpoint, general page reclamation or device durability claim. The replacement command remains blocked.
+
+### DD revision positions in the shared WAL encoder
+
+DD's scheduler reserves a revision for every request and may emit only the last upsert of an uninterrupted run on one key. `sqlite::Batch` accepts ordered one-based positions up to 256. The final position determines the reservation length. Empty positions retain consecutive numbering. The same stage_batch, page builder and frame checksum code service rollback, live WAL and first-generation WAL operations. TestAppend.test_positions compares gaps, a cached floor above the persisted floor and the upper bound against independent stock transactions. Zero, negative, reversed, duplicate and oversized positions must produce no frames.

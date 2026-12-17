@@ -55,7 +55,7 @@ fn main() {
         sqlite::Mutation { identity: a, value: last, encoding: "text", .. },
     ];
     let batch = if argv[2] == "put" {
-        sqlite::Batch { ops: ops[..], floor: 0, exact: true }
+        sqlite::Batch { ops: ops[..], floor: 0, exact: true, .. }
     } else { sqlite::Batch { ops: group[..], floor: 7, .. } };
     var committed = -1;
     let rc = if argv[2] == "recover" { sqlite::recover(s) }

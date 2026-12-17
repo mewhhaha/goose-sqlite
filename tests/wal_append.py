@@ -77,12 +77,12 @@ class Fixture(unittest.TestCase):
         self.assertEqual(recover(self.base, self.prefix), self.old)
         self.new = recover(self.base, self.prefix, True)
 
-    def encode(self, prefix, refuse=False):
+    def encode(self, prefix, refuse=False, args=("encode",)):
         root = self.ref.root
         base, log = root/"database.copy", root/"wal.copy"
         base.write_bytes(self.base)
         log.write_bytes(prefix)
-        p = subprocess.run([*CMD, "encode"], cwd=root, capture_output=True, timeout=10)
+        p = subprocess.run([*CMD, *args], cwd=root, capture_output=True, timeout=10)
         self.assertEqual((p.returncode,p.stderr), (3 if refuse else 0,b""))
         self.assertEqual((base.read_bytes(),log.read_bytes()), (self.base,prefix))
         self.assertEqual(len(p.stdout), 0 if refuse else 4*STEP)
@@ -117,3 +117,20 @@ class TestAppend(Fixture):
         damaged = bytearray(self.prefix)
         damaged[-1] ^= 1
         self.encode(damaged,True)
+
+    def test_positions(self):
+        for a,b in [(0,1),(1,1),(3,2),(1,257),(-1,4)]:
+            self.encode(self.prefix,True,("positions",str(a),str(b)))
+        for a,b in [(1,2),(2,5),(128,256)]:
+            suffix = self.encode(self.prefix,False,("positions",str(a),str(b)))
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp)/"stock.db"
+                path.write_bytes(self.base)
+                path.with_suffix(".db-wal").write_bytes(self.prefix)
+                with closing(sqlite3.connect(path)) as stock:
+                    stock.execute("UPDATE state_floor SET version=MAX(version,7)+?",(b,))
+                    stock.execute("INSERT INTO worker_kv VALUES ('w','b','73',x'610062','binary',0,?)",(7+a,))
+                    stock.execute("UPDATE worker_kv SET value=x'',encoding='json',deleted=1,version=? "
+                                  "WHERE worker='w' AND binding='b' AND key='k'",(7+b,))
+                    stock.commit()
+                    self.assertEqual(recover(self.base,self.prefix+suffix),state(stock))

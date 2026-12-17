@@ -8,7 +8,7 @@ import sqlite.wal_append;
 import std;
 import os;
 
-fn encode(op: sqlite::Mutation) {
+fn encode(batch: sqlite::Batch) {
     var base: u8[>..] = [];
     var log: u8[>..] = [];
     var image: u8[>..] = [];
@@ -16,7 +16,7 @@ fn encode(op: sqlite::Mutation) {
     var end = sqlite::WalBoundary {};
     if !read_file("database.copy", base) || !read_file("wal.copy", log)
         || sqlite::wal_snapshot(base[..], log[..], image, end).len != 0
-        || sqlite::kv_frames(image[..], log[..], 4, op, suffix).len != 0 { exit(3); }
+        || sqlite::batch_frames(image[..], log[..], batch, suffix).len != 0 { exit(3); }
     write_stdout(suffix[..]);
 }
 
@@ -29,7 +29,21 @@ fn main() {
     if argv.len == 4 && (argv[1] == "recover" || argv[1] == "checkpoint") { recover(argv[2],argv[3],argv[1] == "checkpoint"); return; }
     if argv.len == 2 && argv[1] == "layout" { layout(); return; }
     if argv.len == 2 && argv[1] == "scan" { scan(); return; }
-    if argv.len == 2 && argv[1] == "encode" { encode(op); return; }
+    if argv.len == 2 && argv[1] == "encode" {
+        let ops = [op];
+        encode(sqlite::Batch { ops: ops[..], floor: 4, exact: true, .. });
+        return;
+    }
+    if argv.len == 4 && argv[1] == "positions" {
+        let a, ok = parse_int(argv[2]);
+        let b, valid = parse_int(argv[3]);
+        if !ok || !valid { exit(2); }
+        let positions = [a,b];
+        let ops = [op,sqlite::Mutation { identity: sqlite::Key { worker: "w", binding: "b", key: "k" },
+                                         value: "", encoding: "json", deleted: true }];
+        encode(sqlite::Batch { ops: ops[..], floor: 7, positions: positions[..], .. });
+        return;
+    }
     if argv.len == 5 && argv[1] == "disposable-put" {
         var payload: u8[>..] = [];
         while payload.len <= 4096 && read_stdin(payload,4097) {}

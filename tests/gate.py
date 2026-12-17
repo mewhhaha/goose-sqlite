@@ -22,7 +22,7 @@ REQUIRED = {
     "wal-checkpoint": ("wal_checkpoint", {"TestCheckpoint": "full reset busy reject cuts faults"}),
     "wal-recover": ("wal_recover", {"TestScan": "boundaries first_prefixes malformed reject regions", "TestRebuild": "lease tails ownership interrupt writer_crash"}),
     "wal-write": ("wal_write", {"TestWrite": "publish stale region kill io short directory"}),
-    "wal-append": ("wal_append", {"TestAppend": "recovery refuse"}),
+    "wal-append": ("wal_append", {"TestAppend": "recovery refuse positions"}),
     "wal-reader": ("wal_live", {"TestLiveReader": "dd_checkpoint killed_reader spill detached assign allocated_checkpoint assignment_faults assignment_race database_only zero_busy zero_race zero_damage"}),
     "wal-copy": ("wal", {"TestWal": "prefixes reuse damage opposite_endian dd_spill"}),
     "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group index_trace group group_outer_failure cache cache_cut cache_renewal memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade pending_window mixed_writers"}),
