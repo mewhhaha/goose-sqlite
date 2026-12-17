@@ -13,18 +13,7 @@ import unittest
 import dd_oracle
 
 
-class TestLiveReader(unittest.TestCase):
-    def setUp(self):
-        self.ref = dd_oracle.StockContract()
-        self.addCleanup(self.ref.doCleanups)
-        self.ref.setUp()
-        self.path = self.ref.path
-        self.db = self.ref.db
-        self.db.execute("PRAGMA busy_timeout=0")
-        self.db.execute("PRAGMA wal_autocheckpoint=0")
-        self.cmd = [dd_oracle.ROOT/"out/wal-read", "--allow-files", ".", "--",
-                    "disposable", self.path.name]
-
+class PinChecks:
     def capture(self, db):
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
         return {t: db.execute(f"SELECT rowid,* FROM {t} ORDER BY rowid").fetchall()
@@ -62,6 +51,19 @@ class TestLiveReader(unittest.TestCase):
                            capture_output=True, timeout=5)
         self.assertEqual((p.returncode,p.stdout,p.stderr),
                          (7,b"",b"busy\n") if busy else (3,b"",b"refused\n"))
+
+
+class TestLiveReader(PinChecks, unittest.TestCase):
+    def setUp(self):
+        self.ref = dd_oracle.StockContract()
+        self.addCleanup(self.ref.doCleanups)
+        self.ref.setUp()
+        self.path = self.ref.path
+        self.db = self.ref.db
+        self.db.execute("PRAGMA busy_timeout=0")
+        self.db.execute("PRAGMA wal_autocheckpoint=0")
+        self.cmd = [dd_oracle.ROOT/"out/wal-read", "--allow-files", ".", "--",
+                    "disposable", self.path.name]
 
     def test_dd_checkpoint(self):
         original = self.capture(self.db)

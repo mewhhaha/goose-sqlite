@@ -1,4 +1,4 @@
-// Single-region WAL append. Assumes a durable existing WAL pathname, Linux
+// Bounded multi-region WAL append. Assumes a durable existing WAL pathname, Linux
 // x64 and powersafe overwrite as on the default SQLite unix VFS.
 namespace pager_linux;
 import sqlite.live_wal;
@@ -15,7 +15,7 @@ const WAL_WRITE: i64 = 120;
 
 fn clean_index(r: const WalReader&, log: const u8[:], buf: u8[:]) -> bool {
     let count: i64 = binary::u32le(r.header[..],16);
-    if count < 1 || count > sqlite::FIRST_REGION_FRAMES { return false; }
+    if count < 1 || count > sqlite::LIVE_FRAMES { return false; }
     if !sqlite::build_lookup(log,count,buf) { return false; }
     return lookup_matches(r,buf);
 }
@@ -37,14 +37,15 @@ fn publish_word(r: const WalReader&, offset: i64, word: u32) -> bool {
 // u16 exactly. Stock readers can only observe an old or new complete lane.
 fn publish_entry(r: const WalReader&, buf: u8[:], frame: i64, page: u32) -> bool {
     let addr = sqlite::frame_address(frame);
-    if addr.region != 0 { return false; }
-    let pos = sqlite::index_entry(buf,addr,page);
+    let off = addr.region*SHM_SIZE;
+    if off+SHM_SIZE > buf.len { return false; }
+    let pos = sqlite::index_entry(buf[off..off+SHM_SIZE],addr,page);
     if pos < 0 { return false; }
-    let aligned = pos - pos%4;
+    let aligned = off + pos - pos%4;
     let word = binary::u32le(buf,aligned);
     let before: i64 = word;
-    if linux::load_acquire(r.region,aligned) != before - (addr.local_frame << ((pos-aligned)*8)) { return false; }
-    return publish_word(r,addr.page_offset,page) && publish_word(r,aligned,word);
+    if linux::load_acquire(r.region,aligned) != before - (addr.local_frame << ((pos%4)*8)) { return false; }
+    return publish_word(r,off+addr.page_offset,page) && publish_word(r,aligned,word);
 }
 
 fn publish_header<S>(r: const WalReader&, header: const u8[:], offset: i64, observer: S&) -> bool {
@@ -57,13 +58,13 @@ fn publish_header<S>(r: const WalReader&, header: const u8[:], offset: i64, obse
     return true;
 }
 
-fn append_locked<S>(r: const WalReader&, dir: const linux::Directory&, expected: i64, op: sqlite::Mutation,
+fn append_locked<S>(r: WalReader&, dir: const linux::Directory&, expected: i64, op: sqlite::Mutation,
                     observer: S&) -> sqlite::Outcome {
     let mx: i64 = binary::u32le(r.header[..],16);
     if !confirm_slot(r) { return sqlite::Outcome.Busy; }
     if mx == 0 { return begin_generation(r,dir,expected,op,observer); }
     let backfill = linux::load_acquire(r.region,96);
-    if mx >= sqlite::FIRST_REGION_FRAMES || backfill < 0 || backfill >= mx
+    if mx >= sqlite::LIVE_FRAMES || backfill < 0 || backfill >= mx
         || linux::load_acquire(r.region,128) < backfill {
         return sqlite::Outcome.Rejected;
     }
@@ -72,14 +73,27 @@ fn append_locked<S>(r: const WalReader&, dir: const linux::Directory&, expected:
     var prefix: u8[>..] = [];
     var frames: u8[>..] = [];
     var buf: u8[>..] = [];
-    buf.resize(SHM_SIZE,0);
-    if !read_pinned(r,image,prefix,true) || !clean_index(r,prefix[..],buf[..]) {
+    if !read_pinned(r,image,prefix,true) {
         return sqlite::Outcome.RecoveryRequired;
     }
     if sqlite::kv_frames(image[..],prefix[..],expected,op,frames).len != 0 {
         return sqlite::Outcome.Rejected;
     }
-    if mx + frames.len/sqlite::FRAME_SIZE > sqlite::FIRST_REGION_FRAMES { return sqlite::Outcome.Rejected; }
+    let last = mx + frames.len/sqlite::FRAME_SIZE;
+    if last > sqlite::LIVE_FRAMES { return sqlite::Outcome.Rejected; }
+    let active = sqlite::index_bytes(mx);
+    buf.resize(sqlite::index_bytes(last),0);
+    if !map_index(r,buf.len,true,observer) { return sqlite::Outcome.Failed; }
+    if !confirm_slot(r) || !clean_index(r,prefix[..],buf[..active]) {
+        return sqlite::Outcome.RecoveryRequired;
+    }
+    // Old index capacity survives TRUNCATE. Only clear newly entered
+    // regions. No pinned reader can address a frame beyond mx.
+    if active < buf.len {
+        if !clear_words(r,active,buf.len) { return sqlite::Outcome.Failed; }
+        linux::shared_barrier();
+        observer.phase("cleared",0);
+    }
     observer.phase("locked",0);
     return publish_frames(r,mx,prefix.len,frames[..],buf[..],observer);
 }
@@ -179,8 +193,16 @@ fn exact_length(r: const WalReader&, mx: i64) -> bool {
 // in either case. A failed first attempt may have left a recoverable commit.
 fn empty_extent(r: const WalReader&) -> bool {
     var info = linux::FileStat {};
-    return linux::stat(r.shm,info) == 0 && info.size == SHM_SIZE
+    return linux::stat(r.shm,info) == 0 && info.size >= SHM_SIZE
+        && info.size <= sqlite::LIVE_INDEX_LIMIT && info.size%4096 == 0
         && linux::stat(r.log,info) == 0 && info.size == 0;
+}
+
+fn clear_words(r: const WalReader&, start: i64, stop: i64) -> bool {
+    for i in (start/4)..(stop/4) {
+        if !publish_word(r,i*4,0) { return false; }
+    }
+    return true;
 }
 
 fn clear_generation<S>(r: const WalReader&,observer: S&) -> bool {
@@ -189,10 +211,9 @@ fn clear_generation<S>(r: const WalReader&,observer: S&) -> bool {
         let mark = linux::load_acquire(r.region,100+4*slot);
         if mark != 0 && mark != 0xffffffff { return false; }
     }
-    for i in 34..8192 {
-        if !publish_word(r,i*4,0) { return false; }
-        if i == 4095 { observer.phase("directory",0); }
-    }
+    if !clear_words(r,sqlite::DIRECTORY_START,16384) { return false; }
+    observer.phase("directory",0);
+    if !clear_words(r,16384,SHM_SIZE) { return false; }
     linux::shared_barrier();
     return true;
 }

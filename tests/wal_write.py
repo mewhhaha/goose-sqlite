@@ -139,12 +139,11 @@ class TestWrite(Cold):
         self.assertEqual(state(self.db)["state_floor"][0][-1],5)
         full = raw(self.wal)
         self.assertEqual(raw(self.shm)[136:],directory(full))
-        self.finish(self.launch(floor=5),3)
-        self.assertEqual(raw(self.wal),full)
         self.db.execute("UPDATE state_floor SET version=6")
         self.assertEqual(self.wal.stat().st_size,32+4063*STEP)
-        self.finish(self.launch(floor=6),3)
-        self.assertEqual(state(self.db)["state_floor"][0][-1],6)
+        self.finish(self.launch(floor=6))
+        self.assertEqual(state(self.db)["state_floor"][0][-1],7)
+        self.assertEqual(raw(self.wal)[:len(full)],full)
 
     def test_kill(self):
         suffix = self.encode(self.prefix)

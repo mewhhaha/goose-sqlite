@@ -138,14 +138,14 @@ class Cold(Fixture):
         if stale is not None:
             self.shm.write_bytes(stale)
 
-    def start(self,stop="-",mode="recover",trace=None,inject=None):
+    def start(self,stop="-",mode="recover",trace=None,inject=None,floor=4):
         cmd = [*CMD,mode,self.path.name]
         if mode == "disposable":
-            cmd.append("4")
+            cmd.append(str(floor))
         cmd.append(stop)
         if trace:
             fault = ["-e","inject="+inject] if inject else []
-            cmd = ["strace","-qq","-yy","-o",trace,"-e","trace=fcntl,fsync,pwrite64,ftruncate",
+            cmd = ["strace","-qq","-yy","-o",trace,"-e","trace=fcntl,fsync,pwrite64,ftruncate,mmap",
                    *fault,*cmd]
         p = subprocess.Popen(cmd,cwd=self.path.parent,stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE,stderr=subprocess.PIPE)
