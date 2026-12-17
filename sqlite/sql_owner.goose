@@ -709,6 +709,56 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
     return 1;
 }
 
+// Linux x64 stat layout and open flags match linux.file. Read each
+// fresh descriptor and its still-open peer exactly once. The first
+// 16 bytes encode st_dev and st_ino. Never lend a descriptor or retain
+// these observations across a statement, including a failed close.
+fn named_sample(dir: const linux::Directory&, path: const u8[:], original: const linux::File&, raw: u8[:]) -> bool {
+    if dir.handle <= 0 || !linux::leaf(path) || original.handle <= 0 || raw.len != 144 { return false; }
+    let fd = linux::open_at(path,dir.handle-1,0x20800); // O_RDONLY | O_NOFOLLOW | O_NONBLOCK
+    if fd < 0 { return false; }
+    var f = linux::File { handle: fd+1 };
+    var fresh: u8[144] = [0;144];
+    let ok = linux::read_at_op(fresh[..],fd,0,3) == fresh.len
+        && (binary::u32le(fresh[..],24)&0xf000) == 0x8000
+        && linux::read_at_op(raw,original.handle-1,0,3) == raw.len
+        && (binary::u32le(raw,24)&0xf000) == 0x8000 && fresh[..16] == raw[..16];
+    return linux::close(f) == 0 && ok;
+}
+
+// Keep name failure (fatal) distinct from a publication miss (repin).
+// All three files are reopened under the same directory and guards as
+// names_match. Only the startup experiment uses the consolidated checks.
+fn sample_names(c: const Connection&, db: u8[:], wal: u8[:]) -> bool {
+    let name = c.name[..c.name_len];
+    if !pager_linux::journal_absent(c.dir,name) || !named_sample(c.dir,name,c.reader.db,db) { return false; }
+    var path: u8[255] = [0;255];
+    copy_from(path[..name.len],name);
+    copy_from(path[name.len..name.len+4],"-wal");
+    if !named_sample(c.dir,path[..name.len+4],c.reader.log,wal) { return false; }
+    copy_from(path[name.len..name.len+4],"-shm");
+    var shm: u8[144] = [0;144];
+    return named_sample(c.dir,path[..name.len+4],c.reader.shm,shm[..]);
+}
+
+fn guarded_restore(c: const Connection&, w: pager_linux::Window&) -> bool, bool {
+    if startup_db == 0 {
+        let named = names_match(c);
+        return named, named && pager_linux::restore_prefix(c.prefix,w,c.reader);
+    }
+    var db: u8[144] = [0;144];
+    var wal: u8[144] = [0;144];
+    if !sample_names(c,db[..],wal[..]) { return false,false; }
+    let size,ok = binary::read_i64le(db[..],48);
+    var stamp: u8[56] = [0;56];
+    let mx: i64 = binary::u32le(c.reader.header[..],16);
+    return true, ok && c.reader.slot >= 1 && c.reader.slot <= 4 && mx >= 1 && mx <= pager_linux::PREFIX_FRAMES
+        && pager_linux::matching_mark(c.prefix.proof,c.reader)
+        && pager_linux::copy_stamp(wal[..],mx,stamp[..])
+        && pager_linux::verified_pin(c.prefix.proof,c.reader,size,stamp[..],true)
+        && pager_linux::restore_directory(c.prefix,w);
+}
+
 fn read_window(c: Connection&) -> i64 {
     if c.prefix.proof.slot != 0 {
         // Preserve statement_pin's writer contention behavior even on
@@ -716,8 +766,7 @@ fn read_window(c: Connection&) -> i64 {
         let rc = linux::lock_shared(c.reader.shm,pager_linux::WAL_WRITE,2);
         if rc == 0 {
             var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
-            let named = names_match(c);
-            let hit = named && pager_linux::restore_prefix(c.prefix,w,c.reader);
+            let named,hit = guarded_restore(c,w);
             if linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,1) != 0 { close(c.db); return -1; }
             var status = -1;
             if hit && pager_linux::checked_catalog(w,c.target,c.catalog) { status = window_query(c,w); }

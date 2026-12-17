@@ -1490,3 +1490,28 @@ frame, truncation, wrong token, cancellation and final unlock fault
 schedules are mandatory in `dd-bootstrap`. The fault calibration first
 establishes an available mark on a separate disposable process. That
 calibration is absent from all timing runs. No default change is approved.
+
+### Consolidated first-open identity checks
+
+Only the opt-in startup unit may combine the current statement's file
+observations. Under shared WRITE and CKPT and the existing reader byte,
+require an absent rollback journal. Freshly open each database, WAL and
+SHM name beneath its directory using the pinned Linux provider, with
+no symlink following, read permission and nonblocking opens. Require a
+regular file and equal device and inode on each fresh and owned pair.
+Require successful closes. Use the owned database size and owned WAL
+length, device, inode, mtime and ctime from those same fstat results
+for this check only. No file metadata sample is saved for a later call.
+The original validation proof still expires before unlock. Compare both
+index header copies across a barrier and verify the checksum, full WAL
+header, publication, mark and backfill state. Fail the unit on an identity
+error. A publication miss still drops the proof and independently repins.
+
+Run as an unprivileged Linux user so mode 000 removes read access.
+`dd-bootstrap.test_names` swaps the names under a live mark, including
+same-byte replacements and symlinks to the original inodes. It also
+tests missing paths, FIFOs, denied reads and a new journal.
+`test_metadata` requires four opens, six fstats and three closes on each
+of ten successful rechecks, then faults every one of these operations
+on the last recheck. Stock TRUNCATE must succeed before the paused
+process exits, followed by stock integrity verification.

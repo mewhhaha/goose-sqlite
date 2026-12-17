@@ -109,10 +109,12 @@ class TestStartup(unittest.TestCase):
         self.assertEqual(p.stderr.readline(),message)
 
     @contextmanager
-    def session(self,mode="pause",trace=()):
+    def session(self,mode="pause",trace=(),rejected=False):
         with subprocess.Popen(self.invoke(mode,trace),cwd=self.root,env={},stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0) as p:
             try:
+                if rejected:
+                    self.ready(p,b"rejected\n")
                 self.ready(p)
                 yield p
             finally:
@@ -239,6 +241,90 @@ class TestStartup(unittest.TestCase):
                     f.write(current)
             self.assertEqual(self.checkpoint(),(0,0,0))
             self.finish(p,[66])
+        self.assertEqual(self.writer.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def test_names(self):
+        # Stop after the floor read with a live reader mark. Restore the
+        # original inodes before asking the idle stock owner to checkpoint.
+        import os
+        for suffix in ("","-wal","-shm","-journal"):
+            path=Path(str(self.path)+suffix)
+            saved=path.with_name("saved")
+            for kind in (["journal"] if suffix=="-journal" else
+                         ["missing","different","symlink","fifo","denied"]):
+                with self.subTest(file=suffix,kind=kind), self.session() as p:
+                    if kind!="journal":
+                        path.rename(saved)
+                    try:
+                        if kind=="different":
+                            path.write_bytes(saved.read_bytes())
+                            self.assertNotEqual(path.stat().st_ino,saved.stat().st_ino)
+                        if kind=="symlink":
+                            path.symlink_to(saved.name)
+                        if kind=="fifo":
+                            os.mkfifo(path)
+                        if kind=="denied":
+                            os.link(saved,path)
+                            path.chmod(0)
+                        if kind=="journal":
+                            path.touch()
+                        p.stdin.write(b"go\n")
+                        self.ready(p,b"rejected\n")
+                        self.ready(p)
+                    finally:
+                        path.unlink(missing_ok=True)
+                        if kind!="journal":
+                            if kind=="denied":
+                                saved.chmod(0o600)
+                            saved.rename(path)
+                    self.assertEqual(self.checkpoint(),(0,0,0))
+                    self.finish(p,[33])
+                    self.writer.execute("UPDATE state_floor SET version=0")
+                    self.assertEqual(self.checkpoint(),(0,0,0))
+                    self.advance(33)
+        self.assertEqual(self.writer.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def test_metadata(self):
+        log=self.root/"identity"
+        trace=["strace","-qq","-yy","-e","trace=fcntl,openat2,fstat,close","-o",log]
+        subprocess.run(self.invoke("unit"),cwd=self.root,capture_output=True,timeout=10,check=True)
+        dry=subprocess.run(self.invoke("unit",trace),cwd=self.root,capture_output=True,timeout=10,check=True)
+        self.assertEqual(dry.stdout,b"33\n")
+        calls=log.read_text().splitlines()
+        starts=[i for i,s in enumerate(calls) if s.startswith("openat2(")
+                and '"shard-17.db-journal"' in s and "F_RDLCK" in calls[i-1]
+                and "l_start=120, l_len=2" in calls[i-1]]
+        self.assertEqual(len(starts),10)
+        for start in starts:
+            block=calls[start:start+13]
+            self.assertEqual([s.split("(")[0] for s in block],
+                             ["openat2"]+["openat2","fstat","fstat","close"]*3)
+            self.assertIn("ENOENT",block[0])
+            for k,suffix in enumerate(("","-wal","-shm")):
+                opened,fresh,owned,closed=block[1+4*k:5+4*k]
+                self.assertIn('"shard-17.db'+suffix+'"',opened)
+                self.assertIn("O_RDONLY|O_NONBLOCK|O_NOFOLLOW",opened)
+                self.assertIn("RESOLVE_BENEATH",opened)
+                for line in (fresh,owned,closed):
+                    self.assertIn(str(self.path)+suffix+">",line)
+                self.assertNotEqual(fresh.split("<")[0],owned.split("<")[0])
+            self.assertIn("F_UNLCK",calls[start+13])
+            self.assertIn("l_start=120, l_len=1",calls[start+13])
+        # Fail every operation at the last guard. Confirm rejection and
+        # release in the live process. Re-establish an identical stock WAL.
+        for pos in range(starts[-1],starts[-1]+13):
+            op=calls[pos].split("(")[0]
+            serial=sum(s.startswith(op+"(") for s in calls[:pos+1])
+            fail=[*trace,"-e",f"inject={op}:error=EIO:when={serial}"]
+            with self.subTest(pos=pos,operation=op), self.session("unit",fail,rejected=True) as p:
+                self.assertEqual(self.checkpoint(),(0,0,0))
+                self.finish(p,[])
+            hit,=[s for s in log.read_text().splitlines() if "INJECTED" in s]
+            self.assertIn("shard-17.db",hit)
+            self.writer.execute("UPDATE state_floor SET version=0")
+            self.assertEqual(self.checkpoint(),(0,0,0))
+            self.advance(33)
+            subprocess.run(self.invoke("unit"),cwd=self.root,capture_output=True,timeout=10,check=True)
         self.assertEqual(self.writer.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
     def test_unlock(self):
