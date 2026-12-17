@@ -105,7 +105,7 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
             || sqlite::recover_index(base[..],log[..],image,region,provision).len != 0 {
             result = sqlite::Outcome.Rejected;
-        } else if provision && (!write_log || !writable || !resume_ddl(r,base[..],log,image,region,target)) {
+        } else if provision && (!write_log || !writable || !resume_catalog(r,base[..],log,image,region,target)) {
             result = sqlite::Outcome.Rejected;
         } else if !map_index(r,region.len,true,observer) {
             result = sqlite::Outcome.Failed;
@@ -130,24 +130,64 @@ fn copy_lookup(r: const WalReader&, region: const u8[:], start: i64, stop: i64) 
     return true;
 }
 
-// Only first-owner recovery may discard an interrupted DDL attempt. Require
-// byte equality with the deterministic expansion of the last committed view.
-// A foreign tail, a damaged frame or a completed catalog never authorizes it.
-fn resume_ddl(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..]&, region: u8[>..]&, target: sqlite::Target) -> bool {
+// Only a provisioning owner may discard an unfinished control transaction.
+// The recovered image must already have a valid complete catalog. Require a
+// strict scan through every full frame, including the uncommitted suffix.
+// A checksum failure, stale generation or unsupported shape needs review.
+fn control_tail(log: const u8[:], pages: i64, mx: i64) -> bool {
+    var end = sqlite::WalBoundary {};
+    if sqlite::scan_wal(log,end).len != 0 || end.width != sqlite::PAGE_SIZE
+        || end.commit != mx || end.tail >= sqlite::FRAME_SIZE { return false; }
+    let count = end.frames-mx+(if end.tail == 0 { 0 } else { 1 });
+    if count < 1 || count > sqlite::MAX_SHARD_PAGES { return false; }
+    var extent = pages;
+    var seen: u8[sqlite::MAX_SHARD_PAGES] = [0;sqlite::MAX_SHARD_PAGES];
+    for i in count {
+        let pos = 32+(mx+i)*sqlite::FRAME_SIZE;
+        let frame = log[pos..min(pos+sqlite::FRAME_SIZE,log.len)];
+        if frame.len < 4 {
+            for b in frame { if b != 0 { return false; } }
+            return true;
+        }
+        let n: i64 = binary::u32be(frame,0);
+        if n < 1 || n > sqlite::MAX_SHARD_PAGES || n > extent+1
+            || seen[n-1] != 0 || (n >= 6 && n <= 8) { return false; }
+        seen[n-1] = 1;
+        extent = max(extent,n);
+        // Only the final, incomplete page-one frame may name a commit.
+        var expected: u8[4] = [0;4];
+        if n == 1 {
+            if frame.len == sqlite::FRAME_SIZE { return false; }
+            sqlite::put32(expected[..],0,extent);
+        }
+        if frame[4..min(8,frame.len)] != expected[..min(4,frame.len-4)] { return false; }
+        if frame.len > 8 && frame[8..min(16,frame.len)] != log[16..min(24,frame.len+8)] { return false; }
+    }
+    return true;
+}
+
+// Called with exclusive DMS, WRITE, CKPT, RECOVER and WAL readers.
+// An unfinished DDL additionally requires exact deterministic bytes.
+fn resume_catalog(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..]&, region: u8[>..]&, target: sqlite::Target) -> bool {
     let db,ok = sqlite::catalog_base(image[..],target);
     if !ok || db.pages == 0 { return false; }
-    if db.pages >= sqlite::root_count(target) || log.len == 0 { return true; }
+    let complete = db.pages >= sqlite::root_count(target);
+    if log.len == 0 || (complete && target != sqlite::Target.Control) { return true; }
     let mx: i64 = binary::u32le(region[..],16);
     let keep = if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE };
     if log.len == keep { return true; }
     // recover_index already validated any partial generation header.
-    if log.len >= 32 {
+    if complete {
+        if log.len > 32 && !control_tail(log[..],db.pages,mx) { return false; }
+    } else if log.len >= 32 {
         let start = max(32,keep);
         var frames: u8[>..] = [];
         if start > log.len || sqlite::encode_frames(sqlite::Catalog { target: target },image[..],log[..start],frames).len != 0
             || log.len-start >= frames.len || frames[..log.len-start] != log[start..] { return false; }
     }
-    if linux::truncate(r.log,keep) != 0 || linux::sync(r.log) != 0 { return false; }
+    if linux::lock_exclusive(r.shm,WAL_READ,1) != 0 { return false; }
+    let trimmed = linux::truncate(r.log,keep) == 0 && linux::sync(r.log) == 0;
+    if linux::unlock(r.shm,WAL_READ,1) != 0 || !trimmed { return false; }
     log.resize(keep,0);
     image.clear();
     region.clear();

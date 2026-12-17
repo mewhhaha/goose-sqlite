@@ -330,3 +330,64 @@ class TestProvision(unittest.TestCase):
                 self.assertEqual(self.run_owner(path,"checkpoint"),b"0\n")
                 self.assertEqual(raw(path),final)
                 self.assertEqual(self.oracle(path)["active_deployments"][0][2],"fresh")
+
+    def test_control_tail(self):
+        self.run_owner(self.path)
+        self.assertEqual(self.run_owner(self.path,"checkpoint"),b"0\n")
+        wal = Path(str(self.path)+"-wal")
+        for prior in (0,1):
+            if prior:
+                self.assertEqual(self.run_owner(self.path,"save","one"),b"1\n")
+            base,prefix = raw(self.path),raw(wal)
+            p = subprocess.run(arguments(self.path,"save","two","fixture","x"*5610),
+                               cwd=self.root,capture_output=True,timeout=10)
+            self.assertEqual((p.returncode,p.stdout,p.stderr),(0,b"1\n",b""))
+            full = raw(wal)
+            start = max(32,len(prefix))
+            frames = 6-prior
+            self.assertEqual(len(full),start+frames*4120)
+            offsets = [1,3,4,8,13,24,108,4120,2*4120+24,(frames-1)*4120,frames*4120-1]
+            if not prior:
+                offsets.extend([-31,-10,-1,0])
+            for offset in offsets:
+                with self.subTest(prior=prior,offset=offset):
+                    path = self.child(f"tail-{prior}-{offset}")
+                    path.write_bytes(base)
+                    side = Path(str(path)+"-wal")
+                    side.write_bytes(full[:start+offset])
+                    self.cold_stock(path,3)
+                    # Generic readers never trim. First-owner provisioning
+                    # can resume this valid unfinished transaction.
+                    self.run_owner(path,"settings")
+                    self.assertEqual(raw(side),full[:start+offset])
+                    self.run_owner(path)
+                    self.assertEqual((raw(path),raw(side)),(base,prefix))
+                    self.assertEqual(self.run_owner(path,"save","retry"),b"1\n")
+                    self.assertEqual(self.run_owner(path,"checkpoint"),b"0\n")
+                    self.assertEqual([row[1] for row in self.oracle(path)["deployments"]],
+                                     (["one"] if prior else [])+["retry"])
+            for syscall in ("ftruncate","fsync"):
+                for inject in ("signal=SIGKILL","error=EIO"):
+                    with self.subTest(prior=prior,syscall=syscall,inject=inject):
+                        path = self.child(f"{prior}-{syscall}-{inject}")
+                        path.write_bytes(base)
+                        side = Path(str(path)+"-wal")
+                        tail = full[:start+3*4120]
+                        side.write_bytes(tail)
+                        self.interrupted(path,syscall+":"+inject+":when=1")
+                        self.assertIn(raw(side),(prefix,tail))
+                        self.cold_stock(path,3)
+                        self.run_owner(path)
+                        self.assertEqual((raw(path),raw(side)),(base,prefix))
+            for i,where in enumerate((22,100,4120+8,2*4120+8,2*4120+3,2*4120+7)):
+                with self.subTest(prior=prior,damage=where):
+                    path = self.child(f"damage-{prior}-{i}")
+                    path.write_bytes(base)
+                    side = Path(str(path)+"-wal")
+                    damage = bytearray(full[:start+2*4120+24])
+                    damage[start+where] ^= 1
+                    side.write_bytes(damage)
+                    self.run_owner(path,rc=3)
+                    self.assertEqual((raw(path),raw(side)),(base,damage))
+            # Reset our private source for the second generation.
+            wal.write_bytes(prefix)
