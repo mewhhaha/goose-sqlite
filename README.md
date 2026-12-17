@@ -12,15 +12,21 @@ A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DDâ
 
 ## DD read measurements
 
-The [ordinary read lookup comparison](LOOKUP_COSTS.md) at `ac15047`
-found less index work with identical WAL checks and read counts. In
-release at 33 retained frames per shard, first p50 / p95 improved
-from 73.56 / 84.11 to **70.82 / 76.23 ms**. Stock DD took
-40.84 / 77.07 ms. Warm p50 / p95 was **7.66 / 10.70 ms** versus
-stock's 9.50 / 13.28 ms. Stock remains faster cold. Short-WAL tails
-were mixed, including a one-frame first p95 increase in release.
+The [mapped WAL lookup](MAPPED_LOOKUP.md) at `a3d5210` reduced
+private lookup work from 3.12 to 1.86 ms on the first 33-frame list.
+**Stock DD still wins cold.** Release first p50 / p95 was
+67.86 / 78.53 ms versus stock's 43.63 / 123.98 ms in 12 starts.
+Warm p50 / p95 was **6.85 / 9.42 ms** versus 8.93 / 10.94 ms.
+The fast build lost ground to the previous Goose build at 33 frames.
+Short WALs keep their original index. Cold p95 still rose at zero
+and one frame in both profiles in the 20-pair repeat. This build
+remains experimental.
 
 ### Earlier experiments
+
+The [all-length comparison](LOOKUP_COSTS.md) at `ac15047` found
+lower private lookup costs with identical read counts. Short-WAL
+first p95 rose in all four repeat cells, motivating the guard above.
 
 The [ordinary shard-open results](SHARD_WORDS.md) at `b93fcd4`
 show a faster first list, with **stock DD still ahead cold**.
