@@ -1442,3 +1442,20 @@ failure may expose a committed transaction on recovery. Do not replay an
 ambiguous increment. These limits leave multi-page token growth, actual
 HTTP policy, token data migration outside this schema and device failure
 behavior as distinct open gates.
+
+### First shard open visibility
+
+`dd-bootstrap.test_stock` extracts the four ordered queries from DD
+ca6dff2 and executes them with the pinned stock SQLite 3.46.1 oracle.
+DD's db_run drains and finishes each statement. On an existing shard the
+six IF NOT EXISTS calls and conflict-ignored singleton insert leave the
+fixture unchanged. There is no surrounding transaction. A writer between
+SELECTs can yield a floor of 33 followed by maxima of 79, 81 and 82,
+while an older stock read transaction still sees 33, 3, 4 and 5. DD
+takes the maximum of the observed results. A single snapshot for the
+whole sequence would change that result. A retained mark can also
+delay TRUNCATE after an otherwise finished statement. Any such retention
+requires an explicit bounded caller and a new publication check at each
+statement. Keep ordinary DD policy unchanged. See the SQLite
+[transaction](https://sqlite.org/lang_transaction.html) and
+[WAL concurrency](https://sqlite.org/wal.html#concurrency) contracts.
