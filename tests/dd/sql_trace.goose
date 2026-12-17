@@ -4,6 +4,7 @@ import os;
 // imports. The executable gates exercise relocated calls in both directions.
 import sqlite.sql_abi;
 import sqlite.wal;
+import sqlite.record;
 import sqlite.sql_owner;
 import sqlite.lane;
 import sqlite.kv;
@@ -34,6 +35,26 @@ fn stale(stmt: i64) {
         || sql_parameters(stmt) != -1 || sql_number(stmt,0) != -1 || sql_size(stmt,0) != -1
         || sql_type(stmt,0) != -1 { abort("stale lease"); }
     sql_finish(stmt);
+}
+
+// Exercise every two-byte prefix, including nonminimal encodings.
+// The slow path must still reject a missing terminating byte.
+fn short_varints() {
+    var data: u8[4] = [0,128,0,1];
+    for i in 16384 {
+        data[1] = (128+i/128) as u8;
+        data[2] = (i%128) as u8;
+        var pos = 1;
+        let v,ok = sqlite::read_varint(data[..],pos);
+        assert(ok && v == i && pos == 3);
+        pos = 1;
+        data[2] = data[2] | 128;
+        let _,truncated = sqlite::read_varint(data[..3],pos);
+        assert(!truncated && pos == 3);
+        pos = 1;
+        let longer,complete = sqlite::read_varint(data[..],pos);
+        assert(complete && longer == i*128+1 && pos == 4);
+    }
 }
 
 fn ownership(db: i64, path: const u8[:]) {
@@ -544,6 +565,7 @@ fn main() {
     }
     else if mode == "meta" { meta(db); }
     else if mode == "frames" {
+        short_varints();
         query(db,"PRAGMA journal_mode=WAL");
         query(db,"PRAGMA synchronous");
         query(db,"PRAGMA foreign_keys");

@@ -167,7 +167,7 @@ export fn owned_sql_type(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
     if projection_width(pool[i].plan) != 0 {
-        let field = results[i].fields[results[i].offset+col];
+        let field = result_fields[results[i].first+results[i].offset+col];
         return field.tag;
     }
     if col == 1 { return if pool[i].blob_len < 0 { 0 } else { 4 }; }
@@ -179,7 +179,7 @@ export fn owned_sql_number(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
     if projection_width(pool[i].plan) != 0 {
-        let field = results[i].fields[results[i].offset+col];
+        let field = result_fields[results[i].first+results[i].offset+col];
         return if field.tag == 1 { field.number } else { -1 };
     }
     if col == 1 || pool[i].plan == Plan.KvValue || pool[i].plan == Plan.Get { return -1; }
@@ -190,7 +190,7 @@ export fn owned_sql_size(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
     if projection_width(pool[i].plan) != 0 {
-        let field = results[i].fields[results[i].offset+col];
+        let field = result_fields[results[i].first+results[i].offset+col];
         return field.length;
     }
     if col == 1 || pool[i].plan == Plan.KvValue { return pool[i].blob_len; }
@@ -203,7 +203,7 @@ export fn owned_sql_copy(stmt: i64, col: i64, ptr: i64, n: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
     if projection_width(pool[i].plan) != 0 {
-        let field = results[i].fields[results[i].offset+col];
+        let field = result_fields[results[i].first+results[i].offset+col];
         if n < 0 || n != field.length { return -1; }
         if n > 0 { copy_out(ptr,field_data(results[i],field)); }
         return 0;

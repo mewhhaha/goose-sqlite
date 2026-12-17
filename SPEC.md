@@ -1388,7 +1388,17 @@ includes merge and lookup. These diagnostics have no elapsed-time cutoff.
 
 ### DD mapped WAL checksum and list materialization
 
-For every independently acquired mark, validate all committed frames in order. The guarded mapping uses a private 4 KiB little-endian word buffer for full native-order pages. A checked memory64 copy from the filled frame precedes the checksum. No pointers into the file mapping reach the decoder. Compare the rolling checksum after **each** frame, including obsolete pages. The byte path covers opposite byte order, shorter inputs, the fallback after mapping failure and unguarded reads. Zero blocks still advance both checksum words. Within one append-only private index region, consecutive versions of the same page can resume probing after the last occupied slot. A new region or a different page restarts at the standard hash.
+For every independently acquired mark, validate all committed frames in order. The DD query validator uses a private 4 KiB little-endian word buffer for full native-order pages, including short WALs and pread fallback after mapping failure. A checked memory64 copy from the filled frame precedes the checksum. No pointers into the file mapping reach the decoder. Compare the rolling checksum after **each** frame, including obsolete pages. The byte path covers opposite byte order, shorter inputs and the general pager outside the DD query validator. Zero blocks still advance both checksum words. Within one append-only private index region, consecutive versions of the same page can resume probing after the last occupied slot. A new region or a different page restarts at the standard hash.
+
+Allocate field descriptors only for materialized results, using offsets into
+a serialized executor arena. Keep each statement’s field limit, including
+failed partial projections, independent of every other statement. Repair
+offsets on out-of-order release and drop all descriptors on finish or close.
+The live logical maximum remains 34 × 3075 fields. Check middle close,
+first finish and remaining column reads in `dd-cache.test_overlap`.
+`dd-sql.test_frames` covers every two-byte varint, truncated continuation
+and the transition to longer encodings. All revision columns and page
+offsets remain checked under the same mark.
 
 The range cursor decodes index probes from a borrowed page before the next fetch. No key slice survives eviction. A last-prepared slot hint may accelerate lookup only after equality with the current, non-recycled statement token. Run `dd-ranges` for independent dense, sparse and corrupt WALs, mapping failure, mixed revisions, checkpoint, truncation and cancellation. The scope and pin lifetime in the existing reader contract are unchanged.
 

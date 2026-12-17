@@ -171,17 +171,19 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
 // Only the immutable committed prefix under a held nonzero mark and
 // checkpoint guard qualifies. Never map the partial physical last page.
 fn read_query<S>(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&, reader: S&) -> bool {
-    let mx: i64 = binary::u32le(r.header[..],16);
-    if !r.pinned || r.slot < 1 || r.slot > 4 || mx < 8 || mx > sqlite::LIVE_FRAMES {
-        return checked_window(w,r,kind,proof);
-    }
-    // Leave the first physical page (including the 32 byte header)
-    // on pread. Both paths together transfer the exact same bytes.
-    let size = min(1048576,((32+mx*sqlite::FRAME_SIZE)/4096-1)*4096);
+    if !r.pinned || r.slot < 0 || r.slot > 4 { return false; }
+    let mx: i64 = if r.slot == 0 { 0 } else { binary::u32le(r.header[..],16) };
     var region = linux::Region {};
-    if linux::map_shared(w.wal,4096,size,false,region) != 0 { return checked_window(w,r,kind,proof); }
-    let ok = scan_pages(w,mx,r.header[..],region,size,reader);
-    return linux::unmap(region) == 0 && ok && checked_catalog(w,kind,proof);
+    var mapped = 0;
+    if mx >= 8 && mx <= sqlite::LIVE_FRAMES {
+        // Leave the header and both incomplete edges on pread. A failed
+        // map uses exactly the same validator with a full pread transfer.
+        let size = min(1048576,((32+mx*sqlite::FRAME_SIZE)/4096-1)*4096);
+        if linux::map_shared(w.wal,4096,size,false,region) == 0 { mapped = size; }
+    }
+    let ok = scan_pages(w,mx,r.header[..],region,mapped,reader);
+    if mapped != 0 && linux::unmap(region) != 0 { return false; }
+    return ok && checked_catalog(w,kind,proof);
 }
 
 // Validate the complete pinned WAL prefix in bounded batches. Keep only
@@ -564,7 +566,7 @@ fn local_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i
 // This layout has already passed valid_record. Exact serial codes fix
 // every type, offset and zero-width integer. Check all variable values
 // that can affect validity or the maximum, from this row only.
-fn projected_integer(data: const u8[:], v: sqlite::Value) -> i64 {
+fn projected_integer(data: const u8[:], v: const sqlite::Value&) -> i64 {
     if v.start == v.end { return v.integer; }
     return sqlite::signed_integer(data[v.start..v.end]);
 }
@@ -580,8 +582,7 @@ fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i
         }
     }
     if root_page != 7 {
-        let encoding = fields[keys+1];
-        if !sqlite::valid_utf8(data[encoding.start..encoding.end]) { return -1; }
+        if !sqlite::valid_utf8(data[fields[keys+1].start..fields[keys+1].end]) { return -1; }
         let deleted = projected_integer(data,fields[keys+2]);
         if deleted < 0 || deleted > 1 { return -1; }
     }
@@ -643,7 +644,7 @@ fn revision_page(w: Window&, m: RevisionMap&, n: i64, parent: const u8[:], slot:
             || latest_frame(w,n+run) != 0 { break; }
         run += 1;
     }
-    if m.pages.len == 0 { m.pages.resize(16*4096,0); }
+    if m.pages.len == 0 { zero_buffer(m.pages,16*4096); }
     if linux::read_region(m.region,(n-m.first)*4096,m.pages[..run*4096]) != 0 {
         m.disabled = true;
         return fetch(w,n);
@@ -694,9 +695,11 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
         if count < 0 || (count == 0 && (!leaf || top != 0)) { return -1; }
         if leaf {
             var page = data;
+            // A refetch after overflow is still under this same mark.
+            let first: i64 = binary::u16be(page,5);
             for i in count {
-                var pos = cell_offset(page,true,i);
-                if pos < 0 { return -1; }
+                var pos: i64 = binary::u16be(page,8+2*i);
+                if pos < first || pos >= 4096 { return -1; }
                 let size,ok = sqlite::read_varint(page,pos);
                 let id,complete = sqlite::read_varint(page,pos);
                 if !ok || !complete || size <= 0 || size > sqlite::MAX_MUTABLE_RECORD || id <= previous { return -1; }

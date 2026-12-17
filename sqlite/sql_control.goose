@@ -53,7 +53,7 @@ struct Projection {
     offset: i64 = 0,
     count: i64 = 0,
     used: i64 = 0,
-    fields: Field[SNAPSHOT_FIELDS] = [Field {};SNAPSHOT_FIELDS],
+    first: i64 = 0,
     base: i64 = 0,
 }
 
@@ -64,8 +64,40 @@ var results: Projection[>..] = [];
 // Connections without a projected row consume no result bytes.
 const MAX_RESULT_BYTES: i64 = 512*1024;
 var result_bytes: u8[>..] = [];
+// Allocate descriptors only as rows are materialized. At most one result
+// per connection, each bounded by SNAPSHOT_FIELDS, including partial rows
+// left by failed statements. Never keep a slice across growth or finish.
+var result_fields: Field[>..] = [];
+
+fn start_projection(out: Projection&) -> bool {
+    if out.count != 0 || out.used != 0 { return false; }
+    out.offset = 0;
+    return true;
+}
+
+fn add_field(out: Projection&, field: Field) -> bool {
+    if out.count >= SNAPSHOT_FIELDS { return false; }
+    if out.count == 0 { out.first = result_fields.len; }
+    if out.first+out.count != result_fields.len { return false; }
+    result_fields.push(field);
+    out.count += 1;
+    return true;
+}
 
 fn release_result(slot: i64) {
+    let count = results[slot].count;
+    if count > 0 {
+        let pos = results[slot].first;
+        let limit = result_fields.len-count;
+        for i in pos..limit { result_fields[i] = result_fields[i+count]; }
+        result_fields.resize(limit,Field {});
+        results[slot].count = 0;
+        if pos < limit {
+            for i in results.len {
+                if results[i].count != 0 && results[i].first > pos { results[i].first -= count; }
+            }
+        }
+    }
     let used = results[slot].used;
     if used == 0 { return; }
     let first = results[slot].base;
@@ -100,20 +132,15 @@ fn projection_width(p: Plan) -> i64 {
 }
 
 fn project(out: Projection&, row: const sqlite::Row&, col: i64) -> bool {
-    if out.count >= out.fields.len { return false; }
-    let pos = out.count;
-    out.count += 1;
-    out.fields[pos] = Field {};
-    if col < 0 { return true; }
+    if col < 0 { return add_field(out,Field {}); }
     let v = row.values[col];
-    if v.kind == sqlite::Kind.Null { return true; }
+    if v.kind == sqlite::Kind.Null { return add_field(out,Field {}); }
     if v.kind == sqlite::Kind.Integer {
-        out.fields[pos] = Field { tag: 1, number: v.integer, .. };
-        return true;
+        return add_field(out,Field { tag: 1, number: v.integer, .. });
     }
     let text = sqlite::bytes(row,v);
     if (v.kind != sqlite::Kind.Text && v.kind != sqlite::Kind.Blob) || text.len > MAX_RESULT_BYTES-out.used { return false; }
-    out.fields[pos] = Field { tag: if v.kind == sqlite::Kind.Blob { 4 } else { 3 }, start: out.used, length: text.len, .. };
+    if !add_field(out,Field { tag: if v.kind == sqlite::Kind.Blob { 4 } else { 3 }, start: out.used, length: text.len, .. }) { return false; }
     if out.used == 0 { out.base = result_bytes.len; }
     if out.base+out.used != result_bytes.len { return false; }
     result_bytes.append(text);
@@ -137,14 +164,12 @@ struct HistoryOrder { created: i64, offset: i64 }
 fn order_history(out: Projection&, entries: HistoryOrder[>..]&, width: i64) {
     sort(entries[..]) { a,b => a.created > b.created || (a.created == b.created && a.offset < b.offset) };
     var fields: Field[>..] = [];
-    for entry in entries { fields.append(out.fields[entry.offset..entry.offset+width]); }
-    copy_from(out.fields[..out.count],fields[..]);
+    for entry in entries { fields.append(result_fields[out.first+entry.offset..out.first+entry.offset+width]); }
+    copy_from(result_fields[out.first..out.first+out.count],fields[..]);
 }
 
 fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
-    out.used = 0;
-    out.offset = 0;
-    out.count = 0;
+    if !start_projection(out) { return -1; }
     if c.plan == Plan.TokenList || c.plan == Plan.TokenGet || c.plan == Plan.TokenFind {
         return project_tokens(c,db,out);
     }
@@ -185,8 +210,7 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
         if detail || listing {
             if listing { order.push(HistoryOrder { row.values[7].integer, out.count }); }
             for col in [1,0,7] { if !project(out,row,col) { return -1; } }
-            out.fields[out.count] = Field { tag: 1, number: hit, .. };
-            out.count += 1;
+            if !add_field(out,Field { tag: 1, number: hit, .. }) { return -1; }
             for col in [8,9] { if !project(out,row,col) { return -1; } }
             if listing { continue; }
             for col in [2,3,4,5,6] { if !project(out,row,col) { return -1; } }

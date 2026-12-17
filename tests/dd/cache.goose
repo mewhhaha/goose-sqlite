@@ -62,6 +62,8 @@ fn cache_trace(argv: u8[:][:]) {
         let other = dd_db_open("cache.db");
         let last = dd_db_open("cache.db");
         if other <= 0 || last <= 0 { abort("overlap open"); }
+        let fields = ddsql::result_fields.len;
+        let bytes = ddsql::result_bytes.len;
         var pins: i64[3] = [0;3];
         for owner,i in [db,other,last] {
             var args = SqlParams {};
@@ -71,14 +73,18 @@ fn cache_trace(argv: u8[:][:]) {
             if stmt <= 0 || !db_bind(stmt,sqlp_finish(args)) || sql_next(stmt) != 1 { abort("overlap pin"); }
             pins[i] = stmt;
         }
+        assert(ddsql::result_fields.len == fields+15);
         dd_db_close(other);
+        assert(ddsql::result_fields.len == fields+10 && sql_number(pins[2],0) == 200);
         sql_finish(pins[0]);
+        assert(ddsql::result_fields.len == fields+5 && sql_number(pins[2],0) == 200);
         if sql_size(pins[1],2) >= 0 || sql_size(pins[0],2) >= 0 { abort("stale projection"); }
         let n = sql_size(pins[2],2);
         if n < 0 || n > sqlite::MAX_BLOB { abort("overlap length"); }
         out.resize(n,0);
         if sql_copy(pins[2],2,out[..]) != 0 { abort("overlap copy"); }
         sql_finish(pins[2]);
+        assert(ddsql::result_fields.len == fields && ddsql::result_bytes.len == bytes);
         dd_db_close(last);
         write_stdout(out[..]);
         return;

@@ -3,9 +3,16 @@ import binary;
 
 // The ninth byte contributes eight bits, including the low bit of a signed rowid.
 fn read_varint(data: const u8[:], pos: i64&) -> i64, bool {
-    if pos < data.len && data[pos] < 128 {
-        pos += 1;
-        return data[pos-1], true;
+    if pos < data.len {
+        let first: i64 = data[pos];
+        if first < 128 {
+            pos += 1;
+            return first, true;
+        }
+        if pos+1 < data.len && data[pos+1] < 128 {
+            pos += 2;
+            return ((first & 127) << 7) | data[pos-1], true;
+        }
     }
     var bits: u64 = 0;
     for i in 9 {

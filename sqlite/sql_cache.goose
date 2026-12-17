@@ -20,9 +20,7 @@ fn cache_key(c: const Connection&) -> sqlite::CacheKey {
 }
 
 fn cache_columns(out: Projection&, row: const sqlite::Row&) -> i64 {
-    out.used = 0;
-    out.offset = 0;
-    out.count = 0;
+    if !start_projection(out) { return -1; }
     for col in 2..7 { if !project(out,row,col) { return -1; } }
     return 1;
 }

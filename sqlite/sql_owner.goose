@@ -431,9 +431,7 @@ fn parameter_slot(stmt: i64, index: i64) -> i64 {
 }
 
 fn project_saved(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
-    out.offset = 0;
-    out.used = 0;
-    out.count = 0;
+    if !start_projection(out) { return -1; }
     for i in 4 { if c.params[i].tag != 3 { return -1; } }
     let key = sqlite::Key { c.params[0].text[..c.params[0].length],
         c.params[1].text[..c.params[1].length], c.params[2].text[..c.params[2].length] };
@@ -889,9 +887,7 @@ fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
 }
 
 fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i64 {
-    out.offset = 0;
-    out.used = 0;
-    out.count = 0;
+    if !start_projection(out) { return -1; }
     c.blob_len = -1;
     c.value = 0;
     for i in 3 {
@@ -931,14 +927,11 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
     }
     key.arity = 4;
     if c.plan == Plan.Items || c.plan == Plan.Snapshot {
-        out.fields[0] = Field {};
-        out.fields[1] = Field { tag: 1, number: c.value, .. };
+        if !add_field(out,Field {}) || !add_field(out,Field { tag: 1, number: c.value, .. }) { return -1; }
         if c.plan == Plan.Snapshot {
-            out.fields[2] = Field {};
-            out.count = 3;
+            if !add_field(out,Field {}) { return -1; }
             return range_rows(w,out,key,false,MAX_SNAPSHOT_ITEMS+1,c.plan);
         }
-        out.count = 2;
         return range_rows(w,out,key,false,5,c.plan);
     }
     if c.params[3].length < 0 || c.params[3].tag == 4 { return if c.plan == Plan.Get { 0 } else { 1 }; }
