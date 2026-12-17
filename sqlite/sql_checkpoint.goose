@@ -53,7 +53,7 @@ fn attempt_reset<S>(c: Connection&, hook: S&, restart_only: bool = false) -> sql
         let lock = if restart_only && first == 0 { linux::AGAIN }
             else { linux::lock_exclusive(c.reader.shm,start,5-first) };
         if lock == 0 {
-            result = pager_linux::backfill_and_reset(c.reader,hook);
+            result = pager_linux::backfill_and_reset(c.reader,hook,c.target);
             if linux::unlock(c.reader.shm,start,5-first) != 0 { result = sqlite::Outcome.Uncertain; }
         } else { result = pager_linux::lock_status(lock); }
     }

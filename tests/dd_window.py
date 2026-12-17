@@ -5,7 +5,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from dd_cache import READ
+from dd_cache import READ, payload
+from dd_write import apply, batch
+from contextlib import closing
 from dd_oracle import result
 from dd_sql import CMD
 from dd_storage import run, shard
@@ -90,3 +92,76 @@ class TestWindow(unittest.TestCase):
         with self.cache.open("rb") as f:
             self.assertEqual(f.read(len(before)),before)
         self.assertFalse(self.cache.with_suffix(".db-wal").exists())
+
+    def test_siblings(self):
+        db = self.seed(self.cache,4096,900)
+        key = ("ns","k002000")
+        count = db.execute("PRAGMA page_count").fetchone()[0]
+        before = db.execute("SELECT rowid,cache_key,body FROM cache_entries ORDER BY rowid").fetchall()
+        db.execute("BEGIN")
+        self.assertEqual(db.execute(READ,key).fetchone()[2],bytes(900))
+        body = b"x"*2620
+        put = ("disposable-storage","cache","put",*key,payload(body))
+        self.assertEqual(self.trace(self.cache,*put),b"1\n")
+        self.assertEqual(db.execute(READ,key).fetchone()[2],bytes(900))
+        with closing(sqlite3.connect(self.cache)) as new:
+            self.assertEqual(new.execute("PRAGMA page_count").fetchone()[0],count+1)
+            before[2000] = (2001,key[1],body)
+            self.assertEqual(new.execute("SELECT rowid,cache_key,body FROM cache_entries ORDER BY rowid").fetchall(),before)
+            self.assertEqual(new.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        wal = self.cache.with_suffix(".db-wal")
+        frames = (wal.stat().st_size-32)//4120
+        self.assertTrue(4<=frames<=6,frames)
+        db.rollback()
+        db.execute("UPDATE cache_entries SET status=203 WHERE cache_key=?",(key[1],))
+        self.assertEqual(run(self.root,"cache","raw",*key),result(db.execute(READ,key).fetchall(),5))
+        self.assertEqual(run(self.root,"cache","put",*key,payload(b"new")),b"1\n")
+        self.assertEqual(db.execute(READ,key).fetchone()[2],b"new")
+        self.assertEqual(db.execute("PRAGMA page_count").fetchone()[0],count+1)
+        for expiry in (0,1):
+            self.assertEqual(run(self.root,"cache","put","ns","new",payload(b"v",expires_at_ms=expiry)),b"1\n")
+            if expiry:
+                self.assertEqual(run(self.root,"cache","get","ns","new"),b"null")
+            else:
+                self.assertEqual(run(self.root,"cache","delete","ns","new"),b"1\n")
+            self.assertEqual(db.execute(READ,("ns","new")).fetchall(),[])
+        prefix = wal.read_bytes()
+        self.assertEqual(run(self.root,"cache","put",*key,payload(bytes(4061))),b"0\n")
+        self.assertEqual(wal.read_bytes(),prefix)
+        run(self.root,"checkpoint")
+        self.assertEqual(wal.stat().st_size,0)
+        self.assertEqual(self.cache.stat().st_size,(count+1)*4096)
+        db.close()
+        with closing(sqlite3.connect(self.cache)) as reopened:
+            self.assertEqual(reopened.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            self.assertEqual(run(self.root,"cache","raw",*key),result(reopened.execute(READ,key).fetchall(),5))
+
+    def test_floor(self):
+        db = self.seed(self.state,2048,900)
+        ref = sqlite3.connect(":memory:",isolation_level=None)
+        self.addCleanup(ref.close)
+        db.backup(ref)
+        def compare():
+            for query in ("SELECT * FROM state_floor","SELECT rowid,* FROM worker_kv ORDER BY rowid","PRAGMA integrity_check"):
+                self.assertEqual(db.execute(query).fetchall(),ref.execute(query).fetchall())
+        def write(ops,rc=0):
+            p = subprocess.run([*CMD,"disposable-write",self.state.name,"raw"],
+                input=batch(2,len(ops),ops),cwd=self.state.parent,capture_output=True,timeout=15)
+            self.assertEqual((p.returncode,p.stderr),(rc,b""))
+            if rc==0:
+                self.assertEqual(p.stdout,apply(ref,2,len(ops),ops))
+            compare()
+        for key in ("k001000","k","a"):
+            write([(key,b"r"*2850,0,0)])
+        for dest in (db,ref):
+            apply(dest,8,1,[("k",b"external",0,0)])
+        write([("k",b"",1,0)])
+        write([("k",b"old",0,1),("k",b"new",0,0)],7)
+        write([("k",bytes(4061),0,0)],7)
+        run(self.root,"checkpoint","x")
+        self.assertEqual(self.state.with_suffix(".db-wal").stat().st_size,0)
+        db.close()
+        db = sqlite3.connect(self.state,isolation_level=None)
+        self.addCleanup(db.close)
+        compare()
+        self.assertEqual(run(self.root,"init","x").split()[-1],b"10")

@@ -38,19 +38,24 @@ fn append_frames(tx: const ChangeSet&, prefix: const u8[:], out: u8[>..]&) -> co
     let seed = if initial { 24 } else { prefix.len - 4096 - 8 };
     var sum = WalSum { a: binary::u32be(prefix, seed), b: binary::u32be(prefix, seed+4),
                        big: (prefix[3] & 1) != 0 };
+    encode_suffix(tx,pages,prefix[16..24],sum,out);
+    return "";
+}
+
+fn encode_suffix(tx: const ChangeSet&, pages: i64, salts: const u8[:], sum: WalSum&, out: u8[>..]&) {
+    let count = tx.numbers.len;
     out.resize(count * FRAME_SIZE, 0);
     for number, i in tx.numbers {
         let frame = out[i*FRAME_SIZE..(i+1)*FRAME_SIZE];
         put32(frame, 0, number);
         if i+1 == count { put32(frame, 4, pages); }
-        copy_from(frame[8..16], prefix[16..24]);
+        copy_from(frame[8..16], salts);
         copy_from(frame[24..], tx.dirty[i*4096..(i+1)*4096]);
         accumulate(sum, frame[..8]);
         accumulate(sum, frame[24..]);
         put32(frame, 16, sum.a);
         put32(frame, 20, sum.b);
     }
-    return "";
 }
 
 fn encode_frames(batch: Batch, image: const u8[:], prefix: const u8[:],

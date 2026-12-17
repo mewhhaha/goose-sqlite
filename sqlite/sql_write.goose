@@ -6,6 +6,7 @@ import std;
 import binary;
 import linux.lock;
 import sqlite.live_write;
+import sqlite.window_edit;
 import sqlite.deployment;
 import sqlite.catalog;
 import sqlite.sql_control;
@@ -19,6 +20,7 @@ struct Item {
 }
 
 struct Pending {
+    window: bool = false,
     control: bool = false,
     reactivate: bool = false,
     scratch: i64 = 0,
@@ -41,6 +43,7 @@ fn discard(tx: Pending&) {
     for i in tx.scratch { tx.data[tx.data.len-1-i] = 0; }
     tx.scratch = 0;
     tx.control = false;
+    tx.window = false;
     tx.reactivate = false;
     tx.history_end = 0;
     tx.size = 0;
@@ -81,7 +84,7 @@ fn acquire(c: Connection&) -> i64 {
     return -1;
 }
 
-fn writer_image(c: Connection&, image: u8[>..]&) -> i64 {
+fn lock_writer(c: Connection&) -> i64 {
     var wait = pager_linux::BusyWait {};
     loop {
         let rc = acquire(c);
@@ -101,6 +104,12 @@ fn writer_image(c: Connection&, image: u8[>..]&) -> i64 {
         } else if rc != -2 { return rc; }
         if !pager_linux::busy_delay(wait) { return -2; }
     }
+    return 0;
+}
+
+fn writer_image(c: Connection&, image: u8[>..]&) -> i64 {
+    let rc = lock_writer(c);
+    if rc != 0 { return rc; }
     var log: u8[>..] = [];
     let mx: i64 = binary::u32le(c.reader.header[..],16);
     let valid = if mx == 0 { c.reader.slot == 0 && pager_linux::empty_extent(c.reader) }
@@ -111,6 +120,20 @@ fn writer_image(c: Connection&, image: u8[>..]&) -> i64 {
 }
 
 fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
+    if !catalog && pager_linux::large_base(c.reader.db) {
+        let rc = lock_writer(c);
+        if rc != 0 { return rc; }
+        discard(tx);
+        var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+        if pager_linux::pinned_window(w,c.reader,sqlite::Target.Shard) {
+            tx.window = true;
+            tx.initial = pager_linux::window_floor(w);
+            tx.floor = tx.initial;
+            if tx.floor >= 0 { return 0; }
+        }
+        let _ = release_writer(c);
+        return -1;
+    }
     var image: u8[>..] = [];
     let status = writer_image(c,image);
     if status != 0 { return status; }
@@ -210,6 +233,34 @@ fn put(c: Connection&, tx: Pending&) -> i64 {
     return 0;
 }
 
+fn publish_kv_window(c: Connection&, pending: const Pending&, op: sqlite::Mutation) -> sqlite::Outcome {
+    var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+    if !names_match(c) || sqlite::validate_mutation(op).len != 0
+        || !pager_linux::pinned_window(w,c.reader,sqlite::Target.Shard)
+        || pager_linux::window_floor(w) != pending.initial { return sqlite::Outcome.Rejected; }
+    // Preserve the floor invariant even after an external stock commit.
+    // These explicit scans have bounded memory but linear read cost.
+    for table in [3,5,7] {
+        let col = if table == 3 { 6 } else if table == 5 { 7 } else { 3 };
+        let highest = pager_linux::window_max(w,table,col);
+        if highest < 0 || highest > pending.floor-pending.count { return sqlite::Outcome.Rejected; }
+    }
+    var tx = sqlite::ChangeSet { db: sqlite::Database { image: "", .. }, .. };
+    var floor: u8[>..] = [3,0,sqlite::positive_type(pending.floor)];
+    sqlite::positive_body(floor,pending.floor);
+    var data: u8[4096] = [0;4096];
+    sqlite::clear_leaf(data[..],13);
+    if sqlite::insert_leaf(data[..],0,1,floor[..]).len != 0
+        || !pager_linux::stage_page(w,tx,2,data[..]) { return sqlite::Outcome.Rejected; }
+    var record: u8[>..] = [];
+    sqlite::kv_record(record,op,pending.floor);
+    let k = op.identity;
+    let key = sqlite::IndexKey { parts: [k.worker,k.binding,k.key,""], arity: 3, rowid: 0, slot: 0 };
+    if pager_linux::mutate_window(w,tx,key,record[..],false,0) != 1 { return sqlite::Outcome.Rejected; }
+    var hook = Recovery {};
+    return pager_linux::publish_window(w,tx,c.reader,c.dir,hook);
+}
+
 fn publish(c: Connection&, tx: const Pending&) -> sqlite::Outcome {
     if tx.control {
         var monitor = Recovery {};
@@ -223,6 +274,10 @@ fn publish(c: Connection&, tx: const Pending&) -> sqlite::Outcome {
             binding: tx.data[it.ends[0]..it.ends[1]], key: tx.data[it.ends[1]..it.ends[2]] };
         ops.push(sqlite::Mutation { identity: key, value: tx.data[it.ends[2]..it.ends[3]],
             encoding: tx.data[it.ends[3]..it.ends[4]], deleted: it.deleted });
+    }
+    if tx.window {
+        if ops.len != 1 { return sqlite::Outcome.Rejected; }
+        return publish_kv_window(c,tx,ops[0]);
     }
     let batch = sqlite::Batch { ops: ops[..], floor: tx.hint, positions: tx.positions[..tx.size], .. };
     var hook = Recovery {};

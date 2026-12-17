@@ -149,15 +149,18 @@ fn bump_generation(tx: ChangeSet&) {
 // Both journal policies publish the same dense change set. Validate the
 // final length before either policy begins I/O. Every added page must be
 // supplied once in allocation order, and page one must name the new end.
-fn prepared_pages(tx: const ChangeSet&) -> i64 {
+fn prepared_pages(tx: const ChangeSet&, window: bool = false) -> i64 {
+    let limit = if window { MAX_IMAGE/PAGE_SIZE } else { MAX_PAGER_PAGES };
+    if window && (tx.db.image.len != PAGE_SIZE || tx.numbers.len > 12) { return 0; }
     let count = tx.numbers.len;
     if !tx.ready || tx.db.local || tx.db.page_size != PAGE_SIZE || count < 1
         || tx.db.pages < 0 || (tx.db.pages == 0 && (tx.db.image.len != 0 || tx.added == 0))
-        || tx.db.pages > MAX_PAGER_PAGES || count > MAX_PAGER_PAGES
-        || tx.added < 0 || tx.added > MAX_PAGER_PAGES-tx.db.pages
+        || tx.db.pages > limit || count > MAX_PAGER_PAGES
+        || tx.added < 0 || tx.added > limit-tx.db.pages
         || tx.dirty.len != count*PAGE_SIZE { return 0; }
     let pages = tx.db.pages+tx.added;
-    var seen: u8[MAX_PAGER_PAGES] = [0; MAX_PAGER_PAGES];
+    var seen: u8[>..] = [];
+    seen.resize(pages,0);
     var extent = tx.db.pages;
     for number,i in tx.numbers {
         if number < 1 || number > pages || seen[number-1] != 0 { return 0; }

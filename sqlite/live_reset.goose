@@ -3,6 +3,7 @@
 namespace pager_linux;
 import sqlite.live_recover;
 import sqlite.live_passive;
+import sqlite.window;
 import linux.shared;
 import sqlite.wal_index;
 import sqlite.pager;
@@ -58,6 +59,10 @@ fn truncate_locked<S>(r: WalReader&, observer: S&, live: bool = false) -> sqlite
         // Recovery starts iChange at zero. A live reset must retain it.
         copy_from(region[..48],r.header[..]);
     }
+    return finish_reset(r,region[..],observer,live);
+}
+
+fn finish_reset<S>(r: WalReader&, region: u8[:], observer: S&, live: bool) -> sqlite::Outcome {
     observer.phase("verified",0);
     if !restart_header(region[..]) || !map_index(r,region.len,true,observer) || linux::sync(r.log) != 0 {
         return sqlite::Outcome.Failed;
@@ -102,7 +107,7 @@ fn reset_backfilled<S>(dir: const linux::Directory&, name: const u8[:], observer
 
 // Caller owns WRITE, CKPT, RECOVER and every WAL-dependent reader
 // lock. Slot zero is excluded only if the database requires changes.
-fn backfill_and_reset<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
+fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) -> sqlite::Outcome {
     if !r.may_backfill || r.pinned || r.slot >= 0 || !index_header(r.region,r.header[..]) {
         return sqlite::Outcome.Rejected;
     }
@@ -111,6 +116,7 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
         || (mx == 0 && !empty_extent(r)) || (mx > 0 && !exact_length(r,mx)) {
         return sqlite::Outcome.Rejected;
     }
+    if large_base(r.db) { return reset_window(r,mx,target,observer); }
     var base: u8[>..] = [];
     var log: u8[>..] = [];
     var image: u8[>..] = [];
@@ -134,4 +140,54 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
     }
     // Re-read the persisted base and the entire log before publication.
     return truncate_locked(r,observer,true);
+}
+
+// With the complete reset lock set, backfill directly from last frames.
+// A partial prior checkpoint may have copied older versions. Trust only
+// unshadowed pages already known durable, and compare those before I/O.
+fn verify_base(w: Window&, through: i64) -> bool {
+    var page: u8[4096] = [0;4096];
+    for i in w.pages {
+        if w.latest[i] == 0 || w.latest[i] > through { continue; }
+        if !read_exact(w.db,i*4096,page[..]) || page[..] != fetch(w,i+1) { return false; }
+    }
+    return true;
+}
+
+fn reset_window<S>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&) -> sqlite::Outcome {
+    var w = Window { db: r.db, wal: r.log, .. };
+    let kind = if target == sqlite::Target.None { sqlite::Target.Shard } else { target };
+    if !scan_window(w,mx,r.header[..]) || !window_catalog(w,kind)
+        || (kind == sqlite::Target.Shard && window_floor(w) < 0) { return sqlite::Outcome.Rejected; }
+    if mx == 0 { return sqlite::Outcome.Committed; }
+    let prior = linux::load_acquire(r.region,96);
+    var commit: u8[4] = [0;4];
+    if prior < 0 || prior > mx || (prior > 0 && (!read_exact(r.log,36+(prior-1)*sqlite::FRAME_SIZE,commit[..])
+        || binary::u32be(commit[..],0) == 0)) || !verify_base(w,prior) { return sqlite::Outcome.Rejected; }
+    if !map_index(r,w.region.len,false,observer) { return sqlite::Outcome.Failed; }
+    if !prefix_matches(r,w.region[..],mx) { return sqlite::Outcome.Rejected; }
+    if prior < mx {
+        if !publish_word(r,128,mx as u32) { return sqlite::Outcome.Failed; }
+        linux::shared_barrier();
+        observer.phase("attempt",0);
+        if linux::sync(r.log) != 0 { return sqlite::Outcome.Failed; }
+        observer.phase("logsync",0);
+        for i in w.pages {
+            let idx = (i+1)%w.pages;
+            if w.latest[idx] <= prior { continue; }
+            let data = fetch(w,idx+1);
+            if data.len != 4096 { return sqlite::Outcome.Failed; }
+            let n,rc = linux::write_at(r.db,idx*4096,data);
+            if n != 4096 || rc != 0 { return sqlite::Outcome.Failed; }
+            observer.phase("page",idx+1);
+        }
+        if linux::sync(r.db) != 0 { return sqlite::Outcome.Failed; }
+        observer.phase("dbsync",0);
+    }
+    var check = Window { db: r.db, wal: r.log, .. };
+    if !scan_window(check,mx,r.header[..]) || check.size != w.pages*4096
+        || !verify_base(check,mx) || !consistent(r,mx) || !exact_length(r,mx) { return sqlite::Outcome.Failed; }
+    if prior < mx && !publish_word(r,96,mx as u32) { return sqlite::Outcome.Failed; }
+    copy_from(check.region[..48],r.header[..]);
+    return finish_reset(r,check.region[..],observer,true);
 }

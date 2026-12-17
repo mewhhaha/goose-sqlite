@@ -42,30 +42,19 @@ fn cache_lookup(db: Database, k: CacheKey, now: i64, matched: Row&, raw: bool = 
     }
 }
 
-// Return 1 for a complete staged mutation, 0 for no change and -1 on error.
-fn stage_cache(tx: ChangeSet&, k: CacheKey, value: CacheValue, action: CacheAction, now: i64) -> i64 {
-    if tx.ready || tx.numbers.len != 0 || !valid_utf8(k.ns) || !valid_utf8(k.key) { return -1; }
-    var record: u8[>..] = [0];
+fn cache_record(record: u8[>..]&, k: CacheKey, value: CacheValue, action: CacheAction) -> bool {
+    record.push(0);
     write_varint(record, 13 + 2*k.ns.len);
     write_varint(record, 13 + 2*k.key.len);
     if action == CacheAction.Put {
-        if !cache_layout(tx.db) || value.body.len > MAX_BLOB || !valid_utf8(value.headers) || !valid_utf8(value.vary)
-            || value.updated < 0 || value.status < 0 { return -1; }
+        if value.body.len > MAX_BLOB || !valid_utf8(value.headers) || !valid_utf8(value.vary)
+            || value.updated < 0 || value.status < 0 { return false; }
         record.push(positive_type(value.status));
         write_varint(record, 13 + 2*value.headers.len);
         write_varint(record, 12 + 2*value.body.len);
         write_varint(record, 13 + 2*value.vary.len);
         record.push(if value.expires > 0 { positive_type(value.expires) } else { 0 });
         record.push(positive_type(value.updated));
-    } else {
-        // Recheck under RESERVED. Never remove a live replacement that arrived
-        // between the original read and the acquisition of the write lock.
-        var row = Row {};
-        let hit = cache_lookup(tx.db, k, now, row);
-        if hit == CacheHit.Invalid { return -1; }
-        if hit == CacheHit.Missing || (action == CacheAction.Expire && hit != CacheHit.Expired) {
-            return 0;
-        }
     }
     record[0] = record.len as u8;
     record.append(k.ns);
@@ -77,6 +66,26 @@ fn stage_cache(tx: ChangeSet&, k: CacheKey, value: CacheValue, action: CacheActi
         record.append(value.vary);
         if value.expires > 0 { positive_body(record, value.expires); }
         positive_body(record, value.updated);
+    }
+    return true;
+}
+
+// Return 1 for a complete staged mutation, 0 for no change and -1 on error.
+fn stage_cache(tx: ChangeSet&, k: CacheKey, value: CacheValue, action: CacheAction, now: i64) -> i64 {
+    if tx.ready || tx.numbers.len != 0 || !valid_utf8(k.ns) || !valid_utf8(k.key) { return -1; }
+    var record: u8[>..] = [];
+    if !cache_record(record,k,value,action) { return -1; }
+    if action == CacheAction.Put {
+        if !cache_layout(tx.db) { return -1; }
+    } else {
+        // Recheck under RESERVED. Never remove a live replacement that arrived
+        // between the original read and the acquisition of the write lock.
+        var row = Row {};
+        let hit = cache_lookup(tx.db, k, now, row);
+        if hit == CacheHit.Invalid { return -1; }
+        if hit == CacheHit.Missing || (action == CacheAction.Expire && hit != CacheHit.Expired) {
+            return 0;
+        }
     }
     var edits = Revisions {};
     let mode = if action == CacheAction.Put { Action.Upsert } else { Action.Remove };

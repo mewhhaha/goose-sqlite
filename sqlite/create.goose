@@ -166,7 +166,7 @@ struct Child {
 const TABLE_FANOUT: i64 = 1 + (PAGE_SIZE - 12) / (9 + 4 + 2);
 
 fn table_interior(data: u8[:], children: const Child[:]) -> bool {
-    if children.len < 2 || children.len > TABLE_FANOUT || data.len != PAGE_SIZE { return false; }
+    if children.len < 2 || children.len > 1+(PAGE_SIZE-12)/7 || data.len != PAGE_SIZE { return false; }
     for i in data.len { data[i] = 0; }
     data[0] = 5;
     put16(data, 3, children.len - 1);
@@ -178,6 +178,7 @@ fn table_interior(data: u8[:], children: const Child[:]) -> bool {
         key.clear();
         write_varint(key, children[i].maximum);
         end -= key.len + 4;
+        if end < 12+2*(children.len-1) { return false; }
         put16(data, 12+2*i, end);
         put32(data, end, children[i].number);
         copy_from(data[end+4..end+4+key.len], key[..]);
