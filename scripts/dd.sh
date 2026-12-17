@@ -11,6 +11,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 tar -xzf "toolchain/$archive" --strip-components=1 -C "$stage" "dd-$rev/src" "dd-$rev/scripts/prepare-scriptw.py"
 src="$stage/src"
+/usr/bin/python3 -B scripts/dd_inventory.py "$src"
 # The same slice argument has different Wasm lowering by memory model.
 # The returned handle owns database state. Require the pinned link blocker
 # explicitly until a DD-compatible database owner is available.

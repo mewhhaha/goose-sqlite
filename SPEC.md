@@ -2,6 +2,8 @@
 
 The release decision has two independent gates. **Offline images** permit disposable, complete snapshots and fresh output only. **DD replacement is blocked** until the same consumer traces run against a durable Goose candidate and stock SQLite, including failure paths. A successful reference trace establishes expected behavior only. No production data, migrations or default switches belong in these tests.
 
+See the [pinned operation matrix](READINESS.md) for statement coverage and outstanding DD release gates.
+
 ## Authorities
 
 - [SQLite file format §§1–3](https://sqlite.org/fileformat2.html) defines header validity, table and index b-trees, overflow and serial types. Compare physical records, including the NULL rowid alias. SQL affinity, defaults and views require a separate layer.
