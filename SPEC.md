@@ -274,7 +274,7 @@ These are process and syscall tests on disposable local files. They do not estab
 
 ## WAL append encoding · partial B2 and B6
 
-Both profiles run `tests/gate.py wal-append`. [The encoder](sqlite/wal_append.goose) takes a prepared fixed-size pager change set and an existing committed WAL prefix. The caller must supply the matching snapshot. The encoder requires 4096-byte pages and a result within 128 MiB. A fresh generation instead uses its new WAL header as the checksum seed. The live publisher separately enforces the 12,254-frame mapped limit. The [fixture driver](tests/linux/wal_write.goose) in encode mode emits only the suffix. It never edits either input.
+Both profiles run `tests/gate.py wal-append`. [The encoder](sqlite/wal_append.goose) takes a prepared pager change set of up to 36 pages and an existing committed WAL prefix. The caller must supply the matching snapshot. The encoder requires 4096-byte pages and a result within 128 MiB. A fresh generation instead uses its new WAL header as the checksum seed. The live publisher separately enforces the 12,254-frame mapped limit. The [fixture driver](tests/linux/wal_write.goose) in encode mode emits only the suffix. It never edits either input.
 
 - [test_recovery](tests/wal_append.py) creates a routed KV insert at floor 4 on the stock DD fixture. A stock SQL transaction on a recovered twin supplies the expected rows. Independently recompute both checksum orders. Require floor, table, PK and page-one frames, unchanged salts and exactly one commit marker. For both orders, stock SQLite alone rebuilds SHM on fresh copies at seven cuts per frame and after corruption in each frame. Verify schema, typed rows and rowids across all six tables, forced PK lookup and integrity. Only a complete valid commit exposes floor 5.
 - **test_refuse** requires no suffix for a damaged prefix, uncommitted frames, stale salt tail, partial frame or stale floor.
@@ -283,7 +283,7 @@ Detached recovery establishes the on-disk boundary. It provides no evidence for 
 
 ## Live WAL writer gate · partial B2, B5 and B6
 
-Both profiles require `tests/gate.py wal-write`. [The Linux test executable](tests/linux/wal_write.goose) uses [the same encoder](sqlite/wal_append.goose) after pinning the current revision, taking WRITE and shared checkpoint locks and validating the snapshot again. The [publication contract](PAGER.md#live-wal-write-and-checkpoint-plan) requires a trusted active stock owner, default unix powersafe overwrite, an already durable WAL name and a clean partially or wholly uncheckpointed generation. Up to three 32 KiB regions, 4096-byte pages and an existing fixed-size DD state shard are covered. The database handle is read-only. The writer issues no SQL.
+Both profiles require `tests/gate.py wal-write`. [The Linux test executable](tests/linux/wal_write.goose) uses [the same encoder](sqlite/wal_append.goose) after pinning the current revision, taking WRITE and shared checkpoint locks and validating the snapshot again. The [publication contract](PAGER.md#live-wal-write-and-checkpoint-plan) requires a trusted active stock owner, default unix powersafe overwrite, an already durable WAL name and a clean partially or wholly uncheckpointed generation. Up to three 32 KiB regions, 4096-byte pages and an existing bounded DD state shard are covered. The database handle is read-only. The writer issues no SQL.
 
 | Required test in [wal_write.py](tests/wal_write.py) | Evidence |
 |---|---|
@@ -373,7 +373,7 @@ Both profiles require [TestScan.test_regions](tests/wal_recover.py) under `wal-r
 
 ## First commit after truncation · partial B2, B5 and B6
 
-Both profiles require [TestGeneration](tests/wal_generation.py) under `tests/gate.py wal-generation`. The same direct executable handles an established prefix and the [first-commit protocol](PAGER.md#first-commit-after-truncate). Require 4096-byte pages, fixed-size DD KV changes, an existing empty WAL and a trusted live owner. Allow stale directory data after stock TRUNCATE and an empty geometry after stock first open. Keep the first transaction within one region and allow retained capacity up to three regions.
+Both profiles require [TestGeneration](tests/wal_generation.py) under `tests/gate.py wal-generation`. The same direct executable handles an established prefix and the [first-commit protocol](PAGER.md#first-commit-after-truncate). Require 4096-byte pages, bounded DD KV changes, an existing empty WAL and a trusted live owner. Allow stale directory data after stock TRUNCATE and an empty geometry after stock first open. Keep the first transaction within one region and allow retained capacity up to three regions.
 
 - **test_truncate** holds a stock database-only reader across the entire operation. Require old visibility after lookup publication, stock writer exclusion, a byte-exact directory, header and frame checksums, exact positional writes, header and directory sync before frames and another WAL sync before publication. Compare a fresh stock process and detached recovery with an independent SQL transaction. Require stock append, checkpoint, truncate and reopen.
 - **test_conflict** checks both a preexisting stock writer and a stock winner between the Goose read pin and WRITE acquisition. Never overwrite the winner’s data.
@@ -415,3 +415,12 @@ PASSIVE applies the same resource cap. Reader and backfill counts are global. Va
 - **TestRegionWriter.test_second, test_third** also check Goose partial and full progress after a boundary-spanning Goose transaction followed by a stock append, retaining both pinned readers until release.
 
 These Linux x86-64 fixture tests leave database size changes, concurrent reset, larger generations, asynchronous DD workers, full rollback rehearsal and media durability blocked.
+
+## WAL database growth · partial B2, B3, B5 and B6
+
+Both profiles require [wal-growth](tests/wal_growth.py). Stock SQLite fills the actual DD worker_kv leaf or its automatic primary index on shard 12. Use the same routed mutation, [pager](sqlite/pager.goose) and WAL publisher as other live transactions. Require a complete dense suffix of new pages, no duplicates, one page-one change naming the final size and exactly one commit frame carrying that size. Reject overflow or a result beyond the mutable shard bound. Verify all DD tables, typed values and rowids, forced index order, dbstat shape and integrity independently.
+
+- **TestGrowthWrite.test_table, test_index, test_first** split root 3 from 12 to 14 pages and root 4 from 14 to 16 pages. Test established and empty generations. Hold stock and Goose readers before publication, pause after WAL sync and lookup entries, then verify paired header visibility, old snapshots, fresh reads, stock checkpoint, reopen and subsequent write.
+- **test_interrupt** kills the writer after each of eight frame headers and payloads, after sync, during lookup and header publication and after release. Inject a WAL sync failure. Compare both stock and Goose recovery with the stock SQL twin. A complete commit can survive without an acknowledgment.
+
+The database stays unchanged during append. The original stock owner handles growth checkpoints in these writer tests. Goose checkpoint resizing is a separate gate.

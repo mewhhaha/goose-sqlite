@@ -56,6 +56,31 @@ fn bump_generation(tx: ChangeSet&) {
     put32(header, 96, 0);
 }
 
+// Both journal policies publish the same dense change set. Validate the
+// final length before either policy begins I/O. Every added page must be
+// supplied once in allocation order, and page one must name the new end.
+fn prepared_pages(tx: const ChangeSet&) -> i64 {
+    let count = tx.numbers.len;
+    if !tx.ready || tx.db.local || tx.db.page_size != PAGE_SIZE || count < 1
+        || tx.db.pages < 1 || tx.db.pages > MAX_SHARD_PAGES || count > MAX_SHARD_PAGES
+        || tx.added < 0 || tx.added > MAX_SHARD_PAGES-tx.db.pages
+        || tx.dirty.len != count*PAGE_SIZE { return 0; }
+    let pages = tx.db.pages+tx.added;
+    var seen: u8[MAX_SHARD_PAGES] = [0; MAX_SHARD_PAGES];
+    var extent = tx.db.pages;
+    for number,i in tx.numbers {
+        if number < 1 || number > pages || seen[number-1] != 0 { return 0; }
+        seen[number-1] = 1;
+        if number > extent {
+            if number != extent+1 { return 0; }
+            extent = number;
+        }
+        if number == 1 && binary::u32be(tx.dirty[..],i*PAGE_SIZE+28) != pages { return 0; }
+    }
+    if seen[0] == 0 || extent != pages { return 0; }
+    return pages;
+}
+
 // Export to a fresh buffer. Publication to a live file requires the VFS protocol.
 fn snapshot(tx: const ChangeSet&, out: u8[>..]&) -> const u8[:] {
     if !tx.ready || out.len != 0 { return "no prepared image or nonempty output"; }

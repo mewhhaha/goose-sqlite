@@ -20,25 +20,9 @@ fn journal_checksum(data: const u8[:], nonce: u32) -> u32 {
 // Emit the finalized representation of one sector-aligned segment, without
 // claiming it has been synchronized. A VFS must publish the header last.
 fn journal(tx: const ChangeSet&, nonce: u32, out: u8[>..]&) -> const u8[:] {
-    if tx.db.local || !tx.ready || tx.numbers.len == 0 || tx.db.page_size != 4096 || out.len != 0 {
-        return "invalid journal request";
-    }
-    var added = 0;
-    var header = false;
-    if tx.dirty.len != tx.numbers.len * PAGE_SIZE { return "invalid dirty extent"; }
-    for n in tx.numbers {
-        if n < 1 { return "invalid page"; }
-        if n == 1 { header = true; }
-        if n > tx.db.pages {
-            added += 1;
-            if n != tx.db.pages + added { return "noncontiguous growth"; }
-        }
-    }
-    if !header || added != tx.added || tx.db.pages + added > MAX_SHARD_PAGES {
-        return "invalid journal extent";
-    }
+    if prepared_pages(tx) == 0 || out.len != 0 { return "invalid journal request"; }
     out.append(JOURNAL_MAGIC);
-    binary::write_u32be(out, (tx.numbers.len - added) as u32);
+    binary::write_u32be(out, (tx.numbers.len - tx.added) as u32);
     binary::write_u32be(out, nonce);
     binary::write_u32be(out, tx.db.pages as u32);
     binary::write_u32be(out, 4096);
