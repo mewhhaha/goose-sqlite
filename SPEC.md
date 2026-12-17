@@ -160,18 +160,18 @@ Accept one reservation of 1–256 positions, ordered bound upserts ending at rem
 
 Both CI profiles also run [the prepared full DD server check](scripts/dd_server.py) with pinned [Scriptw cb96273](https://github.com/mewhhaha/scriptw/tree/cb962733e4f40def15579b6a2e6d3d95ac45300f) and DD’s own prepare-scriptw script. Stage the same typed forwarders in a disposable copy. Require direct memory64 compilation, exact provider signatures, zero remaining SQL or memory helper imports and the typed dd_notify boundary. This check stops at Wasm. The executable owner and cache gates above use wtime-aot.
 
-Run `./scripts/dd-launch.sh /path/to/goose-linux` with a private checkout containing [5feeed1](https://github.com/mewhhaha/goose-linux/tree/5feeed18802339a221a19d7f07b21a36b209bcb3) for the separate native link diagnostics. Archive only this revision, compare both L27 inventory files byte for byte and apply Linux's completion installer and large-host registration hook to a staged server with pinned DD and Scriptw in both profiles.
+Run `./scripts/dd-launch.sh /path/to/goose-linux` with a private checkout containing [7a32dfb](https://github.com/mewhhaha/goose-linux/tree/7a32dfbee96d004dc2f7e6f85d6e6f1ef9af0730) for the separate native link diagnostics. Archive only this revision, compare both L27 inventory files byte for byte and apply Linux's completion installer and large-host registration hook to a staged server with pinned DD and Scriptw in both profiles.
 
 | Full server diagnostic | Required failure, no ELF |
 |---|---|
 | L23 original source | All 22 signatures. First unresolved native import env.sql_open(i64,i64) → i64. |
-| L39 with this owner and shared Linux completion | Require no SQL, memory helper or completion imports. First unresolved native import env.gs_mul_add(f64,f64,f64) → f64. |
+| L42 with this owner and shared Linux completion | Require no SQL, memory helper or completion imports. Verify the exact fused math, guest interrupt and CPU pinning signatures against L42. First unresolved native import env.dd_guest_reset(i64,i64,i64,i64) → i64. |
 
 A changed failure or a linked executable requires reassessment. These controls give no runtime credit for full-server launch, non-SQL host services or concurrent use of the serialized registry.
 
 ### Stock DD loopback restart
 
-Run `./scripts/dd-restart.sh /path/to/goose-linux /path/to/stock/dd_server` on Debian 13 x64 after the direct build. Use the same Linux checkout as the launch diagnostic. The [L26 stock build](https://github.com/mewhhaha/goose-linux/blob/5feeed18802339a221a19d7f07b21a36b209bcb3/SPEC.md#l26--stock-dd-deployment-and-rollback-into-the-direct-restart-path) must match SHA256 `38ab9ebcaff9c8696d4026b0a59167ed4518f2dcd498faa689808e5cb3a86179`. Only the independent stock server uses its native dependencies. [The restart test](tests/dd_restart.py) uses temporary data, a fresh private token and Linux's stock loopback fixture. Both direct profiles must pass.
+Run `./scripts/dd-restart.sh /path/to/goose-linux /path/to/stock/dd_server` on Debian 13 x64 after the direct build. Use the same Linux checkout as the launch diagnostic. The [L26 stock build](https://github.com/mewhhaha/goose-linux/blob/7a32dfbee96d004dc2f7e6f85d6e6f1ef9af0730/SPEC.md#l26--stock-dd-deployment-and-rollback-into-the-direct-restart-path) must match SHA256 `38ab9ebcaff9c8696d4026b0a59167ed4518f2dcd498faa689808e5cb3a86179`. Only the independent stock server uses its native dependencies. [The restart test](tests/dd_restart.py) uses temporary data, a fresh private token and Linux's stock loopback fixture. Both direct profiles must pass.
 
 1. Deploy one and two through stock DD's HTTP API and observe two at /ok. Ensure a live WAL after the stock process exits. Require unchanged bytes after a duplicate ID.
 2. Save candidate three through Goose. Kill a Goose checkpoint during the second header copy at offset 48. Keep a stock connection open, check the active ID and all nine typed columns, complete TRUNCATE and check integrity.

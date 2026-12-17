@@ -20,6 +20,9 @@ def check(wasm, *, completion=False):
     section, _, types = link.check(wasm, {})
     stream = section(2)
     notify = []
+    expected = {b"gs_mul_add": (b"|||",b"|"), b"gs_mul_addf": (b"}}}",b"}"),
+                b"dd_guest_interrupt": (b"~~",b""), b"posix_pin_cpu": (b"~",b"~")}
+    native = {}
     for _ in range(link.unsigned(stream)):
         namespace, name = link.vector(stream), link.vector(stream)
         if stream.read(1) != b"\0":
@@ -27,10 +30,16 @@ def check(wasm, *, completion=False):
         typ = types[link.unsigned(stream)]
         if name in (b"dd_address",b"dd_copy_in",b"dd_copy_out"):
             raise ValueError("memory primitive still imported")
+        if completion and namespace == b"env" and name in expected:
+            if name in native:
+                raise ValueError("duplicate Linux binding")
+            native[name] = typ
         if completion and name == b"dd_completion_fd":
             raise ValueError("unbound completion descriptor")
         if name == b"dd_notify":
             notify.append((namespace,typ))
+    if completion and native != expected:
+        raise ValueError("Linux fused math or guest ABI changed")
     if notify != ([] if completion else [(b"env",(b"",b""))]):
         raise ValueError("reassess native DD completion boundary")
     print("Full DD memory64: 22 SQL bindings, zero residual SQL imports. Native launch unverified.")
@@ -52,7 +61,7 @@ def direct(work, prepared, goosew, opt):
 
 
 def launch(work, linux, opt):
-    # Linux L39 with this revision of the owner. Use its pinned large
+    # Linux L42 with this revision of the owner. Use its pinned large
     # host linker and verify the failure separately from the raw server.
     sys.path.insert(0,str(linux/"integration"))
     import full_dd
@@ -72,7 +81,7 @@ def launch(work, linux, opt):
                        env=dict(os.environ,BUILD_OUT=str(products),GOOSE_OPT=opt,GOOSEW_DAEMON="0",
                                 PYTHONPATH=str(link.ROOT/"scripts")))
     wasm = products/"dd_server.wasm"
-    marker = b'"env"::"gs_mul_add" (FuncType { params: [F64, F64, F64], results: [F64] }) is not supported'
+    marker = b'"env"::"dd_guest_reset" (FuncType { params: [I64, I64, I64, I64], results: [I64] }) is not supported'
     if not wasm.exists() or not p.returncode or (products/"dd_server.elf").exists() or marker not in p.stderr:
         raise SystemExit(f"full server link changed {p.stderr[-1600:]!r}")
     check(wasm,completion=True)
