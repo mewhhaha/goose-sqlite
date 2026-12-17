@@ -492,7 +492,8 @@ fn evidence_image(id: i64, image: u8[>..]&) -> bool {
 // Hold both guards through comparison. A close may compact the shared
 // projection arena, so retire the handle only after consuming all borrows.
 fn pinned_evidence(c: Connection&, k: sqlite::Key, prior: Revision, published: Revision) -> Evidence {
-    if statement_pin(c) != pager_linux::Pin.Pinned { return Evidence.Unavailable; }
+    if !pager_linux::index_header(c.reader.region,c.reader.header[..])
+        || pager_linux::pin_slot(c.reader,true,true) != pager_linux::Pin.Pinned { return Evidence.Unavailable; }
     c.reader.pinned = true;
     let mx: i64 = binary::u32le(c.reader.header[..],16);
     if !(if mx == 0 { pager_linux::empty_extent(c.reader) }
