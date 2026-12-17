@@ -65,3 +65,77 @@ Failures, skipped coverage or any change to results, visibility,
 durability or resource guarantees block promotion. The [replacement
 gate](READINESS.md) additionally requires operational coverage and
 physical durability evidence outside these local tests.
+
+## Replay the revision experiment
+
+Use the same [ordinary prerequisites](SPEC.md#ordinary-native-dd-gate)
+and a full clone containing the starting commit. Supply absolute paths
+to the three provider checkouts and to the independently built native
+DD server. [The runner](scripts/runtime-target.sh) verifies the pins,
+applies the [experimental diff](benchmarks/dd-reads/runtime-revision.patch)
+to a disposable Git index and checks the resulting tree. It extracts
+both builds, runs the clean direct workflows and the ordinary staged
+DD gate, then checks hashes before timing. Preload the usual pinned
+toolchain archives for an offline run. Keep benchmark execution serial.
+
+```bash
+set -euo pipefail
+for profile in release fast; do
+    ./scripts/runtime-target.sh "$profile" "$linux" "$codecs" "$https" "$stock_dd" > "$profile.log" 2>&1
+    grep -E '^(RUNTIME |storage |wall |diagnostic |PASS (release|fast)$)' "$profile.log" > "$profile.dat"
+done
+./scripts/runtime-target.sh phases "$linux" "$codecs" "$https" "$stock_dd" > phases.log 2>&1
+grep '^PHASE ' phases.log > phases.dat
+/usr/bin/python3 -B tests/runtime_phases.py phases.dat
+/usr/bin/python3 -B tests/runtime_report.py release.dat fast.dat
+```
+
+A complete observation log ends in `PASS` and its profile. This attests
+the response, data and integrity checks. [The scorer](tests/runtime_report.py)
+verifies both profiles, digest headers, order, dimensions and completion.
+It exits 2 when the stock runtime target remains open. A malformed
+recording fails separately. Freeze new pairs of digests after testing
+new builds. Never substitute a different input or omit a losing cell.
+
+**HTTP.** Each cell uses 24 fresh starts, two blocks of 12, 744 warm
+samples and six additional diagnostic starts. Recreate the stock seed
+per workload and profile. Close stock after TRUNCATE for zero frames.
+Otherwise keep stock readers on the first revision with one or 33
+committed frames, reaching floor 34. The L80 request driver compares
+every returned value with the expected fixture. Existing files and
+retained frames may be in the OS cache. This measures the first real
+request after health, excluding deployment and process launch.
+
+**Storage.** Start one checked connection per provider and read the
+floor on each. Send identical line commands to the persistent DD
+memory64 SQL owners and a Python worker using the pinned stock library.
+Seed 5,201 stock rows including a mutable key. Alternate a one-row
+`BEGIN IMMEDIATE` reservation and upsert with TRUNCATE for 24 cycles.
+Read the floor inside the transaction and after commit, verify the
+typed row and floor from another stock connection, verify empty WALs
+after each checkpoint and compare every rowid and value after close
+and stock reopen. Time each command through receipt of its reply.
+The stock worker uses the same SQL directly. The Python and Goose
+drivers have different overhead. Process memory includes the driver.
+No storage result describes end-to-end HTTP write latency.
+
+**Units.** The data header lists SHA-256 for stock DD, before and
+candidate DD, before and candidate SQL owners, then schema. Each row
+gives phase, workload, frame setting, trial and arm. For storage the
+fields are elapsed ns, worker CPU ns, worker VmHWM KiB and WAL bytes.
+Wall rows have 32 HTTP times in ns. Diagnostic rows begin with aggregate
+PSS KiB after first response and server leader VmHWM KiB after the
+warm calls. Each subsequent triple gives elapsed ns, CPU ns and number
+of processes. Linux process CPU clocks include thread work. A newly
+observed process contributes CPU since birth. Reject loss of an
+observed process during a request. Short-lived children that exist
+entirely between observations would be missed. Leader high water
+excludes other processes, so compare group PSS separately.
+
+**Phase probe.** Only disposable release builds have timers. Compare
+12 alternating paired cold storage calls per WAL length, validating
+the 32-shard list result, 170 SQL queries and 426 independent window
+scans on each. Report component medians separately from HTTP data.
+The measured walk excludes page acquisition but can include faults
+while touching mapped bytes. This probe cannot attribute a particular
+HTTP tail to a specific phase.
