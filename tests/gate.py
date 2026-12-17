@@ -5,7 +5,7 @@ import unittest
 
 REQUIRED = {
     "wal-reset": ("wal_reset", {"TestReset": "stock refuse cuts failures rollover passive_handoff"}),
-    "wal-passive": ("wal_passive", {"TestPassive": "pins zero competing writer racing_commit cuts errors"}),
+    "wal-passive": ("wal_passive", {"TestPassive": "pins zero competing writer racing_commit cuts errors randomized"}),
     "wal-checkpoint": ("wal_checkpoint", {"TestCheckpoint": "full reset busy reject cuts faults"}),
     "wal-recover": ("wal_recover", {"TestScan": "boundaries malformed reject", "TestRebuild": "lease tails ownership interrupt writer_crash"}),
     "wal-write": ("wal_write", {"TestWrite": "publish stale region kill io short directory"}),

@@ -1,5 +1,6 @@
 """Compare the same live WAL schedule on two stock-initialized DD shards."""
 from contextlib import closing
+import random
 import resource
 import signal
 import sqlite3
@@ -100,6 +101,48 @@ class PassivePair(Cold):
         return [r1,r2,r3]
 
 
+    def interrupted(self,stop=None,fault=None,short=False):
+        self.sql("""BEGIN IMMEDIATE; UPDATE worker_kv SET value=x'0001';
+            UPDATE memory_state SET value=x'fa01'; COMMIT;""")
+        pinned = self.pin()
+        self.sql("UPDATE state_floor SET version=5")
+        before = raw(self.wal)
+        latest = state(self.stock)
+        if stop:
+            p = self.start(stop,mode="passive")
+            self.kill(p)
+        elif fault:
+            trace = self.ref.root/"failed.trace"
+            self.finish(self.start(mode="passive",trace=trace,inject=fault),6)
+            self.assertIn("INJECTED",trace.read_text())
+        elif short:
+            limit = 5*4096-17
+            def constrain():
+                signal.signal(signal.SIGXFSZ,signal.SIG_IGN)
+                resource.setrlimit(resource.RLIMIT_FSIZE,(limit,limit))
+            p = subprocess.run([*CMD,"passive",self.path.name,"-"],cwd=self.path.parent,
+                               preexec_fn=constrain,capture_output=True,timeout=10)
+            self.assertEqual((p.returncode,p.stdout,p.stderr),(6,b"",b""))
+        self.assertEqual(raw(self.wal),before)
+        counters = progress(self.path)
+        self.assertEqual(counters[:2],(3,2 if stop=="complete0" else 0))
+        self.assertEqual(counters[-1],0 if stop=="captured0" else 2)
+        partial = raw(self.path)
+        if stop=="page3" or fault=="pwrite64:error=ENOSPC:when=2":
+            self.assertNotEqual(partial[8192:12288],self.base[8192:12288])
+            self.assertEqual(partial[16384:20480],self.base[16384:20480])
+        if short:
+            self.assertEqual(partial[limit:],self.base[limit:])
+            self.assertNotEqual(partial[16384:limit],self.base[16384:limit])
+        self.assertEqual(recover(partial,before),latest)
+        self.check_pin(pinned)
+        self.assertEqual(state(self.db),latest)
+        self.run_passive((0,3,2))
+        self.check_pin(pinned,release=True)
+        self.run_passive((0,3,3))
+        self.reopen()
+
+
 class TestPassive(PassivePair):
     def test_pins(self):
         readers = self.revisions()
@@ -176,51 +219,10 @@ class TestPassive(PassivePair):
         self.run_passive((0,2,2))
         self.reopen()
 
-    def interrupted(self,stop=None,fault=None,short=False):
-        self.sql("""BEGIN IMMEDIATE; UPDATE worker_kv SET value=x'0001';
-            UPDATE memory_state SET value=x'fa01'; COMMIT;""")
-        pinned = self.pin()
-        self.sql("UPDATE state_floor SET version=5")
-        before = raw(self.wal)
-        latest = state(self.stock)
-        if stop:
-            p = self.start(stop,mode="passive")
-            self.kill(p)
-        elif fault:
-            trace = self.ref.root/"failed.trace"
-            self.finish(self.start(mode="passive",trace=trace,inject=fault),6)
-            self.assertIn("INJECTED",trace.read_text())
-        elif short:
-            limit = 5*4096-17
-            def constrain():
-                signal.signal(signal.SIGXFSZ,signal.SIG_IGN)
-                resource.setrlimit(resource.RLIMIT_FSIZE,(limit,limit))
-            p = subprocess.run([*CMD,"passive",self.path.name,"-"],cwd=self.path.parent,
-                               preexec_fn=constrain,capture_output=True,timeout=10)
-            self.assertEqual((p.returncode,p.stdout,p.stderr),(6,b"",b""))
-        self.assertEqual(raw(self.wal),before)
-        counters = progress(self.path)
-        self.assertEqual(counters[:2],(3,2 if stop=="complete0" else 0))
-        self.assertEqual(counters[-1],0 if stop=="captured0" else 2)
-        partial = raw(self.path)
-        if stop=="page3" or fault=="pwrite64:error=ENOSPC:when=2":
-            self.assertNotEqual(partial[8192:12288],self.base[8192:12288])
-            self.assertEqual(partial[16384:20480],self.base[16384:20480])
-        if short:
-            self.assertEqual(partial[limit:],self.base[limit:])
-            self.assertNotEqual(partial[16384:limit],self.base[16384:limit])
-        self.assertEqual(recover(partial,before),latest)
-        self.check_pin(pinned)
-        self.assertEqual(state(self.db),latest)
-        self.run_passive((0,3,2))
-        self.check_pin(pinned,release=True)
-        self.run_passive((0,3,3))
-        self.reopen()
-
     def test_cuts(self):
         for point in ("captured0","attempt0","logsync0","page3","page5","dbsync0","complete0"):
             with self.subTest(point=point):
-                case = TestPassive()
+                case = PassivePair()
                 try:
                     case.setUp()
                     case.interrupted(stop=point)
@@ -231,9 +233,38 @@ class TestPassive(PassivePair):
         for fault in ("fsync:error=EIO:when=1","fsync:error=EIO:when=2",
                       "pwrite64:error=ENOSPC:when=1","pwrite64:error=ENOSPC:when=2",None):
             with self.subTest(fault=fault):
-                case = TestPassive()
+                case = PassivePair()
                 try:
                     case.setUp()
                     case.interrupted(fault=fault,short=fault is None)
                 finally:
                     case.doCleanups()
+
+    def test_randomized(self):
+        rng = random.Random(4161)
+        pins = []
+        high_water = 0
+        for i in range(120):
+            with self.subTest(commit=i):
+                if pins and rng.randrange(3)==0:
+                    self.check_pin(pins.pop(rng.randrange(len(pins))),release=True)
+                changes = [f"UPDATE state_floor SET version={i+5}"]
+                if rng.getrandbits(1):
+                    changes.append("UPDATE memory_outbox SET attempt_count=attempt_count+1")
+                if rng.getrandbits(1):
+                    changes.append(f"UPDATE worker_kv SET value=x'{rng.randbytes(23).hex()}'")
+                if rng.getrandbits(1):
+                    changes.append(f"UPDATE memory_state SET value=x'{rng.randbytes(11).hex()}'")
+                self.sql("BEGIN IMMEDIATE; "+"; ".join(changes)+"; COMMIT;")
+                if len(pins)<4 and rng.getrandbits(1):
+                    pins.append(self.pin())
+                high_water = max(high_water,len(pins))
+                self.run_passive()
+                for pin in pins:
+                    self.check_pin(pin)
+        self.assertEqual(high_water,4)
+        for pin in pins:
+            self.check_pin(pin,release=True)
+        status,end,copied = self.run_passive()
+        self.assertEqual((status,copied),(0,end))
+        self.reopen()

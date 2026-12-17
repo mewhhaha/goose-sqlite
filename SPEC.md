@@ -347,6 +347,7 @@ Both profiles run `tests/gate.py wal-passive`. [The live checkpointer](sqlite/li
 | test_pins | With readers at frames 2, 4 and 6, the seven-frame log advances through 2, 2, 4, 6 and 7. A page shadowed beyond the safe end stays unchanged. Check the kernel lock trace. |
 | test_zero, test_competing | A database-only pin prevents all copying. Another Goose checkpointer and a stock checkpointer both report busy while CKPT is owned. |
 | test_writer, test_racing_commit | Checkpoint during a real stock spill. Separately let a writer commit between WAL sync and page copying. Publish only the captured progress, then finish at the new end. |
+| test_randomized | Seed 4161 varies page sets, BLOBs, reader acquisition and out-of-order release for 120 transactions. Reach four simultaneous pins. Check every retained snapshot and compare each checkpoint with stock. Require complete backfill and stock reopen after releasing every pin. |
 | test_cuts, test_errors | Kill at seven barriers. Inject both sync failures, both page write failures and a real partial page write. Check attempted versus completed progress, pinned visibility and independent recovery, then require byte-exact retry against stock. |
 
 This covers a bounded PASSIVE operation. No implicit recovery on attachment, automatic checkpoint scheduling, wait policy, file growth, shrink, multi-region support or DD worker integration. Requiring database sync on partial progress is a conservative extra barrier.
