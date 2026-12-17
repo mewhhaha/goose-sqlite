@@ -339,6 +339,61 @@ fn read_trace(argv: u8[:][:]) {
 
 // Run the pinned DD initializer and lazy shard lookup in an isolated root.
 // The synchronous harness owns every handle. No async jobs are submitted.
+var probe_unit: bool = false;
+var probe_watch: bool = false;
+var probe_row: i64 = 0;
+fn watch_revision(v: i64) {
+    print(v);
+    if probe_row == 0 { pause(); }
+    probe_row += 1;
+}
+
+fn unit_trace(mode: const u8[:]) {
+    let idx = state_shard_index("worker","binding","x");
+    if mode == "owner" {
+        let db = dd_db_open("state/shard-17.db");
+        let other = dd_db_open("state/shard-00.db");
+        assert(db > 0 && other > 0 && idx == 17 && ddsql::begin_shard_v1(other) == 0);
+        let unit = ddsql::begin_shard_v1(db);
+        assert(unit > 0 && ddsql::begin_reads_v1(4) < 0 && ddsql::begin_shard_v1(db) < 0);
+        assert(ddsql::end_reads_v1(db,unit,true) < 0 && ddsql::end_shard_v1(other,unit,true) < 0);
+        assert(ddsql::end_shard_v1(db,unit+1,true) < 0 && dd_db_checkpoint(db) < 0);
+        assert(sql_prepare(db,FLOOR) < 0 && sql_prepare(db,"BEGIN IMMEDIATE") < 0);
+        assert(!init_state_shard_schema(other) && init_state_shard_schema(db));
+        let stmt = sql_prepare(db,FLOOR);
+        assert(stmt > 0 && sql_next(stmt) == 1);
+        assert(ddsql::end_shard_v1(db,unit,true) == 0);
+        stale(stmt);
+        let again = ddsql::begin_shard_v1(db);
+        assert(again > unit && ddsql::end_shard_v1(db,unit,true) < 0);
+        assert(init_state_shard_schema(db) && ddsql::end_shard_v1(db,again,false) == 0);
+        let last = ddsql::begin_shard_v1(db);
+        assert(last > again && init_state_shard_schema(db));
+        dd_db_close(db);
+        assert(ddsql::end_shard_v1(db,last,true) == 0);
+        dd_db_close(other);
+        pause();
+        return;
+    }
+    probe_unit = mode != "plain";
+    probe_watch = mode == "pause";
+    let db = ensure_state_shard(g_storage,idx);
+    assert(ddsql::scoped_reads == -1 && ddsql::startup_db == 0);
+    for i in ddsql::pool.len {
+        assert(!ddsql::pool[i].reader.pinned && ddsql::pool[i].reader.slot == -1
+            && ddsql::pool[i].prefix.proof.slot == 0 && ddsql::pool[i].stmt == 0);
+    }
+    if db <= 0 {
+        assert(g_storage.shard_dbs[idx] < 0);
+        write_stderr("rejected\n");
+        pause();
+        return;
+    }
+    print(g_storage.shard_versions[idx]);
+    if mode == "pause" { pause(); print(read_floor(db)); }
+    dd_db_close(db);
+}
+
 fn startup(argv: u8[:][:]) {
     if argv[2] == "attach" {
         assert(argv.len == 4);
@@ -361,6 +416,7 @@ fn startup(argv: u8[:][:]) {
     ddsql::allow_storage_init = true;
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
+    if op == "unit" { unit_trace(argv[3]); return; }
     if op == "checksum" {
         var reader = ddsql::WordChecksum {};
         var page: u8[4096] = [0;4096];

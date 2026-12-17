@@ -276,6 +276,11 @@ if __name__=="__main__":
         register(tree)
         live_registered.install_snapshot(tree)
         io.install_scope(tree)
+        if os.getenv("DD_SHARD_UNIT")=="1":
+            sys.path.insert(0,str(Path(root)/"scripts"))
+            from dd_shard_unit import install as install_shard_unit
+            install_shard_unit(tree)
+            print("TEST ONLY staged DD first-shard unit",revision,flush=True)
         if os.getenv('DD_COLD_PHASES')=='1': dd_cold.install(tree)
     live_registered.install=install
     full_dd_native.check(args,revision,work)

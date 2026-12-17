@@ -1,8 +1,11 @@
 """DD's first shard open is a sequence of autocommit statements."""
-from contextlib import closing
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 import re
+import select
+import subprocess
+from dd_sql import CMD
 import sqlite3
 import tarfile
 from tempfile import TemporaryDirectory
@@ -97,3 +100,170 @@ class TestStartup(unittest.TestCase):
         self.assertEqual(reader.execute(READS[0]).fetchall(),[(84,)])
         self.assertEqual(self.checkpoint(),(0,0,0))
         self.assertEqual(reader.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def invoke(self,mode,trace=()):
+        return [*trace,*CMD,"disposable-storage","unit",mode]
+
+    def ready(self,p,message=b"ready\n"):
+        self.assertTrue(select.select([p.stderr],[],[],10)[0])
+        self.assertEqual(p.stderr.readline(),message)
+
+    @contextmanager
+    def session(self,mode="pause",trace=()):
+        with subprocess.Popen(self.invoke(mode,trace),cwd=self.root,env={},stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0) as p:
+            try:
+                self.ready(p)
+                yield p
+            finally:
+                if p.poll() is None:
+                    p.kill()
+
+    def finish(self,p,expected):
+        out,err=p.communicate(b"go\n",timeout=10)
+        self.assertEqual((p.returncode,out,err),(0,b"".join(f"{x}\n".encode() for x in expected),b""))
+
+    def test_visibility(self):
+        old=self.connect()
+        old.execute("BEGIN")
+        old.execute(READS[0]).fetchall()
+        with self.session() as p:
+            self.commit()
+            self.assertEqual([old.execute(q).fetchone()[0] for q in READS],[33,3,4,5])
+            self.assertEqual(self.checkpoint()[0],1)
+            old.rollback()
+            # One extra reader remains until the next statement or cleanup.
+            self.assertEqual(self.checkpoint()[0],1)
+            p.stdin.write(b"go\n")
+            self.ready(p)
+            self.assertEqual(self.checkpoint(),(0,0,0))
+            self.advance(33)
+            self.finish(p,[33,79,81,82,82,116])
+        self.assertEqual(self.writer.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def test_rollback(self):
+        with self.session() as p:
+            self.writer.execute("BEGIN IMMEDIATE")
+            self.writer.execute("UPDATE worker_kv SET version=102")
+            p.stdin.write(b"go\n")
+            self.assertFalse(select.select([p.stderr],[],[],.02)[0])
+            self.writer.rollback()
+            self.ready(p)
+            self.assertEqual(self.checkpoint(),(0,0,0))
+            self.finish(p,[33,3,4,5,33,33])
+
+    def test_checkpoint(self):
+        with self.session() as p:
+            self.assertEqual(self.writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone(),(0,33,33))
+            self.assertEqual(self.checkpoint()[0],1)
+            p.stdin.write(b"go\n")
+            self.ready(p)
+            self.assertEqual(self.checkpoint(),(0,0,0))
+            self.advance(33)
+            self.finish(p,[33,3,4,5,33,66])
+
+    def test_owner(self):
+        with self.session("owner") as p:
+            self.assertEqual(self.checkpoint(),(0,0,0))
+            self.finish(p,[])
+
+    def test_damage(self):
+        wal=Path(str(self.path)+"-wal")
+        clean=wal.read_bytes()
+        self.assertEqual(len(clean),32+33*4120)
+        for offset in [17,32+12*4120+44,len(clean)-1,None]:
+            with self.subTest(offset=offset), self.session() as p:
+                try:
+                    with wal.open("r+b",buffering=0) as file:
+                        if offset is None:
+                            file.truncate(len(clean)-1)
+                        else:
+                            file.seek(offset)
+                            file.write(bytes([clean[offset]^1]))
+                    p.stdin.write(b"go\n")
+                    self.ready(p,b"rejected\n")
+                    self.ready(p)
+                finally:
+                    with wal.open("r+b",buffering=0) as file:
+                        file.write(clean)
+                # Check before process exit. A leaked read mark blocks reset.
+                self.assertEqual(self.checkpoint(),(0,0,0))
+                self.finish(p,[33])
+                self.writer.execute("UPDATE state_floor SET version=0")
+                self.assertEqual(self.checkpoint(),(0,0,0))
+                self.advance(33)
+                clean=wal.read_bytes()
+        self.assertEqual(self.writer.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def test_scans(self):
+        for count in [33,1,0,257]:
+            if count!=33:
+                self.assertEqual(self.checkpoint(),(0,0,0))
+                self.advance(count)
+            for mode in ("plain","unit"):
+                trace=self.root/"log"
+                cmd=self.invoke(mode,["strace","-qq","-yy","-e","trace=pread64,mmap,fcntl,pwrite64","-o",trace])
+                p=subprocess.run(cmd,cwd=self.root,capture_output=True,timeout=15,check=True)
+                self.assertEqual(int(p.stdout),self.writer.execute(READS[0]).fetchone()[0])
+                lines=[s for s in trace.read_text().splitlines() if str(self.path) in s]
+                self.assertFalse(any(s.startswith("pwrite64(") for s in lines))
+                locks=[s for s in lines if s.startswith("fcntl(") and "db-shm>" in s]
+                marks=[s for s in locks if "F_RDLCK" in s and re.search(r'l_start=12[3-7],',s)]
+                reads=[s for s in lines if "db-wal>" in s and s.startswith("pread64(")]
+                maps=[s for s in lines if "db-wal>" in s and s.startswith("mmap(")]
+                size=sum(int(s.rsplit(" = ",1)[1]) for s in reads)+sum(int(s.split(", ")[1]) for s in maps)
+                scans=2 if mode=="unit" and 0<count<=256 else 12
+                self.assertEqual(len(marks),scans)
+                self.assertEqual(size,0 if not count else 12*32+scans*count*4120+4096*(1+(mode=="unit")))
+                print("Startup",mode,count,"marks/SHM locks/WAL bytes",len(marks),len(locks),size,flush=True)
+
+    def test_generation(self):
+        wal=Path(str(self.path)+"-wal")
+        prior=wal.read_bytes()
+        self.assertEqual(self.checkpoint(),(0,0,0))
+        self.advance(33)
+        current=wal.read_bytes()
+        self.assertEqual(len(current),len(prior))
+        self.assertNotEqual(prior[16:24],current[16:24])
+        with self.session() as p:
+            try:
+                # Restore a valid older file while stock is idle. Neither
+                # length nor a valid but unrelated checksum chain suffices.
+                with wal.open("r+b",buffering=0) as f:
+                    f.write(prior)
+                p.stdin.write(b"go\n")
+                self.ready(p,b"rejected\n")
+                self.ready(p)
+            finally:
+                with wal.open("r+b",buffering=0) as f:
+                    f.write(current)
+            self.assertEqual(self.checkpoint(),(0,0,0))
+            self.finish(p,[66])
+        self.assertEqual(self.writer.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def test_unlock(self):
+        log=self.root/"calls"
+        trace=["strace","-qq","-yy","-e","trace=fcntl","-o",log]
+        # First establish the same available read mark on both executions.
+        subprocess.run(self.invoke("unit"),cwd=self.root,capture_output=True,timeout=10,check=True)
+        dry=subprocess.run(self.invoke("unit",trace),cwd=self.root,capture_output=True,timeout=10,check=True)
+        self.assertEqual(dry.stdout,b"33\n")
+        calls=[s for s in log.read_text().splitlines() if s.startswith("fcntl(")]
+        releases=[i for i,s in enumerate(calls,1) if str(self.path)+"-shm>" in s
+                  and "F_UNLCK" in s and re.search(r'l_start=12[4-7],',s)]
+        self.assertEqual(len(releases),2)
+        fail=[*trace,"-e",f"inject=fcntl:error=EIO:when={releases[-1]}"]
+        with subprocess.Popen(self.invoke("unit",fail),cwd=self.root,env={},stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0) as p:
+            try:
+                self.ready(p,b"rejected\n")
+                self.ready(p)
+                self.assertEqual(self.checkpoint(),(0,0,0))
+                self.finish(p,[])
+            finally:
+                if p.poll() is None:
+                    p.kill()
+        hit,=[s for s in log.read_text().splitlines() if "INJECTED" in s]
+        self.assertIn("F_UNLCK",hit)
+        self.assertIn(str(self.path)+"-shm>",hit)
+        self.assertRegex(hit,r"l_start=12[4-7],")

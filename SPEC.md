@@ -1459,3 +1459,34 @@ requires an explicit bounded caller and a new publication check at each
 statement. Keep ordinary DD policy unchanged. See the SQLite
 [transaction](https://sqlite.org/lang_transaction.html) and
 [WAL concurrency](https://sqlite.org/wal.html#concurrency) contracts.
+
+The opt-in [staged adapter](scripts/dd_shard_unit.py) brackets just the
+seven schema and seed calls and four SELECTs after dd_db_open, on the
+serialized executor. The token is bound to one non-recycled DB ID. A
+large existing shard uses its normal page window. Compact databases
+and migrations stay on the ordinary path. A missing singleton fails
+the unit. No actual creation, write or checkpoint belongs inside it.
+Delivery requires all eleven statements to finish successfully and
+release the reader before publishing the handle and floor. A failed
+or interrupted sequence discards the result. This is stricter than
+DD's independent best-effort floor query handling.
+
+The first window can retain a directory only under the existing
+[read prefix](sqlite/read_prefix.goose) contract. The same reader byte
+remains held. Every following statement reacquires the shared WRITE
+and CKPT guards, checks path identities, both index headers, mark,
+extent, backfill, attempted backfill, WAL stamp and header, and rereads
+the catalog and requested pages. Drop evidence before releasing the
+reader on a miss and revalidate from the beginning. No proof survives
+the unit. Database-only reads, non-exact extents and prefixes longer
+than 256 frames cannot take this shortcut. The MAX scans remain separate
+and read every applicable row once. Do not infer an idle boundary or
+treat the three maxima as a single snapshot.
+
+Use `DD_SHARD_UNIT=1` only on the staged server. It leaves the public
+list and guest unchanged. The stock visibility, rollback, older pinned
+reader, reset delay, same-size old WAL generation, obsolete corrupt
+frame, truncation, wrong token, cancellation and final unlock fault
+schedules are mandatory in `dd-bootstrap`. The fault calibration first
+establishes an available mark on a separate disposable process. That
+calibration is absent from all timing runs. No default change is approved.

@@ -270,6 +270,41 @@ var scoped_reads: i64 = -1;
 var read_generation: i64 = 0;
 var read_token: i64 = 0;
 var read_failed: bool = false;
+// Nonzero only during the opt-in DD ensure_state_shard sequence.
+// The DB handle is also its non-recycled owner generation.
+var startup_db: i64 = 0;
+const STARTUP_STEPS: i64 = 11;
+
+fn begin_shard_v1(db: i64) -> i64 {
+    let i = owner(db);
+    if i < 0 || scoped_reads >= 0 || pool[i].target != sqlite::Target.Shard
+        || pool[i].active || pool[i].stmt != 0 || pool[i].reader.pinned { return -1; }
+    // Compact catalogs and migrations keep the independent statement path.
+    if !pager_linux::large_base(pool[i].reader.db) { return 0; }
+    let token = begin_reads_v1(db);
+    if token <= 0 { return -1; }
+    startup_db = db;
+    scoped_reads = STARTUP_STEPS;
+    return token;
+}
+
+fn shard_step(p: Plan, left: i64) -> bool {
+    return match left {
+        11,9,8,7,6,5 => p == Plan.CheckShard,
+        10 => p == Plan.Seed,
+        4 => p == Plan.Floor,
+        3 => p == Plan.MaxKv,
+        2 => p == Plan.MaxMemory,
+        1 => p == Plan.MaxMeta,
+        _ => false,
+    };
+}
+
+fn end_shard_v1(db: i64, token: i64, publish: bool) -> i64 {
+    if db <= 0 || startup_db != db || token != read_token { return -1; }
+    startup_db = 0;
+    return end_reads_v1(db,token,publish && scoped_reads == 0);
+}
 
 fn begin_reads_v1(generation: i64) -> i64 {
     if generation <= 0 || scoped_reads >= 0 { return -1; }
@@ -295,7 +330,7 @@ fn drop_prefix(c: Connection&) -> bool {
 // 1 permits delivery. 0 drained and discarded. -1 means mismatch
 // (leave the current owner untouched) or release failure (fail closed).
 fn end_reads_v1(generation: i64, token: i64, deliver: bool) -> i64 {
-    if scoped_reads < 0 || token != read_token || generation != read_generation { return -1; }
+    if startup_db != 0 || scoped_reads < 0 || token != read_token || generation != read_generation { return -1; }
     scoped_reads = -1;
     read_token = 0;
     read_generation = 0;
@@ -328,7 +363,9 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     let p = plan(sql);
     if p == Plan.Invalid { return -1; }
     if scoped_reads >= 0 {
-        if scoped_reads == 0 || !scoped_plan(p) || pool[i].target != sqlite::Target.Shard { return -1; }
+        if startup_db != 0 {
+            if id != startup_db || read_failed || !shard_step(p,scoped_reads) { return -1; }
+        } else if scoped_reads == 0 || !scoped_plan(p) || pool[i].target != sqlite::Target.Shard { return -1; }
         scoped_reads -= 1;
     }
     let target = pool[i].target;
@@ -369,7 +406,8 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
 fn finish_on(db: i64, stmt: i64) -> bool {
     let i = owner(db);
     if i < 0 || stmt <= 0 || pool[i].stmt != stmt { return false; }
-    if scoped_reads >= 0 && pool[i].step == Step.Error { read_failed = true; }
+    if scoped_reads >= 0 && (pool[i].step == Step.Error
+        || (startup_db != 0 && pool[i].step != Step.Done)) { read_failed = true; }
     release_result(pool[i]);
     pool[i].stmt = 0;
     if pool[i].active && (memory_statement(pool[i].plan) || pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert
@@ -632,6 +670,9 @@ fn bound_key(c: const Connection&, cache: bool) -> sqlite::IndexKey {
 fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
     let cache = w.target == sqlite::Target.Cache;
     if c.plan == Plan.Wal { return if pager_linux::admit_memory(w) { 1 } else { -1 }; }
+    // A real INSERT belongs to the write path. During the unit accept
+    // ON CONFLICT DO NOTHING only on a verified existing singleton.
+    if startup_db != 0 && c.plan == Plan.Seed && pager_linux::window_floor(w) < 0 { return -1; }
     if (cache && c.plan == Plan.CheckCache) || (!cache && (c.plan == Plan.CheckShard || c.plan == Plan.Seed)) {
         c.changes = 0;
         return 0;
@@ -711,6 +752,8 @@ fn read_window(c: Connection&) -> i64 {
 }
 
 fn read(c: Connection&) -> i64 {
+    // Never pass a retained mark into pin_image, migration or a writer.
+    if startup_db != 0 { return read_window(c); }
     var hint: u8[48] = [0;48];
     if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || c.plan == Plan.KvList || c.plan == Plan.KvTuple
         || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Prefix || c.plan == Plan.Snapshot || c.plan == Plan.Items || c.plan == Plan.MemoryVersion
