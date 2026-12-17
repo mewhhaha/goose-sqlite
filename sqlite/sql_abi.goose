@@ -45,7 +45,7 @@ export fn owned_sql_bind_number(stmt: i64, index: i64, tag: i64, v: i64) -> i64 
     let i = parameter_slot(stmt,index);
     if i < 0 || (tag != 0 && tag != 1) { return -1; }
     var param = Parameter { tag: tag, number: v, .. };
-    if tag == 1 && (pool[i].plan == Plan.MemoryVersion || pool[i].plan == Plan.Point || pool[i].plan == Plan.Get || pool[i].plan == Plan.KvValue) {
+    if tag == 1 && (pool[i].plan == Plan.MemoryVersion || pool[i].plan == Plan.Point || pool[i].plan == Plan.Get || pool[i].plan == Plan.Prefix || pool[i].plan == Plan.KvValue) {
         var text: u8[>..] = [];
         format(text,v);
         for b,j in text { param.text[j] = b; }

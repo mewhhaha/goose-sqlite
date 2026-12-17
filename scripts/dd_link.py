@@ -213,6 +213,8 @@ def guest(src, app):
     helpers = "".join(re.search(r"^fn "+fn+r"\(.*?^}",storage,re.M|re.S)[0]+"\n"
                       for fn in ["kv_params","memory_version","sql_batch_add","kv_batch_begin","kv_batch_end","kv_write_params"])
     helpers += re.search(r"^const KV_UPSERT_SQL: .*?;$",storage,re.M)[0]+"\n"
+    prefix, = re.findall(r'"(SELECT item_key,value FROM memory_state [^"]+item_key>=\?4 [^"]+)"',storage)
+    helpers += f'const MEMORY_PREFIX_SQL = "{prefix}";\n'
     helpers += kv_worker(storage)
     bench = (src/"dd_storage_bench.goose").read_text()
     start = bench.index("    kv_batch_begin(batch, floor, 2);",bench.index("fn check_batch("))

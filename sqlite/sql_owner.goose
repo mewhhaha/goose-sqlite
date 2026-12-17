@@ -20,7 +20,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, ListAll, ListWorker, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Prefix, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, ListAll, ListWorker, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -231,6 +231,7 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "DELETE FROM active_deployments WHERE EXISTS (SELECT 1 FROM deployments d WHERE d.deployment_id = active_deployments.deployment_id AND d.worker_name = active_deployments.worker_name AND d.temporary = 1 AND d.expires_at_ms <= ?)" { return Plan.Expire; }
     if sql == "SELECT d.worker_name, d.deployment_id, d.created_at_ms, CASE WHEN a.deployment_id = d.deployment_id THEN 1 ELSE 0 END, d.temporary, d.expires_at_ms FROM deployments d LEFT JOIN active_deployments a ON a.worker_name = d.worker_name WHERE d.worker_name = ? ORDER BY d.created_at_ms DESC" { return Plan.ListWorker; }
     if sql == "SELECT d.worker_name, d.deployment_id, d.created_at_ms, CASE WHEN a.deployment_id = d.deployment_id THEN 1 ELSE 0 END, d.temporary, d.expires_at_ms FROM deployments d LEFT JOIN active_deployments a ON a.worker_name = d.worker_name ORDER BY d.created_at_ms DESC" { return Plan.ListAll; }
+    if sql == "SELECT item_key,value FROM memory_state WHERE worker=? AND binding=? AND entity_key=? AND deleted=0 AND item_key>=?4 AND item_key<(?4||x'ff') ORDER BY item_key" { return Plan.Prefix; }
     return Plan.Invalid;
 }
 
@@ -289,7 +290,7 @@ fn end_reads_v1(generation: i64, token: i64, deliver: bool) -> i64 {
 
 fn scoped_plan(p: Plan) -> bool {
     return p == Plan.KvList || p == Plan.KvTuple || p == Plan.MemoryVersion
-        || p == Plan.Point || p == Plan.Items || p == Plan.Get;
+        || p == Plan.Point || p == Plan.Items || p == Plan.Get || p == Plan.Prefix;
 }
 
 fn done_read(c: Connection&) -> bool {
@@ -369,7 +370,7 @@ fn close(db: i64) {
 fn parameters(p: Plan) -> i64 {
     if p == Plan.KvList { return 5; }
     if p == Plan.KvTuple { return 3; }
-    if p == Plan.Saved || p == Plan.Point || p == Plan.Get { return 4; }
+    if p == Plan.Saved || p == Plan.Point || p == Plan.Get || p == Plan.Prefix { return 4; }
     if p == Plan.Reserve || p == Plan.Match { return 2; }
     if p == Plan.CacheRead || p == Plan.CacheDelete { return 2; }
     if p == Plan.CachePut { return 8; }
@@ -597,7 +598,7 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
         return if c.value < 0 { -1 } else { 1 };
     }
     if !cache && (c.plan == Plan.KvList || c.plan == Plan.KvTuple || c.plan == Plan.MemoryVersion
-        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Snapshot || c.plan == Plan.Items) {
+        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Prefix || c.plan == Plan.Snapshot || c.plan == Plan.Items) {
         return indexed_read(c,w,results[c.slot]);
     }
     if c.plan != (if cache { Plan.CacheRead } else { Plan.KvValue }) { return -1; }
@@ -663,7 +664,7 @@ fn read_window(c: Connection&) -> i64 {
 fn read(c: Connection&) -> i64 {
     var hint: u8[48] = [0;48];
     if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || c.plan == Plan.KvList || c.plan == Plan.KvTuple
-        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Snapshot || c.plan == Plan.Items || c.plan == Plan.MemoryVersion
+        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Prefix || c.plan == Plan.Snapshot || c.plan == Plan.Items || c.plan == Plan.MemoryVersion
         || pager_linux::large_base(c.reader.db)
         || (pager_linux::index_header(c.reader.region,hint[..]) && binary::u32le(hint[..],20) > sqlite::MAX_PAGER_PAGES) {
         return read_window(c);
@@ -796,7 +797,7 @@ fn bytes(i: i64, out: u8[:]) -> i64 {
 // The DD list statement treats the empty cursor as absent. Keep its
 // exact semantics. Prefix termination and the cross-shard merge are DD's.
 fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
-              exclusive: bool, limit: i64, snapshot: bool = false) -> i64 {
+              exclusive: bool, limit: i64, plan: Plan) -> i64 {
     let memory = key.arity == 4;
     let root = if memory { 5 } else { 3 };
     var loc = pager_linux::Location { table: root, .. };
@@ -818,6 +819,14 @@ fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
         for i in (key.arity-1) {
             if sqlite::bytes(idx,idx.values[i]) != key.parts[i] { return if out.count > 0 { 1 } else { 0 }; }
         }
+        if plan == Plan.Prefix {
+            // BINARY lower bound came from index_seek. Within valid UTF-8
+            // the exclusive upper bound (?4 || x'ff') is exactly the end
+            // of this prefix. Stop before visiting another table row.
+            let part = key.parts[3];
+            let item = sqlite::bytes(idx,idx.values[3]);
+            if item.len < part.len || item[..part.len] != part { break; }
+        }
         loc.id = idx.rowid;
         if !pager_linux::table_seek(w,loc,false) || !pager_linux::window_row(w,loc.leaf,loc.slot,row)
             || row.rowid != loc.id || !sqlite::valid_record(root,row.values[..],9223372036854775807,false) { return -1; }
@@ -826,11 +835,14 @@ fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
         }
         if row.values[key.arity+2].integer != 0 { continue; }
         if !project(out,row,key.arity-1) { return -1; }
-        if snapshot {
-            // The default JS bridge consumes the complete Map in one
-            // statement. Never return a partial page on arena exhaustion.
-            if !project(out,row,4) || !project(out,row,5) { return -1; }
-        } else if memory && !project(out,row,if sqlite::bytes(row,row.values[4]).len <= 4096 { 4 } else { -1 }) { return -1; }
+        if plan == Plan.Snapshot || plan == Plan.Prefix {
+            // Neither complete statement has a SQL LIMIT. The extra
+            // live row proves overflow. Never return a partial result.
+            if emitted >= MAX_SNAPSHOT_ITEMS || !project(out,row,4) { return -1; }
+            if plan == Plan.Snapshot && !project(out,row,5) { return -1; }
+        } else if plan == Plan.Items {
+            if !project(out,row,if sqlite::bytes(row,row.values[4]).len <= 4096 { 4 } else { -1 }) { return -1; }
+        }
         emitted += 1;
     }
     return if out.count > 0 { 1 } else { 0 };
@@ -855,7 +867,7 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
         let cursor = c.params[3].text[..c.params[3].length];
         let after = cursor.len != 0 && !sqlite::byte_less(cursor,key.parts[2]);
         if after { key.parts[2] = cursor; }
-        return range_rows(w,out,key,after,limit);
+        return range_rows(w,out,key,after,limit,c.plan);
     }
     if c.plan == Plan.KvTuple {
         var loc = pager_linux::Location {};
@@ -863,6 +875,12 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
         if rc != 1 { return rc; }
         for i in 3..6 { if !project(out,row,i) { return -1; } }
         return 1;
+    }
+    if c.plan == Plan.Prefix {
+        if c.params[3].length < 0 || c.params[3].tag == 4 { return 0; }
+        key.arity = 4;
+        key.parts[3] = c.params[3].text[..c.params[3].length];
+        return range_rows(w,out,key,false,MAX_SNAPSHOT_ITEMS+1,c.plan);
     }
     if c.plan != Plan.Get {
         var meta = pager_linux::Location { table: 7, .. };
@@ -878,10 +896,10 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
         if c.plan == Plan.Snapshot {
             out.fields[2] = Field {};
             out.count = 3;
-            return range_rows(w,out,key,false,MAX_SNAPSHOT_ITEMS+1,true);
+            return range_rows(w,out,key,false,MAX_SNAPSHOT_ITEMS+1,c.plan);
         }
         out.count = 2;
-        return range_rows(w,out,key,false,5);
+        return range_rows(w,out,key,false,5,c.plan);
     }
     if c.params[3].length < 0 || c.params[3].tag == 4 { return if c.plan == Plan.Get { 0 } else { 1 }; }
     key.parts[3] = c.params[3].text[..c.params[3].length];

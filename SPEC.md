@@ -1097,6 +1097,32 @@ Both profiles require `tests/gate.py dd-split`. Generate the two stock SQLite 3.
 
 TestSplit.bad_compact and bad_window mutate nine structures on each cold file. Reject repeated, cyclic and reserved child references, wrong tree ownership, a bad separator, overlapping cells, a damaged promoted record, duplicate index links and a freelist conflict. Check unchanged bytes and no WAL side effect. The audit is an admission check on split Memory state roots 5 or 6 under the existing fixed WAL schema. The compact mutation path still requires its prior layout. No new write grants, general corruption certification or physical durability claim.
 
+### Scriptw Memory prefix continuation
+
+Exercise DD ca6dff2 [memory_items](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose#L1183-L1229)
+via `tests/gate.py dd-split`. Three equality terms bind the entity. The
+fourth parameter supplies both the inclusive lower bound and the prefix
+of the exclusive upper bound `?4 || x'ff'`. Seek to the lower bound in
+the composite index and visit matching UTF-8 keys in SQLite BINARY
+order, including interior entries. Stop before crossing a prefix or
+entity. Omit deleted rows. Return full typed TEXT and BLOB pairs,
+including empty values and values larger than the initial 4 KiB
+partial-open cutoff. Empty prefix means the entire entity. DD Scriptw
+performs its own sorting, reversal and limit after merging the response.
+There is no separate upper-bound or cursor parameter.
+
+* `prefix_binding` compares the original SQL via DD's binary parameter and
+  result codecs with stock including NULL, numeric, BLOB and text binds.
+* `prefix` and `prefix_limit` cover split trees, empty and missing ranges,
+  combining characters, NUL and non-ASCII suffixes, neighboring entities,
+  overflow and deleted keys. Reject the entire SQL result beyond 1,024
+  live items or 512 KiB of projected bytes. No limit pushdown.
+* `prefix_revision` suspends after a real partial open. Require DD's
+  separate version check to reject a changed revision above 2^53 without
+  returning rows. An unrelated floor update is allowed. Check a pinned
+  old reader, TRUNCATE and a fresh request. The read scope still requires
+  an uninterrupted mark and rechecks the current publication.
+
 ### DD default Memory snapshot
 
 Run the unedited pinned DD state_mem_load_snapshot_json through `disposable-storage snapshot WORKER BINDING ENTITY`. The exact UNION returns a NULL / integer revision / NULL row even for an absent entity. Under that same reader mark, visit every live key in SQLite BINARY order including promoted entries. Preserve BLOB contents and encoding. The caller emits a decimal revision string. Support at most 1,024 live entries, 3,075 projected fields including the revision row, and 512 KiB of text and BLOB bytes combined. Refuse excess data before returning the first row. No automatic read scope or hidden marks between callbacks.

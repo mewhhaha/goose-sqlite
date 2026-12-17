@@ -177,10 +177,17 @@ fn measured_read(argv: u8[:][:], db: i64, arg: i64, reply: u8[>..]&) -> bool {
     }
     var version = arg;
     var body: u8[>..] = [];
+    if argv[3] == "prefix" && argv.len == 7 && argv[6] == "continue" {
+        // A real partial open establishes the expected version. Let the
+        // independent stock writer run before the follow-up on this owner.
+        if !memory_items(db,"worker","binding","entity",'r',"",version,body) || version < 0 { return false; }
+        body.clear();
+        pause();
+    }
     if argv[3] == "point" {
         if !memory_point(db,true,"worker","binding","entity",argv[4],version,body) { return false; }
     } else {
-        let kind: u8 = if argv[3] == "open" { 'r' } else { 'g' };
+        let kind: u8 = if argv[3] == "open" { 'r' } else if argv[3] == "prefix" { 'l' } else { 'g' };
         if !memory_items(db,"worker","binding","entity",kind,argv[4],version,body) { return false; }
     }
     format_int(reply,version);
@@ -308,7 +315,24 @@ fn startup(argv: u8[:][:]) {
     ddsql::allow_storage_init = true;
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
-    if op == "snapshot" {
+    if op == "bind-prefix" {
+        let db = ensure_state_shard(g_storage,state_shard_index("worker","binding","entity"));
+        let stmt = sql_prepare(db,MEMORY_PREFIX_SQL);
+        assert(stmt > 0 && sql_parameters(stmt) == 4 && sql_columns(stmt) == 2);
+        assert(sql_bind_number(stmt,5,1,1) < 0);
+        sql_finish(stmt);
+        stale(stmt);
+        var p = SqlParams {};
+        var res = SqlResult {};
+        kv_params(p,"worker","binding","entity");
+        if argv[3] == "null" { sqlp_null(p); }
+        else if argv[3] == "number" { sqlp_i64(p,17); }
+        else if argv[3] == "blob" { sqlp_blob(p,"17"); }
+        else { sqlp_text(p,argv[3]); }
+        if !sql_query(db,MEMORY_PREFIX_SQL,p,res) { exit(8); return; }
+        write_stdout(res.raw[..]);
+    }
+    else if op == "snapshot" {
         assert(argv.len == 6);
         var reply: u8[>..] = [];
         if !state_mem_load_snapshot_json(g_storage,argv[3],argv[4],argv[5],reply) { exit(8); return; }
