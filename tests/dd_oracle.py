@@ -64,6 +64,16 @@ def result(rows, columns):
     return buf
 
 
+def execute(conn,op,sql,args):
+    cur = conn.execute(sql,args)
+    rows = cur.fetchall()
+    if op == b"Q":
+        return len(rows),result(rows,len(cur.description))
+    if op == b"E":
+        return conn.execute("SELECT changes()").fetchone()[0],b""
+    raise ValueError("unexpected SQL operation")
+
+
 def route(*parts):
     buf = b"".join(struct.pack(">Q", len(p)) + p for p in parts)
     return sha256(buf).digest()[0] & 31
@@ -129,13 +139,7 @@ class StockContract(unittest.TestCase):
                         self.handles[rc] = self.connect(path)
                     elif op in (b"Q", b"E"):
                         conn = self.handles[int(db)]
-                        cur = conn.execute(sql, args)
-                        rows = cur.fetchall()
-                        if op == b"Q":
-                            rc = len(rows)
-                            payload = result(rows, len(cur.description))
-                        else:
-                            rc = conn.execute("SELECT changes()").fetchone()[0]
+                        rc,payload = execute(conn,op,sql,args)
                     else:
                         self.fail(f"unexpected operation {op}")
                     p.stdin.write(str(rc).encode() + b" " + base64.b64encode(payload) + b"\n")

@@ -955,6 +955,29 @@ Run the 96-operation split, 256-operation repeated-key case and both
 stable frame counts. Timings include process launch and worker commit,
 exclude fixture setup and verification, and carry no wall-time threshold.
 
+### Populated shard comparison
+
+Both profiles require [dd-scatter](tests/dd_scatter.py). Use the pinned
+DD worker's transaction branch, open settings and batch decoder. The
+candidate uses the memory64 owner. The reference runs DD's SQL over the
+test transport to stock SQLite. Require identical framed replies and
+one BEGIN IMMEDIATE, reservation, ordered mutations, floor read and
+COMMIT. This measures persistence semantics. The reference transport
+is unsuitable for a native throughput comparison.
+
+Start both engines from the same 141012992-byte stock shard with
+34000 routed accounts and 3072-byte values. Insert 48 invoice changes,
+commit an intervening stock update, then reserve five positions for
+four mutations including tombstones and repeated keys. Check both
+tree splits and floor 55 at restart. Repeat with 20 dispersed changes
+above 2^53, another stock writer and 20 neighboring changes ending at
+the maximum signed 64-bit floor. Refuse the next reservation with an
+unchanged WAL. Compare every rowid, typed column and integrity result
+after each commit and after both checkpoints. Keep a prior stock reader
+through each sequence. Measure distinct frames, table branches and
+worker VmHWM (under 16 MiB on this fixture). The 34,000-key gate is
+separate from the ordinary composed public-read workload.
+
 ### Ordinary native DD gate
 
 Run `scripts/dd-ordinary.sh fast /path/to/goose-linux /path/to/goose-codecs /path/to/goose-https` and repeat with `release`. Use git checkouts containing the script's pinned commits, Node v24.22.3, the usual Linux tool prerequisites and access to the pinned archives. The script stages Linux 1d0d203 in a temporary directory, checks the exact codec and HTTPS pins, uses the committed SQLite HEAD with Linux's signed snapshot registration and its opt-in v1 list probe and runs Linux's `integration/full_dd_native.py --persist --deployment` with all providers. The staged gate checks the static executable, native lost KV replies, grouped Memory results, authenticated deployment, rollback, stock disk contents and restarts. No consumer checkout edits are required. Run separately from the standalone dd-window profile tests. It uses the Linux test grants and instrumentation. It does not exercise large live deployments, unrelated outbound transport scenarios, general supervision or physical-device failure.

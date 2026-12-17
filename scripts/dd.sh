@@ -73,6 +73,7 @@ timeout 90 /usr/bin/python3 -B tests/gate.py dd-storage
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-cache
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-window
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-grouped-kv
+timeout 90 /usr/bin/python3 -B tests/gate.py dd-scatter
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-ranges
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-split
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-tree

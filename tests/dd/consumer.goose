@@ -1,4 +1,6 @@
 import os;
+import base64;
+import std;
 import dd_storage;
 import dd_crypto;
 import state_trace;
@@ -8,9 +10,24 @@ import sqlite.host;
 // All KV and Memory operations use the same length-prefixed identity so the
 // exact six-table shard is populated through DD's own routing and SQL paths.
 fn main() {
+    var argv = args();
+    if argv.len == 3 && argv[1] == "kv-batch" {
+        var line: u8[>..] = [];
+        var batch: u8[>..] = [];
+        var rows: u8[>..] = [];
+        if !read_line(line) || !base64::decode(batch,line[..]) { abort("batch input"); }
+        let db = dd_db_open(argv[2]);
+        if db <= 0 || !run_job(BatchJob { db: db, write: true, batch: batch[..] },rows) { abort("batch commit"); }
+        line.clear();
+        line.append("COMMIT ");
+        base64::encode(line,rows[..]);
+        line.push(10);
+        write_stdout(line[..]);
+        flush_stdout();
+        return;
+    }
     var st = DdStorage {};
     if !storage_init(st, "fixture", false) { abort("init"); }
-    var argv = args();
     if argv.len > 2 && argv[1] == "index" {
         index_trace(st, argv[..]);
         print("DONE ", state_shard_index("w", "b", "k"));

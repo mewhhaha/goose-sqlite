@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "dd-scatter": ("dd_scatter", {"TestScatter": "populated"}),
     "dd-grouped-kv": ("dd_grouped_kv", {"TestGroupedKV": "split mixed limits space cuts memory competing full_cuts capacity churn"}),
     "dd-reuse": ("dd_reuse", {"TestRestart": "tail reset refuse cuts window append cycles restart_cuts sync regions"}),
     "dd-survivor": ("dd_survivor", {"TestSurvivor": "append zero busy repeat damage io split locked split_damage repair_exit stock_writer capacity long_exit invalid_base"}),

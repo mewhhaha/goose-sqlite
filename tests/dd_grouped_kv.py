@@ -68,6 +68,26 @@ def shape(db):
         WHERE name IN ('worker_kv','sqlite_autoindex_worker_kv_1') GROUP BY name"""))
 
 
+def profiled_write(case,cmd,path,payload,expected):
+    import select
+    with subprocess.Popen([*cmd[:-1],"raw-profile"],cwd=path.parent,env={},
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+        try:
+            p.stdin.write(str(len(payload)).encode()+b"\n"+payload)
+            p.stdin.flush()
+            case.assertTrue(select.select([p.stderr],[],[],8)[0])
+            case.assertEqual(p.stderr.readline(),b"ready\n")
+            status = Path(f"/proc/{p.pid}/status").read_text()
+            peak, = [int(s.split()[1]) for s in status.splitlines() if s.startswith("VmHWM:")]
+            case.assertEqual(p.communicate(b"go\n",timeout=10),(expected,b""))
+            case.assertEqual(p.returncode,0)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    return peak
+
+
 class TestGroupedKV(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -341,26 +361,10 @@ class TestGroupedKV(unittest.TestCase):
         print("group interruptions",len(cuts),"WAL prefix and single reservation verified",flush=True)
 
     def test_memory(self):
-        import select
         for ops in (invoices(1),invoices(96),dense(),updates(62,1),updates(62)):
             n = len(ops)
             payload = batch(2,n,ops)
-            with subprocess.Popen([*self.cmd[:-1],"raw-profile"],cwd=self.path.parent,env={},
-                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
-                try:
-                    p.stdin.write(str(len(payload)).encode()+b"\n"+payload)
-                    p.stdin.flush()
-                    self.assertTrue(select.select([p.stderr],[],[],8)[0])
-                    self.assertEqual(p.stderr.readline(),b"ready\n")
-                    status = Path(f"/proc/{p.pid}/status").read_text()
-                    peak, = [int(s.split()[1]) for s in status.splitlines() if s.startswith("VmHWM:")]
-                    expected = apply(self.ref,2,n,ops)
-                    self.assertEqual(p.communicate(b"go\n",timeout=10),(expected,b""))
-                    self.assertEqual(p.returncode,0)
-                finally:
-                    if p.poll() is None:
-                        p.kill()
-                        p.wait()
+            peak = profiled_write(self,self.cmd,self.path,payload,apply(self.ref,2,n,ops))
             self.verify(self.db,snapshot(self.ref))
             frames = (self.wal.stat().st_size-32)//STEP
             self.assertTrue(3 <= frames <= 64)
