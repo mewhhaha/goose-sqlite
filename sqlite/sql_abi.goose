@@ -1,6 +1,7 @@
 // Exact memory64 scalar entry points. Addresses live only for this call.
 namespace ddsql;
 import sqlite.sql_owner;
+import sqlite.sql_checkpoint;
 import std;
 extern fn address(data: const u8[:]) -> i64 = "dd_address";
 extern fn copy_in(dst: u8[:], ptr: i64) = "dd_copy_in";
@@ -11,6 +12,12 @@ export fn owned_sql_open(ptr: i64, n: i64) -> i64 {
     var buf: u8[247] = [0;247];
     copy_in(buf[..n],ptr);
     return open(buf[..n]);
+}
+
+export fn owned_dd_db_checkpoint(db: i64) -> i64 {
+    let i = owner(db);
+    if i < 0 { return -1; }
+    return checkpoint_owner(pool[i]);
 }
 
 export fn owned_dd_db_close(db: i64) { close(db); }

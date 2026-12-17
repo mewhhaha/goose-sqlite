@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "dd-checkpoint": ("dd_checkpoint", {"TestCheckpoint": "truncate busy refusal dd faults interrupt"}),
     "dd-observer": ("dd_observer", {"TestObserver": "persistent external local cancel isolation pinned busy schedule", "TestLane": "stock local capture payload failed_release", "TestMemory": "point notify transfer revision race counter"}),
     "dd-write": ("dd_write", {"TestBound": "worker mixed handoff abort invalid random growth bounds cold_write writer_busy", "TestInterruption": "kill fault"}),
     "dd-sql": ("dd_sql", {"TestOwner": "link frames cold owners capacity pin busy reject bindings batch checkpoint unlock_fault"}),
@@ -62,7 +63,7 @@ def flatten(suite):
 
 def main(gate):
     if gate == "replacement":
-        print("BLOCKED B1–B7 · bounded WAL and rollback fixtures, bound DD KV batches. Full SQL ABI, workers, general WAL and full cutover missing.")
+        print("BLOCKED B1–B7 · bounded WAL and rollback fixtures, bound DD KV batches. Full SQL plans, native workers, general WAL and full cutover missing.")
         return 2
     module, groups = REQUIRED[gate]
     required = {f"{module}.{group}.test_{name}" for group, names in groups.items()

@@ -51,6 +51,7 @@ var pool: Connection[34] = [Connection {}; 34];
 var serial: i64 = 0;
 // Explicit embedding policy for future opens. Read-only by default.
 var allow_writes: bool = false;
+var allow_checkpoints: bool = false;
 
 fn issue() -> i64 {
     if serial == 9223372036854775807 { return -1; }
@@ -74,13 +75,15 @@ struct Recovery {}
 fn phase(h: Recovery&, label: const u8[:], n: i64) {}
 
 fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:], writable: bool) -> bool {
-    if pager_linux::attach_live(r, dir, path, true, writable, false) {
+    let backfill = writable && allow_checkpoints;
+    if pager_linux::attach_live(r, dir, path, true, writable, backfill) {
+        r.may_backfill = backfill;
         return pager_linux::journal_absent(dir,path) && pager_linux::separate_files(r.db,r.log)
             && pager_linux::separate_files(r.db,r.shm) && pager_linux::separate_files(r.log,r.shm);
     }
     if !pager_linux::end_read(r) { return false; }
     var hook = Recovery {};
-    return pager_linux::recover_live(r,dir,path,hook,false,writable) == sqlite::Outcome.Recovered;
+    return pager_linux::recover_live(r,dir,path,hook,backfill,writable) == sqlite::Outcome.Recovered;
 }
 
 fn open(path: const u8[:]) -> i64 {

@@ -27,8 +27,8 @@ class Observed(Fixture):
         return self.stock.execute("PRAGMA data_version").fetchone()[0]
 
     @contextmanager
-    def actor(self,*prefix):
-        cmd = [*prefix,*dd_sql.CMD,"disposable-observe",self.path.name]
+    def actor(self,*prefix,mode="disposable-observe"):
+        cmd = [*prefix,*dd_sql.CMD,mode,self.path.name]
         with subprocess.Popen(cmd,cwd=self.path.parent,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as p:
             def step(command,expected=0):

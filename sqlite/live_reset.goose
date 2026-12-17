@@ -2,6 +2,8 @@
 // under exclusive DMS and never infer durability from stale SHM counters.
 namespace pager_linux;
 import sqlite.live_recover;
+import sqlite.live_passive;
+import linux.shared;
 import sqlite.wal_index;
 import sqlite.pager;
 import linux.file;
@@ -77,4 +79,40 @@ fn reset_backfilled<S>(dir: const linux::Directory&, name: const u8[:], observer
     }
     if !end_read(r) { return sqlite::Outcome.Uncertain; }
     return result;
+}
+
+// Under sole DMS and all eight WAL locks, the same generation survives
+// both stages. Never reset on claimed backfill progress alone.
+fn backfill_and_reset<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
+    if !r.may_backfill || r.pinned || r.slot >= 0 || !index_header(r.region,r.header[..]) {
+        return sqlite::Outcome.Rejected;
+    }
+    let mx: i64 = binary::u32le(r.header[..],16);
+    if mx > sqlite::LIVE_FRAMES || !consistent(r,mx)
+        || (mx == 0 && !empty_extent(r)) || (mx > 0 && !exact_length(r,mx)) {
+        return sqlite::Outcome.Rejected;
+    }
+    var base: u8[>..] = [];
+    var log: u8[>..] = [];
+    var image: u8[>..] = [];
+    var region: u8[>..] = [];
+    if !read_extent(r.db,4096*sqlite::MAX_SHARD_PAGES,base)
+        || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
+        || sqlite::recover_index(base[..],log[..],image,region).len != 0
+        || !backfill_extent(base[..],image[..]) || !observer.accept(image[..]) {
+        return sqlite::Outcome.Rejected;
+    }
+    if mx == 0 { return sqlite::Outcome.Committed; }
+    if !map_index(r,region.len,false,observer) { return sqlite::Outcome.Failed; }
+    let prior = linux::load_acquire(r.region,96);
+    if prior < 0 || prior > mx || !commit_boundary(log[..],prior)
+        || !prefix_matches(r,region[..],mx) { return sqlite::Outcome.Rejected; }
+    if prior < mx {
+        let plan = Backfill { frames: mx, prior: prior, safe: mx };
+        let rc = write_back(r,base,image[..],region[..],plan,observer);
+        if rc == Checkpoint.Refused { return sqlite::Outcome.Rejected; }
+        if rc != Checkpoint.Complete { return sqlite::Outcome.Failed; }
+    }
+    // Re-read the persisted base and the entire log before publication.
+    return truncate_locked(r,observer);
 }

@@ -49,6 +49,7 @@ def stage_observer(src, app):
         section(conn, "const CONN_HTTP:", "fn pool_add_conn("),
         definition(storage,"fn memory_point("),
         definition(storage,"fn memory_items("),
+        definition(storage,"fn storage_checkpoint_json("),
         definition(scheduler,"fn end_memory("),
         definition(scheduler,"fn memory_blocked("),
         definition(scheduler,"fn next_waiter("),

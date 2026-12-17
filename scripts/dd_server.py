@@ -8,7 +8,7 @@ import tempfile
 
 import dd_link as link
 
-UNBOUND = {"dd_db_checkpoint"}
+
 
 def stage(tree, linux, raw):
     shutil.copytree(link.ROOT/"sqlite", tree/"sqlite", dirs_exist_ok=True)
@@ -18,8 +18,8 @@ def stage(tree, linux, raw):
 
 
 def check(wasm):
-    link.check(wasm, {name: link.CATALOG_TYPES[name] for name in UNBOUND})
-    print("::warning::BLOCKED full DD after 21 SQL bindings", sorted(UNBOUND))
+    link.check(wasm, {})
+    print("Full DD memory64: 22 SQL bindings, zero residual SQL imports. Native launch unverified.")
 
 
 def direct(work, prepared, goosew, opt):
@@ -51,7 +51,7 @@ def launch(work, linux, opt):
                        cwd=linux, capture_output=True,timeout=300,
                        env=dict(os.environ,BUILD_OUT=str(products),GOOSE_OPT=opt,GOOSEW_DAEMON="0"))
     wasm = products/"dd_server.wasm"
-    marker = b'"env"::"dd_db_checkpoint" (FuncType { params: [I64], results: [I64] }) is not supported'
+    marker = b'"env"::"dd_address" (FuncType { params: [I64, I64], results: [I64] }) is not supported'
     if not wasm.exists() or not p.returncode or (products/"dd_server.elf").exists() or marker not in p.stderr:
         raise SystemExit(f"full server link changed {p.stderr[-1600:]!r}")
     check(wasm)

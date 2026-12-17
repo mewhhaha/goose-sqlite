@@ -121,6 +121,7 @@ fn main() {
     if argv.len != 3 { exit(2); return; }
     let mode = argv[1];
     let path = argv[2];
+    if mode == "disposable-checkpoint" { ddsql::allow_checkpoints = true; observer_trace(path); return; }
     if mode == "disposable-observe" { observer_trace(path); return; }
     if mode == "capacity" { capacity(path); return; }
     let db = dd_db_open(path);
@@ -367,6 +368,13 @@ fn observer_trace(path: const u8[:]) {
         }
         else if op == "pinned" { rc = sql_number(stmt,0); }
         else if op == "unpin" { sql_finish(stmt); }
+        else if op == "checkpoint" { rc = dd_db_checkpoint(db); }
+        else if op == "checkpoint-all" {
+            var data: u8[>..] = [];
+            // Only a state shard is open. DD must decline aggregate success.
+            if storage_checkpoint_json(g_storage,data) || data.len != 0 { abort("partial checkpoint"); }
+            rc = -1;
+        }
         else if op == "floor" { rc = read_floor(db); }
         else if op == "close" {
             dd_db_close(db);

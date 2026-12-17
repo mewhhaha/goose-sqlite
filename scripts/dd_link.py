@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"vendor/dd-abi"))
 from sql_abi import CATALOG, imports, unsigned, vector
 
-BOUND = set("""sql_open dd_db_close sql_prepare sql_parameters sql_columns sql_next
+BOUND = set("""sql_open dd_db_close dd_db_checkpoint sql_prepare sql_parameters sql_columns sql_next
                sql_type sql_number sql_size sql_copy sql_changes sql_finish
                sql_bind_number sql_bind_bytes sql_observer sql_pending_write sql_version
                sql_memory_pending sql_memory_pinned sql_memory_try_pin sql_memory_unpin""".split())
