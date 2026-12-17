@@ -46,7 +46,7 @@ fn cache_mutation(c: Connection&) -> i64 {
         if expiry != 0 && (expiry != 1 || c.params[6].number <= 0) { return -1; }
         value = sqlite::CacheValue { status: c.params[2].number,
             headers: c.params[3].text[..c.params[3].length],
-            body: c.params[4].text[..c.params[4].length],
+            body: c.blob[..c.params[4].length],
             vary: c.params[5].text[..c.params[5].length],
             expires: if expiry == 0 { 0 } else { c.params[6].number },
             updated: c.params[7].number };

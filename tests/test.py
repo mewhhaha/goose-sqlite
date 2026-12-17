@@ -2,6 +2,8 @@
 import json
 import random
 import sqlite3
+import struct
+from freelist import audit
 from contextlib import closing
 from pathlib import Path
 import subprocess
@@ -500,7 +502,6 @@ class TestPager(unittest.TestCase):
         # SQLite alone decides the record order, checksums and segment boundaries.
         # Save a matching pair while the only connection is idle between statements.
         from contextlib import closing
-        import sqlite3
         self.path.write_bytes(self.base)
         with closing(sqlite3.connect(self.path, isolation_level=None)) as stock:
             stock.executescript("""
@@ -606,6 +607,70 @@ class TestPager(unittest.TestCase):
             else:
                 broken[first+4] ^= 1
             self.stage(broken,24,"w","b","bad",error="unsupported shard layout")
+
+    def test_free_reuse(self):
+        # Stock creates a multi-page value. Remove it with a Goose
+        # tombstone. Reuse a noncontiguous stock-compatible trunk chain.
+        self.path.write_bytes(self.base)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE state_floor SET version=1")
+            db.execute("INSERT INTO worker_kv VALUES ('w','b','k',zeroblob(12288),'raw',0,1)")
+            db.commit()
+            self.assertEqual(audit(self,db),(15,set()))
+        original = self.path.read_bytes()
+        args = (original,1,"w","b","k")
+        free = self.stage(*args)
+        self.assertEqual(self.replay(free,self.stage(*args,output="journal")),original)
+        self.path.write_bytes(free)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(audit(self,db),(15,{13,14,15}))
+            self.assertEqual(db.execute("SELECT rowid,value,deleted,version FROM worker_kv").fetchone(),(1,b"",1,2))
+        # Two trunks, including a zero-leaf trunk. Validate with stock
+        # before allocating from it. The payload must span all three.
+        mixed = bytearray(free)
+        struct.pack_into(">II",mixed,32,14,3)
+        struct.pack_into(">II",mixed,13*4096,15,0)
+        struct.pack_into(">III",mixed,14*4096,0,1,13)
+        self.path.write_bytes(mixed)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(audit(self,db),(15,{13,14,15}))
+        value = bytes(range(256))*48
+        args = (mixed,2,"w","b","k","raw",value.hex())
+        new = self.stage(*args)
+        self.assertEqual(self.replay(new,self.stage(*args,output="journal")),mixed)
+        self.path.write_bytes(new)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(audit(self,db),(15,set()))
+            self.assertEqual(db.execute("SELECT rowid,value,deleted,version FROM worker_kv").fetchone(),(1,value,0,3))
+            db.execute("UPDATE worker_kv SET value=x'01'")
+            db.commit()
+            self.assertEqual(audit(self,db),(15,{13,14,15}))
+        final = self.stage(self.path.read_bytes(),3,"w","b","k","raw","ab"*5610)
+        self.path.write_bytes(final)
+        with closing(sqlite3.connect(self.path)) as db:
+            n,spare = audit(self,db)
+            self.assertEqual((n,len(spare)),(15,2))
+            self.assertEqual(db.execute("SELECT value FROM worker_kv").fetchone(),(b"\xab"*5610,))
+
+    def test_free_corruption(self):
+        live = self.stage(self.base,0,"w","b","k","raw","ff"*12288)
+        free = self.stage(live,1,"w","b","k")
+        head, = struct.unpack_from(">I",free,32)
+        trunk = (head-1)*4096
+        leaf, = struct.unpack_from(">I",free,trunk+8)
+        for tag,offset,value in (("root",32,2),("past",32,16),("missing",32,0),
+                ("zero",36,0),("short",36,2),("long",36,4),("cycle",trunk,head),
+                ("excess",trunk+4,0xffffffff),("self",trunk+8,head),("alias",trunk+8,4),
+                ("duplicate",trunk+12,leaf),("orphan",trunk+4,1)):
+            with self.subTest(tag=tag):
+                bad = bytearray(free)
+                struct.pack_into(">I",bad,offset,value)
+                self.stage(bad,2,"w","b","k",error="unsupported shard layout")
+        # Forge a well-formed empty trunk on the last active spill page.
+        bad = bytearray(live)
+        struct.pack_into(">II",bad,32,15,1)
+        struct.pack_into(">II",bad,14*4096,0,0)
+        self.stage(bad,1,"w","b","k",error="unsupported shard layout")
 
     def test_bad_journal(self):
         args = (self.base, 0, "w", "b", "k", "raw", "0080")

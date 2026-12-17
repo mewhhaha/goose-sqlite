@@ -28,11 +28,11 @@ fn key_body(record: u8[>..]&, k: Key) {
 // Validate the catalog by record, independent of the page's freeblocks and
 // cell packing. In particular, reject triggers or different PK collations.
 fn shard_layout(db: Database) -> bool {
-    return state_size(db.pages) && fixed_layout(db);
+    return state_size(db.pages) && mutable_layout(db,false);
 }
 
 fn cache_layout(db: Database) -> bool {
-    return db.pages == 3 && fixed_layout(db);
+    return db.pages >= 3 && db.pages <= MAX_SHARD_PAGES && mutable_layout(db,true);
 }
 
 const MAX_SOURCE: i64 = 12288;
@@ -114,26 +114,54 @@ fn control_layout(db: Database) -> bool {
 }
 
 fn fixed_layout(db: Database) -> bool {
-    if (!state_size(db.pages) && db.pages != 3) || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
-        || binary::u32be(page(db, 1), 32) != 0 || binary::u32be(page(db, 1), 36) != 0 || binary::u32be(page(db, 1), 52) != 0 {
-        return false;
-    }
-    var reference: u8[>..] = [];
-    let why = if db.pages >= 12 { create_shard(reference) } else { create_cache(reference) };
-    if why.len != 0 { return false; }
-    return matches_catalog(db,reference[..]);
+    return shard_layout(db) || cache_layout(db);
 }
 
-fn matches_catalog(db: Database, reference: const u8[:]) -> bool {
-    let expected, err = open(reference);
-    if err.len != 0 { return false; }
-    if expected.pages == 12 && db.pages > 12 {
-        var layout = KvLayout {};
-        if !kv_children(db, layout) { return false; }
+// Roots describe a schema, not the file extent. One ownership bitmap
+// covers the mutable table, its overflow chains, index leaves and freelist.
+fn mutable_layout(db: Database, cache: bool) -> bool {
+    if db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE { return false; }
+    let header = page(db,1);
+    if binary::u32be(header,52) != 0 || binary::u32be(header,64) != 0 { return false; }
+    var reference: u8[>..] = [];
+    let why = if cache { create_cache(reference) } else { create_shard(reference) };
+    if why.len != 0 || !matches_catalog(db,reference[..],cache) { return false; }
+    let roots = if cache { 3 } else { 12 };
+    let table = if cache { 2 } else { 3 };
+    var free = FreePages {};
+    if !collect_free(db,roots,free) { return false; }
+    var layout = KvLayout {};
+    if cache {
+        var seen: u8[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES];
+        if !children(db,2,seen[..],layout.tables,3,MAX_MUTABLE_RECORD) { return false; }
+    } else if !kv_children(db,layout) { return false; }
+    if db.pages == roots { return local_cells(page(db,table)); }
+    for n in 2..(roots+1) {
+        if n != table && (n != 4 || layout.indexes.len == 0) && !local_cells(page(db,n)) { return false; }
     }
+    var cur = Cursor { db: db, .. };
+    if start(cur,table).len != 0 { return false; }
+    for i in roots { cur.seen[i] = 1; }
+    for n in layout.indexes { if !claim(cur,n) { return false; } }
+    for i in free.count { if !claim(cur,free.slots[i]) { return false; } }
+    var row = Row {};
+    loop {
+        let more,err = next(cur,row);
+        if err.len != 0 { return false; }
+        if !more { break; }
+        if row.payload.len > MAX_MUTABLE_RECORD || !valid_record(table,row.values[..],9223372036854775807,false)
+            || bytes(row,row.values[if cache { 4 } else { 3 }]).len > MAX_BLOB { return false; }
+    }
+    for mark in cur.seen { if mark == 0 { return false; } }
+    return true;
+}
+
+fn matches_catalog(db: Database, reference: const u8[:], cache: bool = false) -> bool {
+    let expected, err = open(reference);
+    if err.len != 0 || db.pages < expected.pages { return false; }
     for i in 1..(expected.pages+1) {
         if expected.pages == 12 && db.pages > 12 && (i == 3 || i == 4) { continue; }
-        if expected.pages == CONTROL_ROOTS && i == 2 { continue; }
+        if (cache || expected.pages == CONTROL_ROOTS) && i == 2 { continue; }
         let h = if i == 1 { 100 } else { 0 };
         if page(db, i)[h] != page(expected, i)[h] { return false; }
     }
@@ -291,16 +319,18 @@ fn pk(payload: const u8[:], v: const Value[:], root_page: i64, id: i64, slot: i6
 
 // Read the original table and verify every PK cell once. Preserve existing
 // rowids on upsert. Deleting the highest rowid permits SQLite-style reuse.
-fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i64) -> const u8[:] {
+fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i64, cache: bool = false) -> const u8[:] {
     if changes.entries.len == 0 { return ""; }
-    let control = number == 4 || (number == 2 && tx.db.pages != 3);
+    let control = number == 4 || (number == 2 && !cache);
+    let mutable = cache || number == 3;
     let history = control && number == 2;
     if control {
         if !control_layout(tx.db) { return "invalid control root"; }
-    } else if (number == 2 && tx.db.pages != 3)
+    } else if (cache && number != 2)
         || (number != 2 && (!state_size(tx.db.pages) || number < 3 || number > 11 || number % 2 == 0)) {
         return "invalid table root";
     }
+    if mutable && !collect_free(tx.db,if cache { 3 } else { 12 },tx.free) { return "invalid freelist"; }
     for n in tx.numbers { if n == number { return "duplicate table edit"; } }
     let db = tx.db;
     let _ = edit(tx, number);
@@ -315,7 +345,7 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         let more, issue = next(cur, row);
         if issue.len != 0 { return issue; }
         if !more { break; }
-        if row.rowid <= 0 || (!history && row.payload.len > PAGE_SIZE - 35)
+        if row.rowid <= 0 || (!history && !mutable && row.payload.len > PAGE_SIZE - 35)
             || !valid_edit(control, number, row.values[..], ceiling, false) {
             return "invalid record or version";
         }
@@ -343,6 +373,15 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         var item = pk(payload, row.values[..], number, 0, cells.len, control);
         let pos = lower_bound(keys[..], item);
         let exists = pos < keys.len && !index_less(item, keys[pos]);
+        if exists && mutable {
+            let slot = keys[pos].slot;
+            var n = cells[slot].overflow;
+            while n != 0 {
+                if !retire(tx.free,n) { return "duplicate retired page"; }
+                n = binary::u32be(page(db,n),0);
+            }
+            cells[slot].overflow = 0;
+        }
         if change.action == Action.Remove {
             if !exists { continue; }
             cells[keys[pos].slot].payload = "";
@@ -382,12 +421,24 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         if err.len != 0 || !rebuild { return err; }
         return pack_index(tx, keys[..], layout.indexes[..]);
     }
-    let data = edit(tx, number);
-    clear_leaf(data, 13);
-    for cell in cells {
-        if cell.payload.len == 0 { continue; }
-        let err = insert_leaf(data, 0, cell.rowid, cell.payload);
+    if cache {
+        // Cache removal may collapse the whole tree. Return every child
+        // to this private allocation pool before repacking survivors.
+        var seen: u8[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES];
+        if !children(db,2,seen[..],layout.tables,3,MAX_MUTABLE_RECORD) { return "invalid cache tree"; }
+        for n in layout.tables { if !retire(tx.free,n) { return "invalid cache child"; } }
+        var kept: Cell[>..] = [];
+        for cell in cells { if cell.payload.len != 0 { kept.push(cell); } }
+        let err = pack_table(tx,2,kept[..],NO_CHANGES[..]);
         if err.len != 0 { return err; }
+    } else {
+        let data = edit(tx, number);
+        clear_leaf(data, 13);
+        for cell in cells {
+            if cell.payload.len == 0 { continue; }
+            let err = insert_leaf(data, 0, cell.rowid, cell.payload);
+            if err.len != 0 { return err; }
+        }
     }
     if rebuild {
         let idx = edit(tx, number+1);

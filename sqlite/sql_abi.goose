@@ -58,6 +58,15 @@ export fn owned_sql_bind_number(stmt: i64, index: i64, tag: i64, v: i64) -> i64 
 export fn owned_sql_bind_bytes(stmt: i64, index: i64, tag: i64, ptr: i64, n: i64) -> i64 {
     let i = parameter_slot(stmt,index);
     if i < 0 || (tag != 3 && tag != 4) || n < 0 { return -1; }
+    // Both write plans bind exactly one BLOB and return no rows. Use
+    // the statement-owned result buffer until step copies the input.
+    if tag == 4 && ((pool[i].plan == Plan.Upsert && index == 4)
+        || (pool[i].plan == Plan.CachePut && index == 5)) {
+        if n > pool[i].blob.len { return -1; }
+        if n > 0 { copy_in(pool[i].blob[..n],ptr); }
+        pool[i].params[index-1] = Parameter { tag: tag, length: n, .. };
+        return 0;
+    }
     // History owns the empty transaction arena until the encoded row
     // is materialized. Borrow its tail only for a large source binding.
     if n > 4096 {

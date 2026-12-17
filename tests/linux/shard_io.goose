@@ -45,7 +45,7 @@ fn main() {
     let ops = [op];
     let z = sqlite::Key { worker: "w", binding: "b", key: "z" };
     let a = sqlite::Key { worker: "w", binding: "b", key: "a" };
-    var large: u8[4060] = [0; 4060];
+    var large: u8[12289] = [0; 12289];
     let last = if argv[2] == "late" { large[..] } else { "final" };
     let group = [
         sqlite::Mutation { identity: z, value: "first", encoding: "text", .. },

@@ -186,15 +186,15 @@ class TestCache(unittest.TestCase):
         self.assertEqual(self.compare()[0][2],b"intact")
 
     def test_bounds(self):
-        for size in (4012,4013,4097):
+        for size in (4012,4013,4097,12288,12289):
             before = self.log.read_bytes() if self.log.exists() else b""
             reply = self.cache("put",payload(bytes(size)))
-            if size==4012:
+            if size<=12288:
                 self.assertEqual(reply,b"1\n")
             else:
                 self.assertEqual(reply,b"0\n")
                 self.assertEqual(self.log.read_bytes(),before)
-            self.assertEqual(self.compare()[0][2],bytes(4012))
+            self.assertEqual(self.compare()[0][2],bytes(min(size,12288)))
         self.assertEqual(self.cache("delete"),b"1\n")
         for n in (995,996,4097):
             key = ("ns","x"*n)

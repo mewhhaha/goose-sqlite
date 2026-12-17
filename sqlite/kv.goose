@@ -42,6 +42,7 @@ fn stage_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
     let err = prepare_batch(tx, batch, reserved);
     if err.len != 0 { return err; }
     bump_generation(tx);
+    if !shard_layout(local_view(tx)) { return "invalid staged shard"; }
     tx.ready = true;
     return "";
 }
@@ -49,7 +50,7 @@ fn stage_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
 fn validate_mutation(op: Mutation) -> const u8[:] {
     let k = op.identity;
     if k.worker.len > 4096 || k.binding.len > 4096 || k.key.len > 4096
-        || op.value.len > 4096 || op.encoding.len > 4096 { return "oversized field"; }
+        || op.value.len > MAX_BLOB || op.encoding.len > 4096 { return "oversized field"; }
     if !valid_utf8(k.worker) || !valid_utf8(k.binding) || !valid_utf8(k.key)
         || !valid_utf8(op.encoding) { return "invalid UTF-8"; }
     return "";
@@ -77,7 +78,7 @@ fn prepare_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
         record.clear();
         let position = if batch.positions.len == 0 { i + 1 } else { batch.positions[i] };
         kv_record(record, op, base + position);
-        if !append_change(changes, record[..], Action.Upsert) { return "record needs overflow pages"; }
+        if !append_change(changes, record[..], Action.Upsert,MAX_MUTABLE_RECORD) { return "record needs overflow pages"; }
     }
     let issue = stage_rows(tx, 3, changes, base);
     if issue.len == 0 { reserved = base + count; }

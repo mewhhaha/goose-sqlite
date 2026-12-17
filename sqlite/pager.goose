@@ -8,7 +8,51 @@ import std;
 const MAX_SHARD_PAGES: i64 = 36;
 
 fn state_size(n: i64) -> bool {
-    return n == 12 || (n >= 14 && n <= MAX_SHARD_PAGES);
+    return n >= 12 && n <= MAX_SHARD_PAGES;
+}
+
+const MAX_BLOB: i64 = 12288;
+const MAX_MUTABLE_RECORD: i64 = 16384;
+
+// The bounded pager can enumerate all free pages in one SQLite trunk.
+// Import stock chains with any number of trunks, including empty trunks.
+// Never follow a leaf as a trunk or lend pages until ownership is checked.
+struct FreePages {
+    slots: i64[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES],
+    count: i64 = 0,
+    changed: bool = false,
+}
+
+fn collect_free(db: Database, roots: i64, slots: FreePages&) -> bool {
+    let header = page(db,1);
+    let total: i64 = binary::u32be(header,36);
+    var head: i64 = binary::u32be(header,32);
+    if total > db.pages-roots || slots.count != 0 { return false; }
+    var seen: u8[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES];
+    while head != 0 {
+        if head <= roots || head > db.pages || slots.count >= total { return false; }
+        let trunk = page(db,head);
+        let leaves: i64 = binary::u32be(trunk,4);
+        if leaves >= total-slots.count { return false; }
+        for i in (leaves+1) {
+            let n: i64 = if i == 0 { head } else { binary::u32be(trunk,4+i*4) };
+            if n <= roots || n > db.pages || seen[n-1] != 0 { return false; }
+            seen[n-1] = 1;
+            slots.slots[slots.count] = n;
+            slots.count += 1;
+        }
+        head = binary::u32be(trunk,0);
+    }
+    return slots.count == total;
+}
+
+fn retire(slots: FreePages&, n: i64) -> bool {
+    if n <= 0 || slots.count >= MAX_SHARD_PAGES { return false; }
+    for i in slots.count { if slots.slots[i] == n { return false; } }
+    slots.slots[slots.count] = n;
+    slots.count += 1;
+    slots.changed = true;
+    return true;
 }
 
 // A transaction owns only the changed pages. The pinned base supplies unchanged
@@ -18,6 +62,7 @@ root struct ChangeSet {
     numbers: i64[>..] = [],
     dirty: u8[>..] = [],
     added: i64 = 0,
+    free: FreePages = FreePages {},
     ready: bool = false,
 }
 
@@ -38,7 +83,16 @@ fn edit(tx: ChangeSet&, number: i64) -> u8[:] {
 // New pages form a dense suffix, private until publication. They have no
 // preimage. Recovery discards them by restoring the journal's original size.
 fn allocate_page(tx: ChangeSet&) -> i64 {
-    if tx.db.local || tx.ready || tx.db.pages + tx.added >= MAX_SHARD_PAGES { return 0; }
+    if tx.db.local || tx.ready { return 0; }
+    if tx.free.count > 0 {
+        tx.free.count -= 1;
+        tx.free.changed = true;
+        let n = tx.free.slots[tx.free.count];
+        let data = edit(tx,n);
+        for i in data.len { data[i] = 0; }
+        return n;
+    }
+    if tx.db.pages + tx.added >= MAX_SHARD_PAGES { return 0; }
     tx.added += 1;
     let n = tx.db.pages + tx.added;
     tx.numbers.push(n);
@@ -47,21 +101,40 @@ fn allocate_page(tx: ChangeSet&) -> i64 {
     return n;
 }
 
-// Allocate the entire suffix before lending any dirty slice. A split
-// may retry cell insertion, but must never allocate its overflow twice.
+// Reserve once per cell, even across a split retry. Pages returned by a
+// stock freelist need not be adjacent. Never hold edit() views across growth.
 fn allocate_chain(tx: ChangeSet&, suffix: const u8[:]) -> i64 {
     if tx.db.page_size != PAGE_SIZE || tx.db.usable != PAGE_SIZE || suffix.len == 0 { return 0; }
     let count = spill_pages(suffix.len);
-    let first = tx.db.pages+tx.added+1;
-    if count > MAX_SHARD_PAGES-first+1 { return 0; }
-    let offset = tx.dirty.len;
-    for i in count { if allocate_page(tx) != first+i { return 0; } }
-    fill_chain(tx.dirty[offset..],first,suffix);
-    return first;
+    if count > MAX_SHARD_PAGES-tx.db.pages-tx.added+tx.free.count { return 0; }
+    var chain: i64[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES];
+    for i in count {
+        chain[i] = allocate_page(tx);
+        if chain[i] == 0 { return 0; }
+    }
+    for i in count {
+        let link = if i+1 < count { chain[i+1] } else { 0 };
+        fill_spill(edit(tx,chain[i]),link,suffix,i);
+    }
+    return chain[0];
 }
 
+// Only the trunk and header describe free space. Other free pages are
+// opaque until allocated, then fully initialized via the normal dirty set.
 fn bump_generation(tx: ChangeSet&) {
+    let count = tx.free.count;
+    let head = if count > 0 { tx.free.slots[0] } else { 0 };
+    if tx.free.changed && head != 0 {
+        let trunk = edit(tx,head);
+        for i in trunk.len { trunk[i] = 0; }
+        put32(trunk,4,count-1);
+        for i in 1..count { put32(trunk,4+i*4,tx.free.slots[i]); }
+    }
     let header = edit(tx, 1);
+    if tx.free.changed {
+        put32(header,32,head);
+        put32(header,36,count);
+    }
     let counter: i64 = binary::u32be(header, 24);
     put32(header, 24, counter + 1);
     put32(header, 28, tx.db.pages + tx.added);

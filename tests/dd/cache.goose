@@ -63,7 +63,7 @@ fn cache_trace(argv: u8[:][:]) {
         if stmt <= 0 || !db_bind(stmt,sqlp_finish(p)) || sql_next(stmt) != 1 { abort("pin cache"); }
         cache_wait();
         let n = sql_size(stmt,2);
-        if n < 0 || n > 4096 || sql_type(stmt,2) != 4 { abort("cache blob"); }
+        if n < 0 || n > sqlite::MAX_BLOB || sql_type(stmt,2) != 4 { abort("cache blob"); }
         out.resize(n,0);
         if sql_copy(stmt,2,out[..]) != 0 { abort("pin copy"); }
         sql_finish(stmt);

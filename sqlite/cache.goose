@@ -49,7 +49,7 @@ fn stage_cache(tx: ChangeSet&, k: CacheKey, value: CacheValue, action: CacheActi
     write_varint(record, 13 + 2*k.ns.len);
     write_varint(record, 13 + 2*k.key.len);
     if action == CacheAction.Put {
-        if !cache_layout(tx.db) || !valid_utf8(value.headers) || !valid_utf8(value.vary)
+        if !cache_layout(tx.db) || value.body.len > MAX_BLOB || !valid_utf8(value.headers) || !valid_utf8(value.vary)
             || value.updated < 0 || value.status < 0 { return -1; }
         record.push(positive_type(value.status));
         write_varint(record, 13 + 2*value.headers.len);
@@ -80,8 +80,9 @@ fn stage_cache(tx: ChangeSet&, k: CacheKey, value: CacheValue, action: CacheActi
     }
     var edits = Revisions {};
     let mode = if action == CacheAction.Put { Action.Upsert } else { Action.Remove };
-    if !append_change(edits, record[..], mode) || stage_rows(tx, 2, edits, 0).len != 0 { return -1; }
+    if !append_change(edits, record[..], mode,MAX_MUTABLE_RECORD) || stage_rows(tx, 2, edits, 0,true).len != 0 { return -1; }
     bump_generation(tx);
+    if !cache_layout(local_view(tx)) { return -1; }
     tx.ready = true;
     return 1;
 }

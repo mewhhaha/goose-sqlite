@@ -33,7 +33,7 @@ fn catalog_prefix(db: Database, target: Target) -> bool {
     if db.pages == 1 || target == Target.Control { return control_prefix(db); }
     if target == Target.Cache { return cache_layout(db) && prefix_index(db,2,false); }
     if db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE || db.pages < 2
-        || binary::u32be(db.image,32) != 0 || binary::u32be(db.image,36) != 0
+        || (db.pages < 12 && (binary::u32be(db.image,32) != 0 || binary::u32be(db.image,36) != 0))
         || binary::u32be(db.image,52) != 0 || binary::u32be(db.image,64) != 0 { return false; }
     var ref: u8[>..] = [];
     if db.pages >= 12 {

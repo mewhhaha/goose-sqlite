@@ -243,7 +243,7 @@ class TestBound(Bound):
         for data in [batch(7,5,EXAMPLE)[:-1],batch(7,5,EXAMPLE[:-1]),
                      batch(7,2,[("k",b"x",0,1),("k",b"y",0,1)]),
                      batch(2**63-1,1,[("k",b"z",0,0)]),
-                     batch(1,257,EXAMPLE),batch(0,1,[("k",b"x"*4096,0,0)]),
+                     batch(1,257,EXAMPLE),batch(0,1,[("k",b"x"*12289,0,0)]),
                      batch(0,2,[("k",b"ok",0,1),("73",None,0,0)]),
                      batch(1,1,[("73",b"x",2,0)]),batch(1,1,[("73",b"x",0,-1)])]:
             self.run_write(b"","raw",data,7)

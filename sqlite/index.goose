@@ -150,9 +150,8 @@ root struct KvLayout {
 
 fn kv_children(db: Database, layout: KvLayout&) -> bool {
     var seen: u8[MAX_SHARD_PAGES] = [0; MAX_SHARD_PAGES];
-    return children(db, 3, seen[..], layout.tables)
-        && children(db, 4, seen[..], layout.indexes)
-        && layout.tables.len + layout.indexes.len == db.pages-12;
+    return children(db, 3, seen[..], layout.tables,12,MAX_MUTABLE_RECORD)
+        && children(db, 4, seen[..], layout.indexes);
 }
 
 // In-order traversal must consume every sorted key/rowid exactly once.
@@ -262,7 +261,7 @@ fn pack_index(tx: ChangeSet&, keys: const IndexKey[:], leaves: const i64[:]) -> 
         prefix.push(total);
     }
     var cuts: i64[>..] = [];
-    let limit = leaves.len + MAX_SHARD_PAGES - tx.db.pages - tx.added;
+    let limit = leaves.len + MAX_SHARD_PAGES - tx.db.pages - tx.added + tx.free.count;
     if !partition_index(prefix[..], leaves.len, limit, cuts) { return "KV index page limit"; }
     // Build the interior page separately so allocation cannot invalidate a
     // borrowed dirty-page slice. Each divider is absent from both leaves.

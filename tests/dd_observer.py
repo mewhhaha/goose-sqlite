@@ -319,9 +319,12 @@ class TestLane(Observed):
             step("hit",-1)
             step("fetch",self.value())
             step("hit",-1)
-            # This stock row needs overflow storage outside the DD layout.
+            # Read overflow storage, then refuse an oversized stock value.
             self.db.execute("UPDATE worker_kv SET value=zeroblob(4097), deleted=0")
             self.assertEqual(len(self.value()),4097)
+            step("fetch",self.value())
+            self.db.execute("UPDATE worker_kv SET value=zeroblob(12289)")
+            self.assertEqual(len(self.value()),12289)
             step("reject-read",-3)
             step("hit",-1)
         state(self.db)

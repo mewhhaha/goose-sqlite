@@ -48,7 +48,7 @@ fn restore_snapshot(image: const u8[:], log: const u8[:], out: u8[>..]&) -> cons
     }
     // The interrupted file may end halfway through an appended page.
     let pages: i64 = binary::u32be(log, 16);
-    if (pages == 3 && image.len != 3*PAGE_SIZE) || (pages != 3 && !state_size(pages))
+    if pages < 3 || pages > MAX_SHARD_PAGES
         || image.len < pages*PAGE_SIZE { return "journal geometry mismatch"; }
     let sector: i64 = binary::u32be(log, 20);
     if sector < 512 || sector > 4096 || sector & (sector - 1) != 0 {

@@ -229,14 +229,17 @@ fn spill_pages(bytes: i64) -> i64 {
     return (bytes+PAGE_SIZE-5)/(PAGE_SIZE-4);
 }
 
+fn fill_spill(data: u8[:], link: i64, suffix: const u8[:], i: i64) {
+    put32(data,0,link);
+    let start = i*(PAGE_SIZE-4);
+    let take = min(PAGE_SIZE-4,suffix.len-start);
+    copy_from(data[4..4+take],suffix[start..start+take]);
+}
+
 fn fill_chain(run: u8[:], first: i64, suffix: const u8[:]) {
     let count = spill_pages(suffix.len);
     for i in count {
-        let data = page_buffer(run,i+1);
-        put32(data,0,if i+1 < count { first+i+1 } else { 0 });
-        let start = i*(PAGE_SIZE-4);
-        let take = min(PAGE_SIZE-4,suffix.len-start);
-        copy_from(data[4..4+take],suffix[start..start+take]);
+        fill_spill(page_buffer(run,i+1),if i+1 < count { first+i+1 } else { 0 },suffix,i);
     }
 }
 

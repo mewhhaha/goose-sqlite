@@ -32,8 +32,8 @@ fn open_files(f: Files&, name: const u8[:] = "shard.db") -> bool {
     f.length = name.len;
     copy_from(f.name[..f.length], name);
     if linux::directory(".", f.dir) < 0 || linux::open_file(f.dir, f.name[..f.length], f.db) < 0
-        || linux::stat(f.db, f.identity) < 0 || (f.identity.size != 3 * 4096
-        && (f.identity.size < 12 * 4096 || f.identity.size > sqlite::MAX_SHARD_PAGES * 4096)) {
+        || linux::stat(f.db, f.identity) < 0 || f.identity.size < 3 * 4096
+        || f.identity.size > sqlite::MAX_SHARD_PAGES * 4096 {
         let _ = close_files(f);
         return false;
     }
@@ -184,7 +184,7 @@ fn step(f: Files&, op: sqlite::Step, offset: i64, data: const u8[:]) -> sqlite::
     }
     if op == sqlite::Step.WritePage { return exact(f.db, offset, data); }
     if op == sqlite::Step.TruncateDatabase {
-        if offset < 12 * 4096 || offset % 4096 != 0 || offset >= f.identity.size {
+        if offset < 3 * 4096 || offset % 4096 != 0 || offset >= f.identity.size {
             return sqlite::Io.Error;
         }
         return result(linux::truncate(f.db, offset));

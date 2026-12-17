@@ -44,7 +44,7 @@ REQUIRED = {
         "TestTransaction": "commit_and_busy every_commit_cut recovery_cuts extension_torn index_torn",
     }),
     "offline": ("test", {
-        "TestPager": "kv_index_and_floor fragmented_index stock_round_trip stock_hot_journal_recovery stock_spill_replay bad_journal rejected_changes shard_growth_bounds index_limits random_indexes",
+        "TestPager": "kv_index_and_floor fragmented_index stock_round_trip stock_hot_journal_recovery stock_spill_replay free_reuse free_corruption bad_journal rejected_changes shard_growth_bounds index_limits random_indexes",
         "TestReader": """dd_and_all_serial_types page_sizes_and_wide_header overflow_boundaries
                          unsupported_images_and_values headers record_errors cycles_and_truncated_links""",
         "TestWriter": """goose_to_sqlite_and_back sqlite_to_goose_to_new_image capacity interior_growth write_overflow writer_limits

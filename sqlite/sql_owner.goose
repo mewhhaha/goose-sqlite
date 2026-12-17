@@ -48,7 +48,7 @@ struct Connection {
     plan: Plan = Plan.Invalid,
     step: Step = Step.Ready,
     value: i64 = 0,
-    blob: u8[4096] = [0;4096],
+    blob: u8[sqlite::MAX_BLOB] = [0;sqlite::MAX_BLOB],
     blob_len: i64 = 0,
     foreign: bool = false,
     sync: i64 = 2,
@@ -391,7 +391,7 @@ fn point(c: Connection&, db: sqlite::Database) -> i64 {
     if rc < 0 { return -1; }
     if rc == 1 && row.values[6].integer == 0 {
         let data = sqlite::bytes(row,row.values[4]);
-        if data.len > c.blob.len { return -1; }
+        if data.len > 4096 { return -1; }
         c.blob_len = data.len;
         copy_from(c.blob[..data.len],data);
     } else if get { return 0; }

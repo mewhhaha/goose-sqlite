@@ -198,7 +198,8 @@ fn put(c: Connection&, tx: Pending&) -> i64 {
         let tag = if i == 3 { 4 } else { 3 };
         let n = c.params[i].length;
         if c.params[i].tag != tag || n < 0 || n > tx.data.len-tx.used { return -1; }
-        copy_from(tx.data[tx.used..tx.used+n],c.params[i].text[..n]);
+        if i == 3 { copy_from(tx.data[tx.used..tx.used+n],c.blob[..n]); }
+        else { copy_from(tx.data[tx.used..tx.used+n],c.params[i].text[..n]); }
         tx.used += n;
         item.ends[i] = tx.used;
     }
