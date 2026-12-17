@@ -1033,6 +1033,17 @@ the uninstrumented comparison above for end-to-end latency.
 
 Run `scripts/dd-ordinary.sh fast /path/to/goose-linux /path/to/goose-codecs /path/to/goose-https` and repeat with `release`. Use git checkouts containing the script's pinned commits, Node v24.22.3, the usual Linux tool prerequisites and access to the pinned archives. The script stages Linux 1d0d203 in a temporary directory, checks the exact codec and HTTPS pins, uses the committed SQLite HEAD with Linux's signed snapshot registration and its opt-in v1 list probe and runs Linux's `integration/full_dd_native.py --persist --deployment` with all providers. The staged gate checks the static executable, native lost KV replies, grouped Memory results, authenticated deployment, rollback, stock disk contents and restarts. No consumer checkout edits are required. Run separately from the standalone dd-window profile tests. It uses the Linux test grants and instrumentation. It does not exercise large live deployments, unrelated outbound transport scenarios, general supervision or physical-device failure.
 
+**Admin lifecycle.** With the stock DD executable supplied, the same
+[ordinary harness](tests/dd_live_snapshot.py) calls [dd_admin](tests/dd_admin.py).
+It stages two real deployments for one worker and an expired temporary
+worker using stock DD on loopback. After stopping that server only the
+disposable deadline is backdated. Require the original HTTP handlers to
+clear the expired pointer, list the full and filtered history, undeploy
+twice while a stock reader is pinned, return 404 before and after restart,
+then roll back and serve the old release. Compare the JSON trace with stock
+and verify untouched history, active IDs, integrity and stock DD reopen.
+Without the optional stock executable these comparisons print NOT RUN.
+
 **Populated shard comparison.** Supply the verified stock DD server as the
 fifth argument to both ordinary commands. Without it the comparison is
 explicitly unrun. The test uses Linux's pinned 100,000-key deployment,

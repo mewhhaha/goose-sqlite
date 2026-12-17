@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 import dd_cold
+import dd_admin
 import re
 from pathlib import Path
 import shutil
@@ -278,6 +279,7 @@ if __name__=="__main__":
     full_dd_native.check(args,revision,work)
     if stock:
         oracle,server=Path(stock),work/revision
+        dd_admin.verify(oracle,server)
         populated_list(oracle,server)
         check(oracle,server)
         contract.snapshot_limits(oracle,server)
@@ -302,4 +304,4 @@ if __name__=="__main__":
                         assert counts[3]==4*(scans*(32+4120*frames)+(42-scans)*32)
                     print("PASS v1",label,"HTTP",status,frames,"frames, 4 reads, base and WAL calls/bytes",counts,"first",first)
     else:
-        print("NOT RUN Memory, scope and freshness contracts. Supply the pinned stock DD executable.")
+        print("NOT RUN admin lifecycle, Memory, scope and freshness contracts. Supply the pinned stock DD executable.")

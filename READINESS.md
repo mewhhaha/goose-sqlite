@@ -15,16 +15,26 @@ coverage of the pinned spellings, not runtime frequency or arbitrary SQL.
 | KV | Value, tuple, prefix and cursor list. IMMEDIATE, reserve, floor, upsert, commit and rollback | dd-write, dd-grouped-kv, dd-scatter. Includes tombstones and ordered coalescing. |
 | Cache | Get, upsert and key delete | dd-cache. The original expiry lookup and delete can race refresh. Conditional expiry is opt-in. |
 | Memory reads | Version, snapshot, initial items, point, exact item and command receipt | dd-ranges, dd-observer. Prefix continuation at dd_storage:1196 missing. |
-| Memory writes | Typed grouped adapter for bounded state, meta, commands and outbox | Staged dispatcher and ordinary registered server. Raw SQL lacks both floor updates, five mutation statements and three savepoint statements. The adapter does not prove the original worker path. |
+| Memory writes | Typed grouped adapter for bounded state, meta, commands and outbox | Staged dispatcher and ordinary registered server. Raw SQL lacks conditional floor bump, increment RETURNING, state upsert and delete, meta upsert, command and outbox insert, SAVEPOINT, ROLLBACK TO and RELEASE. The adapter does not prove the original worker path. |
 | Deployment control | History and active publication, restore, detail, worker match, rollback lookup and reactivation, undeploy, expiry and both history lists | dd-deploy. At most 341 projected summaries. No control freelist. |
-| Deploy tokens | No token SQL | All six shapes missing, including lookup and conditional use increment. Private admin authentication does not exercise token SQL. |
+| Deploy tokens | No token SQL | Insert, list, detail, delete, hash lookup and conditional use increment missing. Private admin authentication does not exercise token SQL. |
 
 45 recognized shapes, 17 missing. On SQLite provider 432f802 the ordinary
 registered server returned 503 for authenticated deployment listing and
 undeploy on a stock-created control database. The active pointer remained
 on disk. Restoring an already expired temporary deployment entered DD's
 one-second cleanup retry. Stock DD returned 200 and removed both pointers.
-The shared pager now covers cleanup under the writer lock. Next verify admin visibility and restart on the registered host.
+The [admin gate](tests/dd_admin.py) uses the same storage callers with
+the registered owner and an independently running stock DD server. It
+requires identical deployment JSON, expiry cleanup, repeated undeploy,
+restart, rollback, public responses and stock reopen. Both servers start
+from copies of one stock control with its temporary deadline moved into
+the past. The SQL test also covers a concurrent replacement and no-op writes.
+
+**Next executable gap.** Drive the Memory prefix continuation through
+`memory_items` at a known revision on the stock and registered servers.
+Require matching ordered bytes for non-ASCII prefixes and refusal on
+a changed revision. Keep the raw transaction and token paths separate.
 
 ## Release boundaries
 
