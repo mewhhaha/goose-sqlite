@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "dd-window": ("dd_window", {"TestWindow": "cache_read kv_read ceiling"}),
     "dd-recycle": ("dd_recycle", {"TestRecycle": "cache shard index reject"}),
     "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision overlap readers cancel bounds reuse evictions index collapse capacity deep bad_index interrupted front admission suspended mixed"}),
     "dd-storage": ("dd_storage", {"TestStorage": "attach routes prefixes maxima reject race creation migration_wal rebuild resize"}),

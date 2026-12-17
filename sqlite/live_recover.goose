@@ -3,6 +3,7 @@
 namespace pager_linux;
 import sqlite.live_write;
 import sqlite.catalog;
+import sqlite.window;
 import sqlite.wal_index;
 import linux.file;
 import linux.lock;
@@ -102,12 +103,22 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         var log: u8[>..] = [];
         var image: u8[>..] = [];
         var region: u8[>..] = [];
-        if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
+        if large_base(r.db) {
+            var info = linux::FileStat {};
+            var w = Window { db: r.db, wal: r.log, .. };
+            if linux::stat(r.log,info) != 0 || info.size < 0 || info.size > sqlite::LIVE_WAL_LIMIT
+                || (info.size != 0 && (info.size < 32+sqlite::FRAME_SIZE || (info.size-32)%sqlite::FRAME_SIZE != 0))
+                || !scan_window(w,if info.size == 0 { 0 } else { (info.size-32)/sqlite::FRAME_SIZE },"")
+                || !window_catalog(w,target) { result = sqlite::Outcome.Rejected; }
+            else { region.append(w.region[..]); }
+        } else if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
             || sqlite::recover_index(base[..],log[..],image,region,provision).len != 0 {
             result = sqlite::Outcome.Rejected;
         } else if provision && (!write_log || !writable || !resume_catalog(r,base[..],log,image,region,target)) {
             result = sqlite::Outcome.Rejected;
-        } else if !map_index(r,region.len,true,observer) {
+        }
+        if result != sqlite::Outcome.Recovered { let _ = end_read(r); return result; }
+        if !map_index(r,region.len,true,observer) {
             result = sqlite::Outcome.Failed;
         } else if !rebuild_region(r,region[..],observer) || !share_owner(r) {
             result = sqlite::Outcome.Failed;

@@ -163,6 +163,10 @@ fn matches_catalog(db: Database, reference: const u8[:], cache: bool = false) ->
         let h = if i == 1 { 100 } else { 0 };
         if page(db, i)[h] != page(expected, i)[h] { return false; }
     }
+    return matches_schema(db,expected);
+}
+
+fn matches_schema(db: Database, expected: Database) -> bool {
     var a = Cursor { db: db, .. };
     var b = Cursor { db: expected, .. };
     var left = Row {};

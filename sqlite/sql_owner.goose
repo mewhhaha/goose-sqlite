@@ -13,6 +13,7 @@ import sqlite.leaf;
 import linux.file;
 import linux.lock;
 import sqlite.sql_write;
+import sqlite.window;
 import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
@@ -400,27 +401,6 @@ fn point(c: Connection&, db: sqlite::Database) -> i64 {
     return 1;
 }
 
-// The DD scheduler requests one non-deleted value. Keep the BLOB owned
-// by the statement until the caller has finished copying its binary frame.
-fn kv_value(c: Connection&, db: sqlite::Database) -> i64 {
-    for i in 3 {
-        if c.params[i].length < 0 || c.params[i].tag == 4 { return 0; }
-    }
-    let key = sqlite::Key {
-        worker: c.params[0].text[..c.params[0].length],
-        binding: c.params[1].text[..c.params[1].length],
-        key: c.params[2].text[..c.params[2].length],
-    };
-    var data: u8[>..] = [];
-    var encoding: u8[>..] = [];
-    let rc = sqlite::get_kv(db,key,data,encoding);
-    if rc != 1 { return rc; }
-    if data.len > c.blob.len { return -1; }
-    c.blob_len = data.len;
-    copy_from(c.blob[..data.len],data[..]);
-    return 1;
-}
-
 // During first open a peer can publish a new schema between sampling
 // the two header copies and taking a reader slot. Stabilize that handoff
 // only for the startup statements. Never wait or promote while holding it.
@@ -568,7 +548,73 @@ fn reconcile_group(id: i64, before: i64, commands: const SavedCommand[:]) -> Evi
     return if floor == last { Evidence.Published } else { Evidence.Retained };
 }
 
+fn bound_key(c: const Connection&, cache: bool) -> sqlite::IndexKey {
+    let a = c.params[0].text[..c.params[0].length];
+    let b = c.params[1].text[..c.params[1].length];
+    let d = if cache { "" } else { c.params[2].text[..c.params[2].length] };
+    return sqlite::IndexKey { parts: [a,b,d,""], arity: if cache { 2 } else { 3 }, rowid: 0, slot: 0 };
+}
+
+fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
+    let cache = w.target == sqlite::Target.Cache;
+    if c.plan == Plan.Wal { return 1; }
+    if (cache && c.plan == Plan.CheckCache) || (!cache && (c.plan == Plan.CheckShard || c.plan == Plan.Seed)) {
+        c.changes = 0;
+        return 0;
+    }
+    if !cache && (c.plan == Plan.Floor || maximum(c.plan)) {
+        if c.plan == Plan.Floor { c.value = pager_linux::window_floor(w); }
+        else {
+            let root = if c.plan == Plan.MaxKv { 3 } else if c.plan == Plan.MaxMemory { 5 } else { 7 };
+            let col = if root == 3 { 6 } else if root == 5 { 7 } else { 3 };
+            c.value = pager_linux::window_max(w,root,col);
+        }
+        return if c.value < 0 { -1 } else { 1 };
+    }
+    if c.plan != (if cache { Plan.CacheRead } else { Plan.KvValue }) { return -1; }
+    let arity = if cache { 2 } else { 3 };
+    for i in arity {
+        if (c.params[i].tag != 3 && (cache || c.params[i].tag != 1)) || c.params[i].length < 0 || c.params[i].length > c.params[i].text.len {
+            return if cache { -1 } else { 0 };
+        }
+    }
+    var row = sqlite::Row {};
+    var loc = pager_linux::Location {};
+    let hit = pager_linux::locate(w,bound_key(c,cache),loc,row);
+    if hit != 1 { return hit; }
+    if cache { return cache_columns(results[c.slot],row); }
+    if row.values[5].integer != 0 { return 0; }
+    let blob = sqlite::bytes(row,row.values[3]);
+    c.blob_len = blob.len;
+    copy_from(c.blob[..blob.len],blob);
+    return 1;
+}
+
+fn read_window(c: Connection&) -> i64 {
+    var wait = pager_linux::BusyWait {};
+    loop {
+        let pin = statement_pin(c);
+        if pin == pager_linux::Pin.Pinned {
+            c.reader.pinned = true;
+            let guarded = c.reader.slot != 0;
+            let rc = if guarded { linux::lock_shared(c.reader.shm,pager_linux::WAL_CKPT,1) } else { 0 };
+            if rc == 0 {
+                var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+                let status = if pager_linux::pinned_window(w,c.reader,c.target) { window_query(c,w) } else { -1 };
+                if guarded && linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
+                return status;
+            }
+            if !linux::lock_busy(rc) { return -1; }
+        } else if pin != pager_linux::Pin.Busy { return -1; }
+        if !pager_linux::release_pin(c.reader) { close(c.db); return -1; }
+        if !pager_linux::busy_delay(wait) { return -2; }
+    }
+}
+
 fn read(c: Connection&) -> i64 {
+    if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || pager_linux::large_base(c.reader.db) {
+        return read_window(c);
+    }
     var image: u8[>..] = [];
     let rc = pin_image(c,image);
     if rc != 0 { return rc; }
@@ -583,7 +629,7 @@ fn read(c: Connection&) -> i64 {
             return migrate(c);
         }
         if ddl || c.plan == Plan.Seed { c.changes = 0; return 0; }
-        if c.target == sqlite::Target.Cache { return project_cache(c,db,results[c.slot]); }
+        if c.target == sqlite::Target.Cache { return -1; }
     }
     if c.plan == Plan.Items || c.plan == Plan.Saved {
         if !sqlite::shard_layout(db) { return -1; }
@@ -596,7 +642,6 @@ fn read(c: Connection&) -> i64 {
         return project_control(c,db,results[c.slot]);
     }
     if c.plan == Plan.CheckCatalog || projection_width(c.plan) != 0 { return -1; }
-    if c.plan == Plan.KvValue { return kv_value(c,db); }
     if !sqlite::shard_layout(db) { return -1; }
     if c.plan == Plan.Point || c.plan == Plan.Get { return point(c,db); }
     if c.plan == Plan.MemoryVersion { return memory_version(c,db); }

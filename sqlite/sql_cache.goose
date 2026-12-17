@@ -18,15 +18,10 @@ fn cache_key(c: const Connection&) -> sqlite::CacheKey {
         key: c.params[1].text[..c.params[1].length] };
 }
 
-fn project_cache(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
-    if c.plan != Plan.CacheRead || c.params[0].tag != 3 || c.params[1].tag != 3 { return -1; }
+fn cache_columns(out: Projection&, row: const sqlite::Row&) -> i64 {
     out.used = 0;
     out.offset = 0;
     out.count = 0;
-    var row = sqlite::Row {};
-    let hit = sqlite::cache_lookup(db,cache_key(c),0,row,true);
-    if hit == sqlite::CacheHit.Missing { return 0; }
-    if hit != sqlite::CacheHit.Live { return -1; }
     for col in 2..7 { if !project(out,row,col) { return -1; } }
     return 1;
 }

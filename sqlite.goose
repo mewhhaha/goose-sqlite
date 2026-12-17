@@ -24,11 +24,16 @@ fn open(image: const u8[:]) -> Database, const u8[:] {
 // A reconstructed WAL view must retain its original format bytes. Only the
 // WAL scanner should request this branch after resolving committed frames.
 fn parse_header(image: const u8[:], wal: bool, allow_empty_schema: bool = false) -> Database, const u8[:] {
+    return parse_geometry(image,image.len,wal,allow_empty_schema);
+}
+
+// A window may own just page one. The caller supplies the pinned extent.
+fn parse_geometry(image: const u8[:], extent: i64, wal: bool, allow_empty_schema: bool = false) -> Database, const u8[:] {
     var db = Database { image: image, .. };
     if image.len < 100 || image[..15] != "SQLite format 3" || image[15] != 0 {
         return db, "bad SQLite header";
     }
-    if image.len > MAX_IMAGE { return db, "image too large"; }
+    if extent > MAX_IMAGE || extent < image.len { return db, "image too large"; }
     let raw: i64 = binary::u16be(image, 16);
     let size = if raw == 1 { 65536 } else { raw };
     if size < 512 || (size & (size - 1)) != 0 || size - image[20] < 480 {
@@ -41,14 +46,14 @@ fn parse_header(image: const u8[:], wal: bool, allow_empty_schema: bool = false)
     }
     // A stock, newly initialized page one has no schema format yet.
     // Only the pager may accept it. No typed data is decoded in this state.
-    let blank = allow_empty_schema && image.len == 4096 && size == 4096
+    let blank = allow_empty_schema && extent == 4096 && size == 4096
         && binary::u32be(image,44) == 0 && (binary::u32be(image,56) == 0 || binary::u32be(image,56) == 1)
         && image[100..108] == "\x0d\0\0\0\0\x10\0\0";
     if !blank && (binary::u32be(image, 44) != 4 || binary::u32be(image, 56) != 1) {
         return db, "expected schema format 4 and UTF-8";
     }
     let pages: i64 = binary::u32be(image, 28);
-    if image.len % size != 0 || pages != image.len / size
+    if extent % size != 0 || pages != extent / size
         || binary::u32be(image, 24) != binary::u32be(image, 92) {
         return db, "inconsistent database size or change counter";
     }

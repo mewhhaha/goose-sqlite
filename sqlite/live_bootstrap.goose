@@ -4,6 +4,7 @@
 namespace pager_linux;
 import sqlite.linux_store;
 import sqlite.catalog;
+import sqlite.window;
 import sqlite.live_recover;
 import linux.lock;
 import os;
@@ -36,17 +37,22 @@ fn install_catalog(f: Files&, target: sqlite::Target) -> sqlite::Outcome {
     if !absent(f,"-wal") { return sqlite::Outcome.Busy; }
     let state = inspect_files(f);
     if state != sqlite::Io.Ok && state != sqlite::Io.JournalPresent { return sqlite::lock_result(state); }
-    var base: u8[>..] = [];
-    if !read_extent(f.db,sqlite::MAX_PAGER_PAGES*4096,base,true) { return sqlite::Outcome.Rejected; }
-    if state == sqlite::Io.JournalPresent { return recover_catalog(f,base[..],target); }
-    let db,valid = sqlite::catalog_base(base[..],target);
-    if !valid { return sqlite::Outcome.Rejected; }
-    if base.len == 0 || base[18] == 1 {
-        var tx = sqlite::ChangeSet { db: db, .. };
-        var salt: u8[4] = [0;4];
-        if !sqlite::stage_catalog(tx,target) || !random_bytes(salt[..]) { return sqlite::Outcome.Failed; }
-        let status = sqlite::write_locked(f,tx,binary::u32be(salt[..],0));
-        if status != sqlite::Outcome.Committed { return status; }
+    if large_base(f.db) {
+        var w = Window { db: f.db, wal: linux::File {}, .. };
+        if state != sqlite::Io.Ok || !scan_window(w,0,"") || !window_catalog(w,target) { return sqlite::Outcome.Rejected; }
+    } else {
+        var base: u8[>..] = [];
+        if !read_extent(f.db,sqlite::MAX_PAGER_PAGES*4096,base,true) { return sqlite::Outcome.Rejected; }
+        if state == sqlite::Io.JournalPresent { return recover_catalog(f,base[..],target); }
+        let db,valid = sqlite::catalog_base(base[..],target);
+        if !valid { return sqlite::Outcome.Rejected; }
+        if base.len == 0 || base[18] == 1 {
+            var tx = sqlite::ChangeSet { db: db, .. };
+            var salt: u8[4] = [0;4];
+            if !sqlite::stage_catalog(tx,target) || !random_bytes(salt[..]) { return sqlite::Outcome.Failed; }
+            let status = sqlite::write_locked(f,tx,binary::u32be(salt[..],0));
+            if status != sqlite::Outcome.Committed { return status; }
+        }
     }
     // A stock last-close removes the WAL. Restore only a missing sidecar
     // for a checked, self-contained WAL image while peers are excluded.

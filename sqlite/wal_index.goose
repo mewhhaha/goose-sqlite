@@ -81,28 +81,10 @@ fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
         if end.width != 4096 { return "unsupported WAL geometry"; }
     }
     region.resize(index_bytes(end.frames),0);
-    let h = region[..48];
-    native32(h,0,3007000);
-    h[12] = 1;
-    if log.len > 32 {
-        h[13] = log[3] & 1;
-        copy_from(h[32..40],log[16..24]);
-    }
-    if end.commit > 0 {
-        let last = 32+(end.commit-1)*FRAME_SIZE;
-        h[15] = 16; // native u16 page size 4096
-        native32(h,16,end.commit);
-        native32(h,20,end.pages);
-        native32(h,24,binary::u32be(log,last+16));
-        native32(h,28,binary::u32be(log,last+20));
-    }
-    seal_header(h);
-    copy_from(region[48..96],h);
-    // Unknown checkpoint progress. Attempted can be as high as the last
-    // commit, but zero pages are known to have been copied and synced.
-    native32(region[..],104,if end.commit > 0 { end.commit } else { 0xffffffff });
-    for i in 2..5 { native32(region[..],100+i*4,0xffffffff); }
-    native32(region[..],128,end.commit);
+    let last = 32+(end.commit-1)*FRAME_SIZE;
+    let a: i64 = if end.commit > 0 { binary::u32be(log,last+16) } else { 0 };
+    let b: i64 = if end.commit > 0 { binary::u32be(log,last+20) } else { 0 };
+    recovered_header(region[..],log,end,a,b);
     if end.frames > 0 && !build_lookup(log,end.frames,region[..]) { return "index insertion failed"; }
     return "";
 }
@@ -119,4 +101,28 @@ fn build_lookup(log: const u8[:], count: i64, regions: u8[:]) -> bool {
         if index_entry(regions[off..off+REGION_BYTES],addr,page) < 0 { return false; }
     }
     return true;
+}
+
+fn recovered_header(region: u8[:], log: const u8[:], end: WalBoundary, a: i64, b: i64) {
+    let h = region[..48];
+    native32(h,0,3007000);
+    h[12] = 1;
+    if end.commit > 0 || log.len > 32 {
+        h[13] = log[3] & 1;
+        copy_from(h[32..40],log[16..24]);
+    }
+    if end.commit > 0 {
+        h[15] = 16; // native u16 page size 4096
+        native32(h,16,end.commit);
+        native32(h,20,end.pages);
+        native32(h,24,a);
+        native32(h,28,b);
+    }
+    seal_header(h);
+    copy_from(region[48..96],h);
+    // Unknown checkpoint progress. Attempted can be as high as the last
+    // commit, but zero pages are known to have been copied and synced.
+    native32(region[..],104,if end.commit > 0 { end.commit } else { 0xffffffff });
+    for i in 2..5 { native32(region[..],100+i*4,0xffffffff); }
+    native32(region[..],128,end.commit);
 }

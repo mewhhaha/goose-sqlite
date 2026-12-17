@@ -1,0 +1,368 @@
+// A clean cache belongs to exactly one read mark and file-handle pair.
+// It dies before the mark is released. A returned page is borrowed only
+// until the next fetch. Dirty pages live separately in ChangeSet.
+namespace pager_linux;
+import sqlite.live_wal;
+import sqlite.catalog;
+import sqlite.wal_index;
+import linux.file;
+import binary;
+import std;
+
+const WINDOW_SLOTS: i64 = 16;
+const WINDOW_LIMIT: i64 = sqlite::MAX_IMAGE/4096;
+
+root struct Window {
+    db: linux::File,
+    wal: linux::File,
+    size: i64 = 0,
+    pages: i64 = 0,
+    target: sqlite::Target = sqlite::Target.None,
+    tags: i64[WINDOW_SLOTS] = [0;WINDOW_SLOTS],
+    age: i64[WINDOW_SLOTS] = [0;WINDOW_SLOTS],
+    clock: i64 = 0,
+    data: u8[>..] = [],
+    latest: u32[>..] = [],
+    region: u8[>..] = [],
+    head: u8[32] = [0;32],
+    mx: i64 = 0,
+    a: i64 = 0,
+    b: i64 = 0,
+}
+
+fn large_base(file: const linux::File&) -> bool {
+    var info = linux::FileStat {};
+    return linux::stat(file,info) == 0 && info.size > sqlite::MAX_PAGER_PAGES*4096;
+}
+
+fn read_exact(file: const linux::File&, offset: i64, buf: u8[:]) -> bool {
+    let n,rc = linux::read_at(file,offset,buf);
+    return rc == 0 && n == buf.len;
+}
+
+fn fetch(w: Window&, n: i64) -> const u8[:] {
+    if n <= 0 || n > w.pages { return ""; }
+    w.clock += 1;
+    var slot = 0;
+    for i in WINDOW_SLOTS {
+        if w.tags[i] == n {
+            w.age[i] = w.clock;
+            return w.data[i*4096..(i+1)*4096];
+        }
+        if w.age[i] < w.age[slot] { slot = i; }
+    }
+    w.tags[slot] = 0;
+    let frame: i64 = if w.mx > 0 { w.latest[n-1] } else { 0 };
+    let data = w.data[slot*4096..(slot+1)*4096];
+    let ok = if frame == 0 { read_exact(w.db,(n-1)*4096,data) }
+        else { read_exact(w.wal,56+(frame-1)*sqlite::FRAME_SIZE,data) };
+    if !ok { return ""; }
+    w.tags[slot] = n;
+    w.age[slot] = w.clock;
+    return data;
+}
+
+// Validate the complete pinned WAL prefix in bounded batches. Keep only
+// frame numbers, the compact stock wal-index and final checksum state.
+fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
+    if mx < 0 || mx > sqlite::LIVE_FRAMES || w.data.len != 0 { return false; }
+    var info = linux::FileStat {};
+    if linux::stat(w.db,info) != 0 || info.size < 4096 || info.size > sqlite::MAX_IMAGE { return false; }
+    w.size = info.size;
+    w.pages = info.size/4096;
+    w.mx = mx;
+    w.region.resize(sqlite::index_bytes(mx),0);
+    w.data.resize(WINDOW_SLOTS*4096,0);
+    var end = sqlite::WalBoundary {};
+    if mx > 0 {
+        if !read_exact(w.wal,0,w.head[..]) || sqlite::scan_wal(w.head[..],end).len != 0 || end.width != 4096 { return false; }
+        var sum = sqlite::WalSum {
+            a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
+        var chunk: u8[>..] = [];
+        chunk.resize(16*sqlite::FRAME_SIZE,0);
+        w.latest.resize(min(WINDOW_LIMIT,w.pages+mx),0);
+        var highest = 0;
+        var prior = 0;
+        while end.frames < mx {
+            let count = min(16,mx-end.frames);
+            if !read_exact(w.wal,32+end.frames*sqlite::FRAME_SIZE,chunk[..count*sqlite::FRAME_SIZE]) { return false; }
+            for j in count {
+                let frame = chunk[j*sqlite::FRAME_SIZE..(j+1)*sqlite::FRAME_SIZE];
+                let n: i64 = binary::u32be(frame,0);
+                let pages: i64 = binary::u32be(frame,4);
+                if n <= 0 || n > w.latest.len || frame[8..16] != w.head[16..24] { return false; }
+                sqlite::accumulate(sum,frame[..8]);
+                sqlite::accumulate(sum,frame[24..]);
+                if !sqlite::matches_sum(sum,frame,16) { return false; }
+                end.frames += 1;
+                let addr = sqlite::frame_address(end.frames);
+                let pos = addr.region*SHM_SIZE;
+                if sqlite::index_entry(w.region[pos..pos+SHM_SIZE],addr,n) < 0 { return false; }
+                w.latest[n-1] = end.frames as u32;
+                highest = max(highest,n);
+                if pages != 0 {
+                    if pages < prior || pages > w.latest.len || highest > pages { return false; }
+                    end.commit = end.frames;
+                    end.pages = pages;
+                    prior = pages;
+                }
+            }
+        }
+        if end.commit != mx || end.pages*4096 < w.size { return false; }
+        for i in w.pages..end.pages { if w.latest[i] == 0 { return false; } }
+        if w.size != 4096*end.pages && w.latest[0] == 0 { return false; }
+        w.pages = end.pages;
+        w.a = sum.a;
+        w.b = sum.b;
+    } else if w.size%4096 != 0 { return false; }
+    sqlite::recovered_header(w.region[..],w.head[..],end,w.a,w.b);
+    if expected.len != 0 {
+        if mx > 0 && expected[12..40] != w.region[12..40] { return false; }
+        let pages: i64 = binary::u32le(expected,20);
+        if pages != 0 && pages != w.pages { return false; }
+    }
+    return true;
+}
+
+// Only complete WAL catalogs qualify. A single sqlite_schema leaf is
+// compared by record to the same canonical roots as the image reader.
+fn window_catalog(w: Window&, target: sqlite::Target) -> bool {
+    let head = fetch(w,1);
+    let parsed,err = sqlite::parse_geometry(head,w.pages*4096,true);
+    if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
+        || binary::u32be(head,52) != 0 || binary::u32be(head,64) != 0 { return false; }
+    for kind in [sqlite::Target.Cache,sqlite::Target.Shard] {
+        if target != sqlite::Target.None && target != kind { continue; }
+        let roots = sqlite::root_count(kind);
+        if w.pages < roots { continue; }
+        var ref: u8[>..] = [];
+        let why = if kind == sqlite::Target.Cache { sqlite::create_cache(ref) } else { sqlite::create_shard(ref) };
+        let schema,issue = sqlite::open(ref[..]);
+        var db = parsed;
+        db.pages = roots;
+        if why.len == 0 && issue.len == 0 && sqlite::matches_schema(db,schema) {
+            w.target = kind;
+            return true;
+        }
+    }
+    return false;
+}
+
+fn pinned_window(w: Window&, r: const WalReader&, kind: sqlite::Target) -> bool {
+    if !r.pinned || r.slot < 0 || r.slot > 4 { return false; }
+    let mx: i64 = if r.slot == 0 { 0 } else { binary::u32le(r.header[..],16) };
+    return scan_window(w,mx,r.header[..]) && window_catalog(w,kind);
+}
+
+struct Location {
+    index: i64 = 0,
+    key_slot: i64 = 0,
+    parent: i64 = 0,
+    child: i64 = 0,
+    leaf: i64 = 0,
+    slot: i64 = 0,
+    id: i64 = 0,
+}
+
+fn node_count(data: const u8[:], leaf: bool) -> i64 {
+    if data.len != 4096 { return -1; }
+    let count: i64 = binary::u16be(data,3);
+    let first: i64 = binary::u16be(data,5);
+    if (!leaf && count == 0) || first > 4096 || first < (if leaf { 8 } else { 12 })+2*count { return -1; }
+    return count;
+}
+
+fn cell_offset(data: const u8[:], leaf: bool, slot: i64) -> i64 {
+    let ptr: i64 = binary::u16be(data,(if leaf { 8 } else { 12 })+2*slot);
+    if ptr < binary::u16be(data,5) || ptr >= (if leaf { 4096 } else { 4092 }) { return -1; }
+    return ptr;
+}
+
+fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
+    let roots = sqlite::root_count(w.target);
+    var n = if w.target == sqlite::Target.Cache { 3 } else { 4 };
+    var row = sqlite::Row {};
+    for depth in 32 {
+        let data = fetch(w,n);
+        if data.len != 4096 || (data[0] != 2 && data[0] != 10) { return -1; }
+        let leaf = data[0] == 10;
+        let count = node_count(data,leaf);
+        if count < 0 || (count == 0 && depth != 0) { return -1; }
+        var lo = 0;
+        var hi = count;
+        while lo < hi {
+            let mid = (lo+hi)/2;
+            let off = cell_offset(data,leaf,mid);
+            if off < 0 { return -1; }
+            var pos = off+(if leaf { 0 } else { 4 });
+            let size,ok = sqlite::read_varint(data,pos);
+            if !ok || size < 1 || size > min(1002,4096-pos) { return -1; }
+            row.payload.clear();
+            row.payload.append(data[pos..pos+size]);
+            if sqlite::decode(row).len != 0 || row.values.len != key.arity+1 { return -1; }
+            for i in key.arity { if row.values[i].kind != sqlite::Kind.Text { return -1; } }
+            let id = row.values[key.arity];
+            if id.kind != sqlite::Kind.Integer || id.integer < 1 { return -1; }
+            let k = sqlite::pk(row.payload[..],row.values[..],key.arity,id.integer,0);
+            if sqlite::index_less(k,key) { lo = mid+1; }
+            else if sqlite::index_less(key,k) { hi = mid; }
+            else {
+                loc.index = n;
+                loc.key_slot = mid;
+                loc.id = id.integer;
+                return 1;
+            }
+        }
+        if leaf {
+            loc.index = n;
+            loc.key_slot = lo;
+            return 0;
+        }
+        let ptr = if lo == count { 8 } else { cell_offset(data,false,lo) };
+        if ptr < 0 { return -1; }
+        n = binary::u32be(data,ptr);
+        if n <= roots { return -1; }
+    }
+    return -1;
+}
+
+fn table_seek(w: Window&, loc: Location&, append: bool) -> bool {
+    let roots = sqlite::root_count(w.target);
+    var n = if w.target == sqlite::Target.Cache { 2 } else { 3 };
+    for depth in 32 {
+        let data = fetch(w,n);
+        if data.len != 4096 || (data[0] != 5 && data[0] != 13) { return false; }
+        let leaf = data[0] == 13;
+        let count = node_count(data,leaf);
+        if count < 0 || (count == 0 && depth != 0) { return false; }
+        var previous = 0;
+        var slot = count;
+        for i in count {
+            let off = cell_offset(data,leaf,i);
+            if off < 0 { return false; }
+            var pos = off;
+            if leaf {
+                let size,ok = sqlite::read_varint(data,pos);
+                if !ok || size < 1 || size > sqlite::MAX_MUTABLE_RECORD { return false; }
+            } else { pos += 4; }
+            let id,ok = sqlite::read_varint(data,pos);
+            if !ok || id <= previous { return false; }
+            previous = id;
+            if !append && loc.id <= id {
+                if leaf && loc.id != id { return false; }
+                slot = i;
+                break;
+            }
+        }
+        if leaf {
+            if append {
+                if previous == 9223372036854775807 { return false; }
+                loc.id = previous+1;
+            } else if slot == count { return false; }
+            loc.leaf = n;
+            loc.slot = slot;
+            return true;
+        }
+        loc.parent = n;
+        loc.child = slot;
+        let ptr = if slot == count { 8 } else { cell_offset(data,false,slot) };
+        n = binary::u32be(data,ptr);
+        if n <= roots { return false; }
+    }
+    return false;
+}
+
+fn window_row(w: Window&, number: i64, slot: i64, row: sqlite::Row&) -> bool {
+    let data = fetch(w,number);
+    if slot < 0 || slot >= node_count(data,true) || data[0] != 13 { return false; }
+    var pos = cell_offset(data,true,slot);
+    if pos < 0 { return false; }
+    let size,ok = sqlite::read_varint(data,pos);
+    let id,complete = sqlite::read_varint(data,pos);
+    if !ok || !complete || id < 1 || size < 1 || size > sqlite::MAX_MUTABLE_RECORD { return false; }
+    let local = sqlite::local_size(4096,size);
+    if local+(if size == local { 0 } else { 4 }) > 4096-pos { return false; }
+    row.payload.clear();
+    row.payload.append(data[pos..pos+local]);
+    row.rowid = id;
+    row.overflow = 0;
+    if size != local {
+        var link: i64 = binary::u32be(data,pos+local);
+        row.overflow = link;
+        while row.payload.len < size {
+            if link <= sqlite::root_count(w.target) || link == number { return false; }
+            let part = fetch(w,link);
+            if part.len != 4096 { return false; }
+            let take = min(4092,size-row.payload.len);
+            row.payload.append(part[4..4+take]);
+            link = binary::u32be(part,0);
+        }
+        if link != 0 { return false; }
+    }
+    return sqlite::decode(row).len == 0;
+}
+
+fn locate(w: Window&, key: sqlite::IndexKey, loc: Location&, row: sqlite::Row&) -> i64 {
+    let hit = index_seek(w,key,loc);
+    if hit != 1 { return hit; }
+    if !table_seek(w,loc,false) || !window_row(w,loc.leaf,loc.slot,row) || row.rowid != loc.id
+        || !sqlite::valid_record(key.arity,row.values[..],9223372036854775807,false)
+        || sqlite::bytes(row,row.values[if key.arity == 2 { 4 } else { 3 }]).len > sqlite::MAX_BLOB { return -1; }
+    for i in key.arity { if sqlite::bytes(row,row.values[i]) != key.parts[i] { return -1; } }
+    return 1;
+}
+
+fn window_floor(w: Window&) -> i64 {
+    var row = sqlite::Row {};
+    if node_count(fetch(w,2),true) != 1 || !window_row(w,2,0,row) || row.rowid != 1
+        || row.values.len != 2 || row.values[0].kind != sqlite::Kind.Null
+        || row.values[1].kind != sqlite::Kind.Integer { return -1; }
+    return row.values[1].integer;
+}
+
+// DD's explicit MAX queries still require an ordered scan. Retain
+// page numbers across eviction and reacquire the parent after each child.
+fn window_max(w: Window&, root_page: i64, column: i64) -> i64 {
+    var nodes: i64[32] = [0;32];
+    var slots: i64[32] = [0;32];
+    var seen: u8[>..] = [];
+    seen.resize(w.pages,0);
+    nodes[0] = root_page;
+    var top = 0;
+    var row = sqlite::Row {};
+    var highest = 0;
+    var previous = 0;
+    while top >= 0 {
+        let n = nodes[top];
+        let data = fetch(w,n);
+        if data.len != 4096 || (data[0] != 13 && data[0] != 5) { return -1; }
+        let leaf = data[0] == 13;
+        let count = node_count(data,leaf);
+        if count < 0 { return -1; }
+        let slot = slots[top];
+        if slot == 0 {
+            if seen[n-1] != 0 { return -1; }
+            seen[n-1] = 1;
+        }
+        if leaf {
+            for i in count {
+                if !window_row(w,n,i,row) || row.rowid <= previous
+                    || !sqlite::valid_record(root_page,row.values[..],9223372036854775807,false) { return -1; }
+                previous = row.rowid;
+                highest = max(highest,row.values[column].integer);
+            }
+            top -= 1;
+        } else if slot > count { top -= 1; }
+        else {
+            if top+1 >= nodes.len { return -1; }
+            let ptr = if slot == count { 8 } else { cell_offset(data,false,slot) };
+            if ptr < 0 { return -1; }
+            slots[top] += 1;
+            top += 1;
+            nodes[top] = binary::u32be(data,ptr);
+            if nodes[top] <= 12 { return -1; }
+            slots[top] = 0;
+        }
+    }
+    return highest;
+}
