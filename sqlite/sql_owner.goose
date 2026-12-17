@@ -45,7 +45,7 @@ struct Connection {
     active: bool = false,
     failed: bool = false,
     changes: i64 = 0,
-    slot: i64 = 0,
+    write_slot: i64 = -1,
     catalog: pager_linux::CatalogProof = pager_linux::CatalogProof {},
     prefix: pager_linux::ReadPrefix = pager_linux::ReadPrefix {},
     reader: pager_linux::WalReader = pager_linux::WalReader {},
@@ -160,11 +160,13 @@ fn open(request: const u8[:]) -> i64 {
     for i in LIMIT {
         if i == pool.len {
             pool.push(Connection {});
-            writes.push(Pending {});
         }
         if pool[i].db != 0 { continue; }
         let provision = target != sqlite::Target.None;
-        pool[i] = Connection { slot: i, writable: allow_writes, target: target, .. };
+        // Newly appended and closed slots are already empty. A failed
+        // attachment below must restore this invariant before reuse.
+        pool[i].writable = allow_writes;
+        pool[i].target = target;
         if linux::directory(".", pool[i].dir) != 0 { return -1; }
         if (!existing || pager_linux::enter_state(pool[i].dir,false))
             && (!provision || pager_linux::prepare_catalog(pool[i].dir,path,target))
@@ -177,6 +179,7 @@ fn open(request: const u8[:]) -> i64 {
         }
         let _ = pager_linux::end_read(pool[i].reader);
         let _ = linux::close(pool[i].dir);
+        pool[i] = Connection {};
         return -1;
     }
     return -1;
@@ -390,12 +393,13 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     if (p == Plan.Undeploy || p == Plan.Expire || token_write(p)) && (!pool[i].writable
         || (target != sqlite::Target.None && target != sqlite::Target.Control)) { return -1; }
     if pool[i].active {
+        if pool[i].write_slot < 0 { return -1; }
         if p != Plan.Commit && p != Plan.Rollback {
-            if writes[i].control {
+            if writes[pool[i].write_slot].control {
                 if p != Plan.History && p != Plan.Activate { return -1; }
             } else if memory_statement(p) {
-                if writes[i].window || writes[i].count != 0 { return -1; }
-            } else if writes[i].raw.slot >= 0 || (p != Plan.Reserve && p != Plan.Upsert && p != Plan.Floor) { return -1; }
+                if writes[pool[i].write_slot].window || writes[pool[i].write_slot].count != 0 { return -1; }
+            } else if writes[pool[i].write_slot].raw.slot >= 0 || (p != Plan.Reserve && p != Plan.Upsert && p != Plan.Floor) { return -1; }
         }
         if pool[i].failed && p != Plan.Rollback && p != Plan.Undo { return -1; }
     } else {
@@ -450,9 +454,8 @@ fn close(db: i64) {
     release_result(pool[i]);
     pool[i].stmt = 0;
     forget_writer(db);
+    release_pending(pool[i]);
     pool[i].db = 0;
-    // Close also cancels an active loan. No WAL bytes precede COMMIT.
-    if pool[i].active { discard(writes[i]); }
     let _ = pager_linux::end_read(pool[i].observer.reader);
     let _ = pager_linux::end_read(pool[i].reader);
     let _ = linux::close(pool[i].dir);
@@ -891,12 +894,14 @@ fn advance(c: Connection&) -> i64 {
         return rc;
     }
     if c.plan == Plan.Activate && !c.active {
-        let rc = activate(c,writes[c.slot]);
+        if !ensure_pending(c) { return -1; }
+        let rc = activate(c,writes[c.write_slot]);
         if rc == 0 { c.step = Step.Done; }
         return rc;
     }
     if c.active || c.plan == Plan.Begin {
-        let status = execute(c,writes[c.slot]);
+        if !ensure_pending(c) { return -1; }
+        let status = execute(c,writes[c.write_slot]);
         if status == 0 { c.step = Step.Done; }
         if status == 1 { c.step = Step.Row; }
         return status;

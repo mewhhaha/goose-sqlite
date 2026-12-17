@@ -1533,3 +1533,17 @@ After building the registered owner, run
 connection keeps its WAL open. The test compares binary values, missing
 and deleted rows, both cursor forms and the U+10FFFF prefix boundary,
 then checks database integrity. The historical inventory remains pinned.
+
+### Shard writer storage
+
+A fresh reader must not allocate a 256-entry KV transaction arena.
+The connection gets an exclusive arena on first transaction, migration
+or activation, indexed independently from the DB pool. Keep that index
+through rollback, busy retry and commit. Close scrubs the used ranges,
+releases raw Memory state and returns the slot. There are at most 34
+live owners. DB and statement tickets never recycle. The control history
+binder and the crash probe must use the live connection's arena.
+`dd-sql.test_capacity` opens all 34 before any arena allocation, assigns
+arenas in reverse order, reuses a middle slot and checks stale close,
+outstanding statements and cleanup. The DD write, storage, bootstrap
+and Memory suites exercise the corresponding real transaction paths.

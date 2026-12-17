@@ -129,14 +129,14 @@ export fn owned_sql_bind_bytes(stmt: i64, index: i64, tag: i64, ptr: i64, n: i64
     // is materialized. Borrow its tail only for a large source binding.
     if n > 4096 {
         if pool[i].plan != Plan.History || tag != 3 || index != 3 || n > sqlite::MAX_SOURCE
-            || writes[i].used != 0 { return -1; }
-        let start = writes[i].data.len-n;
+            || pool[i].write_slot < 0 || writes[pool[i].write_slot].used != 0 { return -1; }
+        let start = writes[pool[i].write_slot].data.len-n;
         var source: u8[>..] = [];
         source.resize(n,0);
         copy_in(source[..],ptr);
         if !sqlite::valid_utf8(source[..]) { return -1; }
-        copy_from(writes[i].data[start..],source[..]);
-        writes[i].scratch = max(n,writes[i].scratch);
+        copy_from(writes[pool[i].write_slot].data[start..],source[..]);
+        writes[pool[i].write_slot].scratch = max(n,writes[pool[i].write_slot].scratch);
         pool[i].params[index-1] = Parameter { tag: tag, length: n, .. };
         return 0;
     }

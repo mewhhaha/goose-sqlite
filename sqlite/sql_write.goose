@@ -22,6 +22,7 @@ struct Item {
 }
 
 struct Pending {
+    owner: i64 = 0,
     raw: RawMemory = RawMemory {},
     window: bool = false,
     at_limit: bool = false,
@@ -41,6 +42,31 @@ struct Pending {
 }
 
 var writes: Pending[>..] = [];
+
+// First transaction, activation or migration only. Store an index across
+// vector growth, never a borrowed address. Each DB owns its arena until
+// close, including while a failed transaction is awaiting rollback.
+fn ensure_pending(c: Connection&) -> bool {
+    if c.db <= 0 { return false; }
+    if c.write_slot >= 0 { return writes[c.write_slot].owner == c.db; }
+    for i in LIMIT {
+        if i == writes.len { writes.push(Pending {}); }
+        if writes[i].owner != 0 { continue; }
+        writes[i].owner = c.db;
+        c.write_slot = i;
+        return true;
+    }
+    return false;
+}
+
+fn release_pending(c: Connection&) {
+    if c.write_slot < 0 { return; }
+    let slot = c.write_slot;
+    assert(writes[slot].owner == c.db);
+    discard(writes[slot]);
+    writes[slot].owner = 0;
+    c.write_slot = -1;
+}
 
 // One optional, bounded verification per serialized executor. Opening a
 // second writer may evict this evidence. The displaced transaction then
@@ -215,15 +241,16 @@ fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
 // Re-read under WRITE. Another opener may have completed the same DDL
 // while we dropped the original read mark. A full catalog is idempotent.
 fn migrate(c: Connection&) -> i64 {
-    let rc = begin(c,writes[c.slot],true);
+    if !ensure_pending(c) { return -1; }
+    let rc = begin(c,writes[c.write_slot],true);
     if rc != 0 { return rc; }
     var status = sqlite::Outcome.Committed;
-    if writes[c.slot].initial < sqlite::root_count(c.target) {
+    if writes[c.write_slot].initial < sqlite::root_count(c.target) {
         var hook = Recovery {};
         let op = sqlite::Catalog { target: c.target };
         status = pager_linux::append_locked(c.reader,c.dir,op,hook);
     }
-    discard(writes[c.slot]);
+    discard(writes[c.write_slot]);
     return finish_implicit(c,status);
 }
 

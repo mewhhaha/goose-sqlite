@@ -126,10 +126,24 @@ fn capacity(path: const u8[:]) {
     for i in ids.len {
         let id = sql_open(path);
         if id <= 0 { abort("early limit"); }
-        assert(ddsql::pool.len == i+1 && ddsql::writes.len == i+1 && ddsql::results.len == 0);
+        assert(ddsql::pool.len == i+1 && ddsql::writes.len == 0 && ddsql::results.len == 0);
         ids[i] = id;
     }
     if sql_open(path) != -1 { abort("missing limit"); }
+    // Allocate in reverse DB order and reuse a hole. Keep all other
+    // owners live through vector growth and the stale-handle close.
+    for i in ids.len {
+        let j = ids.len-1-i;
+        assert(ddsql::ensure_pending(ddsql::pool[j]));
+        assert(ddsql::writes[i].owner == ids[j] && ddsql::pool[j].write_slot == i);
+    }
+    let stale_db = ids[23];
+    dd_db_close(stale_db);
+    ids[23] = sql_open(path);
+    assert(ids[23] > stale_db && ddsql::pool[23].write_slot == -1);
+    assert(ddsql::ensure_pending(ddsql::pool[23]));
+    dd_db_close(stale_db);
+    assert(ddsql::writes[10].owner == ids[23] && ddsql::writes.len == ids.len);
     var holds: i64[34] = [0;34];
     for i in ids.len {
         holds[i] = sql_prepare(ids[i],FLOOR);
@@ -138,7 +152,7 @@ fn capacity(path: const u8[:]) {
     for i in ids.len {
         assert(sql_next(holds[i]) == 1 && sql_number(holds[i],0) == 4);
         dd_db_close(ids[i]);
-        assert(ddsql::results[i].ticket == 0);
+        assert(ddsql::results[i].ticket == 0 && ddsql::writes[ids.len-1-i].owner == 0);
     }
     for i in 128 {
         let id = dd_db_open(path);
@@ -612,7 +626,7 @@ fn main() {
             example_batch(batch);
             assert(dd_db_exec(db,"BEGIN IMMEDIATE","") >= 0 && db_batch(db,true,batch[..],rows));
             let i = ddsql::owner(db);
-            let _ = ddsql::publish(ddsql::pool[i],ddsql::writes[i],monitor);
+            let _ = ddsql::publish(ddsql::pool[i],ddsql::writes[ddsql::pool[i].write_slot],monitor);
             abort("missed recycle cut");
         }
         if argv[3].len > 6 && argv[3][..6] == "watch-" {
