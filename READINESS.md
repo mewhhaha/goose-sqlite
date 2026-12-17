@@ -17,9 +17,10 @@ coverage of the pinned spellings, not runtime frequency or arbitrary SQL.
 | Memory reads | Version, snapshot, initial items, point, exact item, prefix continuation and command receipt | dd-ranges, dd-observer, dd-split and [stock HTTP comparison](tests/dd_prefix_live.py). Complete prefix up to 1,024 live rows and 512 KiB of projected data. |
 | Memory writes | Conditional floor and increment RETURNING, state upsert and delete, meta upsert, command and outbox inserts, SAVEPOINT, ROLLBACK TO and RELEASE | [dd-raw](tests/dd_raw.py) executes the pinned worker body with the memory64 owner. Compact shards and local Memory roots only. The ordinary composed dispatcher still uses the typed grouped adapter. |
 | Deployment control | History and active publication, restore, detail, worker match, rollback lookup and reactivation, undeploy, expiry and both history lists | dd-deploy. At most 341 projected summaries. No control freelist. |
-| Deploy tokens | No token SQL | Insert, list, detail, delete, hash lookup and conditional use increment missing. Private admin authentication does not exercise token SQL. |
+| Deploy tokens | Insert, list, detail, delete, hash lookup and conditional use increment | [dd-deploy](SPEC.md#deploy-token-storage), real staged DD callers. One leaf per tree. HTTP authorization pending. |
 
-56 recognized shapes, six missing. Of the previous 17 gaps, prefix continuation and all ten Memory transaction statements now have direct tests. On SQLite provider 432f802 the ordinary
+All 62 pinned runtime literals are recognized at 77 source sites. This
+count includes six token shapes tested at the storage boundary. Of the previous 17 gaps, prefix continuation and all ten Memory transaction statements now have direct tests. On SQLite provider 432f802 the ordinary
 registered server returned 503 for authenticated deployment listing and
 undeploy on a stock-created control database. The active pointer remained
 on disk. Restoring an already expired temporary deployment entered DD's
@@ -31,7 +32,7 @@ restart, rollback, public responses and stock reopen. Both servers start
 from copies of one stock control with its temporary deadline moved into
 the past. The SQL test also covers a concurrent replacement and no-op writes.
 
-**Next executable gap.** Exercise token creation, public lookup, use
+**Next executable gap.** Exercise the HTTP policy for issuance, lookup, use
 accounting and revocation against stock with competing requests. Preserve
 the original checks on expiry and limits. Separately test the actual native
 worker queue, acknowledgments and cancellation against the same raw SQL

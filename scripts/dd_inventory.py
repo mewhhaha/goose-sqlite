@@ -11,9 +11,7 @@ SQL = re.compile(r'^(?:SELECT |INSERT |DELETE |UPDATE |CREATE |ALTER |DROP |BEGI
 TOKEN = re.compile(r'//[^\n]*|"(?:[^"\\]|\\.)*"')
 # Lines are meaningful only in the archive checked by dd.sh. A pin change
 # requires review of both the literal and the runtime path that consumes it.
-GAPS = {
-    "deploy-token": {522,553,570,584,591,599},
-}
+GAPS = {}
 
 
 def audit(src):

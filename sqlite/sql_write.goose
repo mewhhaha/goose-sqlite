@@ -356,11 +356,12 @@ fn publish<S>(c: Connection&, tx: const Pending&, hook: S&) -> sqlite::Outcome {
     return result;
 }
 
-// Both active-pointer DELETEs are standalone statements. A miss must
-// return zero changes without opening a new WAL generation.
-fn withdraw(c: Connection&) -> i64 {
+// Evaluate standalone control mutations under one exclusive writer
+// loan. A miss must not open a new WAL generation.
+fn control_mutation(c: Connection&) -> i64 {
     let sweep = c.plan == Plan.Expire;
-    if c.active || !c.writable || c.params[0].tag != (if sweep { 1 } else { 3 }) { return -1; }
+    if c.active || !c.writable { return -1; }
+    if !token_write(c.plan) && c.params[0].tag != (if sweep { 1 } else { 3 }) { return -1; }
     var image: u8[>..] = [];
     let rc = writer_image(c,image);
     if rc != 0 { return rc; }
@@ -369,8 +370,11 @@ fn withdraw(c: Connection&) -> i64 {
     var status = sqlite::Outcome.Rejected;
     var changes: i64 = 0;
     if err.len == 0 && names_match(c) {
-        let worker = if sweep { "" } else { c.params[0].text[..c.params[0].length] };
-        changes = sqlite::withdraw_active(tx,worker,sweep,c.params[0].number);
+        if token_write(c.plan) { changes = mutate_token(c,tx); }
+        else {
+            let worker = if sweep { "" } else { c.params[0].text[..c.params[0].length] };
+            changes = sqlite::withdraw_active(tx,worker,sweep,c.params[0].number);
+        }
         if changes == 0 { status = sqlite::Outcome.Committed; }
         if changes > 0 {
             var hook = Recovery {};

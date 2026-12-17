@@ -50,6 +50,7 @@ fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
     var cursor = Cursor { db: db, .. };
     var row = Row {};
     var keys: IndexKey[>..] = [];
+    var hashes: IndexKey[>..] = [];
     var arena: u8[>..] = [];
     if start(cursor,number).len != 0 { return false; }
     // Only the completed history tree may own additional pages.
@@ -69,6 +70,9 @@ fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
         let pos = arena.len;
         arena.append(row.payload[..]);
         keys.push(pk(arena[pos..],row.values[..],number,row.rowid,keys.len,control));
+        if control && number == 6 {
+            hashes.push(pk(arena[pos..],row.values[2..],number,row.rowid,hashes.len,true));
+        }
     }
     if control && number == 4 && keys.len > 2048/9 { return false; }
     if history {
@@ -77,6 +81,10 @@ fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
     sort(keys[..]) { a,b => index_less(a,b) };
     var layout = TreeLayout {};
     if !control && (number == 2 || number == 3) && !mutable_children(db,number,layout) { return false; }
+    if control && number == 6 {
+        sort(hashes[..]) { a,b => index_less(a,b) };
+        if !check_index(db,8,layout.runs[..],hashes[..]) { return false; }
+    }
     return check_index(db,number+1,layout.runs[..],keys[..]);
 }
 
@@ -293,6 +301,15 @@ fn valid_record(root_page: i64, v: const Value[:], ceiling: i64, remove: bool) -
 }
 
 fn control_record(number: i64, v: const Value[:]) -> bool {
+    if number == 6 {
+        if v.len != 9 || v[0].kind != Kind.Text || v[2].kind != Kind.Text || v[8].kind != Kind.Text
+            || (v[1].kind != Kind.Text && v[1].kind != Kind.Null) { return false; }
+        for i in 3..8 {
+            if v[i].kind == Kind.Null && i != 3 && i != 6 { continue; }
+            if v[i].kind != Kind.Integer || v[i].integer < 0 { return false; }
+        }
+        return true;
+    }
     if number == 4 {
         return v.len == 3 && v[0].kind == Kind.Text && v[1].kind == Kind.Text
             && v[2].kind == Kind.Integer && v[2].integer >= 0;
@@ -306,7 +323,7 @@ fn control_record(number: i64, v: const Value[:]) -> bool {
 }
 
 fn valid_edit(control: bool, number: i64, v: const Value[:], ceiling: i64, remove: bool) -> bool {
-    if control { return (!remove || number == 4) && control_record(number,v); }
+    if control { return (!remove || number == 4 || number == 6) && control_record(number,v); }
     return valid_record(number,v,ceiling,remove);
 }
 
@@ -323,11 +340,13 @@ fn pk(payload: const u8[:], v: const Value[:], root_page: i64, id: i64, slot: i6
 // rowids on upsert. Deleting the highest rowid permits SQLite-style reuse.
 fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i64, cache: bool = false) -> const u8[:] {
     if changes.entries.len == 0 { return ""; }
-    let control = number == 4 || (number == 2 && !cache);
+    // Token statements edit one row. Use increments preserve both keys.
+    if number == 6 && changes.entries.len != 1 { return "expected one token mutation"; }
+    let control = number == 4 || number == 6 || (number == 2 && !cache);
     let mutable = cache || number == 3;
     let history = control && number == 2;
     if control {
-        if !control_layout(tx.db) { return "invalid control root"; }
+        if !control_layout(tx.db) || (number == 6 && !prefix_index(tx.db,6)) { return "invalid control root"; }
     } else if (cache && number != 2)
         || (number != 2 && (!state_size(tx.db.pages) || number < 3 || number > 11 || number % 2 == 0)) {
         return "invalid table root";
@@ -445,15 +464,33 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         }
     }
     if rebuild {
-        let idx = edit(tx, number+1);
-        clear_leaf(idx, 10);
-        var record: u8[>..] = [];
-        for item in keys {
-            record.clear();
-            index_record(record, item);
-            let err = insert_leaf(idx, 0, 0, record[..]);
-            if err.len != 0 { return err; }
+        let issue = rewrite_unique(edit(tx,number+1),keys[..]);
+        if issue.len != 0 { return issue; }
+    }
+    if number == 6 && (rebuild || changes.entries[0].action == Action.Insert) {
+        // The secondary UNIQUE index has its own BINARY ordering. Build
+        // from final rows so both constraints cover the same rowids.
+        var hashes: IndexKey[>..] = [];
+        for cell in cells {
+            if cell.payload.len == 0 { continue; }
+            if decode_fields(cell.payload,row.values).len != 0 || row.values.len != 9 { return "bad token"; }
+            hashes.push(pk(cell.payload,row.values[2..],6,cell.rowid,hashes.len,true));
         }
+        sort(hashes[..]) { a,b => index_less(a,b) };
+        return rewrite_unique(edit(tx,8),hashes[..]);
+    }
+    return "";
+}
+
+fn rewrite_unique(idx: u8[:], keys: const IndexKey[:]) -> const u8[:] {
+    clear_leaf(idx,10);
+    var record: u8[>..] = [];
+    for item,i in keys {
+        if i > 0 && !index_less(keys[i-1],item) { return "duplicate unique key"; }
+        record.clear();
+        index_record(record,item);
+        let err = insert_leaf(idx,0,0,record[..]);
+        if err.len != 0 { return err; }
     }
     return "";
 }

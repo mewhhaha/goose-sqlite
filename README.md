@@ -14,9 +14,9 @@ A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DDâ
 
 The [matched DD server comparison](PERFORMANCE.md) runs the same
 requests on stock DD and two registered Goose builds. The [readiness
-matrix](READINESS.md) covers the exact 56 of 62 runtime SQL shapes,
+matrix](READINESS.md) covers all 62 pinned runtime SQL literals,
 including prefix continuation and [raw Memory transactions](SPEC.md#dd-raw-memory-transactions).
-Six deploy-token statements remain unsupported. Replacement stays blocked.
+The six [deploy-token statements](SPEC.md#deploy-token-storage) have staged storage tests. HTTP policy and replacement remain unverified.
 
 Release p50 in ms, two trials with a stock reader holding 33 WAL frames
 per shard. The list uses ordinary requests with the optional scope off.

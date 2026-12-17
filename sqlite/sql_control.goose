@@ -12,25 +12,20 @@ fn bind_deployment(c: Connection&, tx: Pending&) -> i64 {
         if tx.used != 0 { return -1; }
     } else if c.plan != Plan.Activate || (!tx.reactivate && tx.history_end == 0) || tx.used != tx.history_end { return -1; }
     let n = parameters(c.plan);
-    var record: u8[>..] = [0];
+    var fields: ControlField[10] = [ControlField {};10];
     for i in n {
-        let tag = c.params[i].tag;
-        if tag == 0 { record.push(0); }
-        else if tag == 1 && c.params[i].number >= 0 { record.push(sqlite::positive_type(c.params[i].number)); }
-        else if tag == 3 { sqlite::write_varint(record,13 + 2*c.params[i].length); }
-        else { return -1; }
-    }
-    record[0] = record.len as u8;
-    for i in n {
+        fields[i].tag = c.params[i].tag;
+        fields[i].number = c.params[i].number;
         if c.params[i].tag == 3 {
             let len = c.params[i].length;
             if len > c.params[i].text.len {
                 if !history || i != 2 || len > sqlite::MAX_SOURCE { return -1; }
-                record.append(tx.data[tx.data.len-len..]);
-            } else { record.append(c.params[i].text[..len]); }
+                fields[i].text = tx.data[tx.data.len-len..];
+            } else { fields[i].text = c.params[i].text[..len]; }
         }
-        if c.params[i].tag == 1 { sqlite::positive_body(record,c.params[i].number); }
     }
+    var record: u8[>..] = [];
+    if !encode_control(record,fields[..n]) { return -1; }
     let limit = if history { sqlite::MAX_HISTORY_RECORD } else { 4061 };
     if record.len > limit || record.len > tx.data.len-tx.used { return -1; }
     var row = sqlite::Row {};
@@ -89,6 +84,8 @@ fn field_data(out: const Projection&, f: Field) -> const u8[:] {
 }
 
 fn projection_width(p: Plan) -> i64 {
+    if p == Plan.TokenList || p == Plan.TokenGet { return 8; }
+    if p == Plan.TokenFind { return 5; }
     if p == Plan.KvList { return 1; }
     if p == Plan.Snapshot { return 3; }
     if p == Plan.KvTuple { return 3; }
@@ -133,14 +130,14 @@ fn deployment_fields(out: Projection&, row: const sqlite::Row&, present: bool) -
     return true;
 }
 
-// Six fields per entry. Sort only small references and preserve rowid
+// Sort only small references and preserve rowid
 // scan order on equal timestamps, as in the pinned stock query plan.
 struct HistoryOrder { created: i64, offset: i64 }
 
-fn order_history(out: Projection&, entries: HistoryOrder[>..]&) {
+fn order_history(out: Projection&, entries: HistoryOrder[>..]&, width: i64) {
     sort(entries[..]) { a,b => a.created > b.created || (a.created == b.created && a.offset < b.offset) };
     var fields: Field[>..] = [];
-    for entry in entries { fields.append(out.fields[entry.offset..entry.offset+6]); }
+    for entry in entries { fields.append(out.fields[entry.offset..entry.offset+width]); }
     copy_from(out.fields[..out.count],fields[..]);
 }
 
@@ -148,6 +145,9 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
     out.used = 0;
     out.offset = 0;
     out.count = 0;
+    if c.plan == Plan.TokenList || c.plan == Plan.TokenGet || c.plan == Plan.TokenFind {
+        return project_tokens(c,db,out);
+    }
     let detail = c.plan == Plan.Detail || c.plan == Plan.Match || c.plan == Plan.RollbackSource;
     if c.plan == Plan.Match && c.params[1].tag != 3 { return -1; }
     if detail && c.params[0].tag != 3 { return -1; }
@@ -164,7 +164,7 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
         let more,err = sqlite::next(cur,row);
         if err.len != 0 { return -1; }
         if !more {
-            if order.len > 1 { order_history(out,order); }
+            if order.len > 1 { order_history(out,order,6); }
             return if out.count > 0 { 1 } else { 0 };
         }
         if !sqlite::control_record(root,row.values[..]) { return -1; }
@@ -194,4 +194,115 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
             if !project(out,row,0) || !deployment_fields(out,other,hit == 1) { return -1; }
         }
     }
+}
+
+// Only the six pinned DD statements are admitted. The caller interprets
+// expiry and capabilities. SQL owns the atomic max_uses predicate.
+fn token_write(p: Plan) -> bool {
+    return p == Plan.TokenInsert || p == Plan.TokenUse || p == Plan.TokenDelete;
+}
+
+fn project_tokens(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
+    let listing = c.plan == Plan.TokenList;
+    let by_hash = c.plan == Plan.TokenFind;
+    if (!listing && c.params[0].tag != 3) || !sqlite::prefix_index(db,6) { return -1; }
+    var cur = sqlite::Cursor { db: db, .. };
+    var order: HistoryOrder[>..] = [];
+    var row = sqlite::Row {};
+    if sqlite::start(cur,6).len != 0 { return -1; }
+    loop {
+        let more,err = sqlite::next(cur,row);
+        if err.len != 0 { return -1; }
+        if !more { break; }
+        if !listing && sqlite::bytes(row,row.values[if by_hash { 2 } else { 0 }])
+            != c.params[0].text[..c.params[0].length] { continue; }
+        if projection_width(c.plan) > 2048-out.count { return -1; }
+        if by_hash {
+            for col in [0,4,5,6,8] { if !project(out,row,col) { return -1; } }
+        } else {
+            if listing { order.push(HistoryOrder { row.values[3].integer,out.count }); }
+            for col in [0,1,3,4,5,6,7,8] { if !project(out,row,col) { return -1; } }
+        }
+    }
+    if order.len > 1 { order_history(out,order,8); }
+    return if out.count == 0 { 0 } else { 1 };
+}
+
+// Text is borrowed from owned parameters or the old row only until the
+// record is encoded. Re-encode the two numeric fields on each increment.
+struct ControlField {
+    tag: i64 = 0,
+    number: i64 = 0,
+    text: const u8[:] = "",
+}
+
+fn encode_control(record: u8[>..]&, fields: const ControlField[:]) -> bool {
+    record.push(0);
+    for field in fields {
+        if field.tag == 0 { record.push(0); }
+        else if field.tag == 1 && field.number >= 0 { record.push(sqlite::positive_type(field.number)); }
+        else if field.tag == 3 { sqlite::write_varint(record,13+2*field.text.len); }
+        else { return false; }
+    }
+    if record.len >= 128 { return false; }
+    record[0] = record.len as u8;
+    for field in fields {
+        if field.tag == 1 { sqlite::positive_body(record,field.number); }
+        if field.tag == 3 { record.append(field.text); }
+    }
+    return true;
+}
+
+fn mutate_token(c: Connection&, tx: sqlite::ChangeSet&) -> i64 {
+    let db = tx.db;
+    if !sqlite::control_layout(db) || !sqlite::prefix_index(db,6) { return -1; }
+    var row = sqlite::Row {};
+    var fields: ControlField[9] = [ControlField {};9];
+    var record: u8[>..] = [];
+    var action = sqlite::Action.Insert;
+    if c.plan == Plan.TokenInsert {
+        for col,i in [0,1,2,3,4,5,8] {
+            if c.params[i].length > c.params[i].text.len { return -1; }
+            fields[col].tag = c.params[i].tag;
+            fields[col].number = c.params[i].number;
+            if c.params[i].tag == 3 { fields[col].text = c.params[i].text[..c.params[i].length]; }
+        }
+        fields[6].tag = 1;
+    } else {
+        let remove = c.plan == Plan.TokenDelete;
+        let key = if remove { 0 } else { 1 };
+        if c.params[key].tag != 3 || (!remove && (c.params[0].tag != 1 || c.params[0].number < 0)) { return -1; }
+        var cur = sqlite::Cursor { db: db, .. };
+        if sqlite::start(cur,6).len != 0 { return -1; }
+        loop {
+            let more,err = sqlite::next(cur,row);
+            if err.len != 0 { return -1; }
+            if !more { return 0; }
+            if sqlite::bytes(row,row.values[0]) == c.params[key].text[..c.params[key].length] { break; }
+        }
+        if remove {
+            action = sqlite::Action.Remove;
+            record.append(row.payload[..]);
+        } else {
+            let uses = row.values[6].integer;
+            if row.values[5].kind == sqlite::Kind.Integer && uses >= row.values[5].integer { return 0; }
+            if uses == 9223372036854775807 { return -1; }
+            for v,i in row.values {
+                if v.kind == sqlite::Kind.Text { fields[i] = ControlField { tag: 3, text: sqlite::bytes(row,v), .. }; }
+                if v.kind == sqlite::Kind.Integer { fields[i] = ControlField { tag: 1, number: v.integer, .. }; }
+            }
+            fields[6].number += 1;
+            fields[7] = ControlField { tag: 1, number: c.params[0].number, .. };
+            action = sqlite::Action.Upsert;
+        }
+    }
+    if action != sqlite::Action.Remove && !encode_control(record,fields[..]) { return -1; }
+    var changes = sqlite::Revisions {};
+    if !sqlite::append_change(changes,record[..],action)
+        || sqlite::stage_rows(tx,6,changes,0).len != 0 { return -1; }
+    let prospective = sqlite::local_view(tx);
+    if !sqlite::control_layout(prospective) || !sqlite::prefix_index(prospective,6) { return -1; }
+    sqlite::bump_generation(tx);
+    tx.ready = true;
+    return 1;
 }

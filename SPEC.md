@@ -87,7 +87,7 @@ Both profiles run `source scripts/reference.sh && /usr/bin/python3 -B tests/gate
 | interrupted, overflow_cuts | Calibrate a cold writer trace with zero, one and two spill pages. SIGKILL at every frame header and body write, log sync and post-publication unlock. Inject ENOSPC and EIO. Compare Goose recovery and independent stock reopen on separate copies. Both rows or neither may survive. An entire commit may be recoverable without an acknowledgment. |
 | checkpoint_cuts | Repair partial page 9 from the WAL. Interrupt database page writes, sync, both torn index headers, counter reset and truncation. Restore through Goose and compare with stock including integrity. |
 
-[The owner](sqlite/sql_control.goose) verifies existing WAL mode and the exact control schema with eight fixed 4096-byte root pages. Each CREATE IF NOT EXISTS verifies that catalog. Opening a missing WAL, changing mode and creating tables require the separate provisioning grant below. FULL uses the publisher's sync path. Foreign keys are enabled on this fixed schema without declared foreign keys. The allowed write shapes are the paired insert and active UPSERT inside IMMEDIATE, standalone rollback activation and the two standalone active-pointer deletes. Revalidate worker and ID under WRITE for activation and expiry. Expiry selects only a current temporary deployment with a non-NULL deadline at or before the bound time. Undeploy uses the worker key alone. Stage table and index changes together. A miss reports zero changes and writes no frames. Constraint and space errors can surface at COMMIT. No control and shard edits may share a loan. The deployments table admits inserts and reads with one interior level and exclusively owned overflow chains. Limits are 128 pages per control database, 12288 UTF-8 bytes per source, 16384 encoded bytes per history record, 4096 bytes per other text bind and 4061 bytes per active record. All other tables and indexes must fit a single leaf each. Refuse any history deletion, page reuse or index overflow. Projections are bounded to 2048 fields and 524288 text and blob bytes per statement. The serialized executor stores only projected bytes in a shared arena. TestCache.test_overlap keeps three statements live, closes the middle connection, finishes the oldest statement and requires intact binary data on the last statement plus stale-handle rejection. Restore scans active rows in rowid order. Both lists join the worker and active ID on one pinned view. Order by descending creation time and preserve the pinned stock rowid scan order on ties. The control catalog must have no freelist, including after external edits. Token writes, broader SQL, nested paths and unrestricted service adoption remain blocked.
+[The owner](sqlite/sql_control.goose) verifies existing WAL mode and the exact control schema with eight fixed 4096-byte root pages. Each CREATE IF NOT EXISTS verifies that catalog. Opening a missing WAL, changing mode and creating tables require the separate provisioning grant below. FULL uses the publisher's sync path. Foreign keys are enabled on this fixed schema without declared foreign keys. Deployment writes cover the paired insert and active UPSERT inside IMMEDIATE, standalone rollback activation and the two standalone active-pointer deletes. The [token statements](#deploy-token-storage) use the same standalone writer. Revalidate worker and ID under WRITE for activation and expiry. Expiry selects only a current temporary deployment with a non-NULL deadline at or before the bound time. Undeploy uses the worker key alone. Stage table and index changes together. A miss reports zero changes and writes no frames. Constraint and space errors can surface at COMMIT. No control and shard edits may share a loan. The deployments table admits inserts and reads with one interior level and exclusively owned overflow chains. Limits are 128 pages per control database, 12288 UTF-8 bytes per source, 16384 encoded bytes per history record, 4096 bytes per other text bind and 4061 bytes per active record. All other tables and indexes must fit a single leaf each. Refuse any history deletion, page reuse or index overflow. Projections are bounded to 2048 fields and 524288 text and blob bytes per statement. The serialized executor stores only projected bytes in a shared arena. TestCache.test_overlap keeps three statements live, closes the middle connection, finishes the oldest statement and requires intact binary data on the last statement plus stale-handle rejection. Restore scans active rows in rowid order. Both lists join the worker and active ID on one pinned view. Order by descending creation time and preserve the pinned stock rowid scan order on ties. The control catalog must have no freelist, including after external edits. Broader SQL, nested paths and unrestricted service adoption remain blocked.
 
 ### DD control provisioning
 
@@ -1401,3 +1401,32 @@ unlocked copies, scalar marks and recovery. `dd-ranges.test_guarded`
 injects inconsistent copies and matching bad checksums. Mapped batches
 can borrow the as-yet untagged clean-page cache. No page can be tagged
 before its own complete read. Clear every bound parameter at finish.
+
+### Deploy-token storage
+
+DD ca6dff2, [dd_storage.goose lines 500–601](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose#L500-L601).
+Run the `dd-deploy` gate in both direct profiles. Stage the seven original
+functions including the JSON formatter. Use disposable opaque text labels.
+The SQL layer never interprets capabilities or issues credentials. Expiry
+and authorization decisions belong to DD. This gate covers storage only.
+
+| Operation | Required behavior | TestDeployment evidence |
+|---|---|---|
+| Insert | Bind nullable name, deadline and use limit. Start at zero uses and NULL last use. Reject either duplicate BINARY key. | tokens, token_bounds |
+| List and get | Eight columns, descending creation time for list, pinned stock rowid tie order. Distinguish NULL, missing and empty. | tokens |
+| Find by hash | Exact five-column typed result including a zero-row header. | tokens, token_cuts |
+| Increment | Under WRITE, reload and test the current use count, update both integers atomically. Missing or depleted rows produce no WAL frames. | tokens, token_race |
+| Delete | Remove the matching row and both index entries together. A miss reports zero changes. | tokens |
+| Both indexes | Reject a mismatch with row contents on read or mutation. Interrupt every frame header and body, sync and publication. Compare Goose and independent stock reopen, indexes and integrity. | token_indexes, token_cuts |
+
+The table and both unique indexes must fit roots 6, 7 and 8 without
+overflow. A record may occupy at most 4061 bytes, an index record 1002.
+Use positive rowids, non-NULL text identifiers and nonnegative signed
+64-bit counters and timestamps. Reject increment overflow. Fail before
+publication on constraint, capacity or index-validation errors. Validate
+both indexes again against prospective rows. Only one standalone mutation
+is allowed per writer loan. A process exit after the last frame or a sync
+failure may expose a committed transaction on recovery. Do not replay an
+ambiguous increment. These limits leave multi-page token growth, actual
+HTTP policy, token data migration outside this schema and device failure
+behavior as distinct open gates.

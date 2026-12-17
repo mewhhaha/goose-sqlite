@@ -21,7 +21,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, Bump, Increment, StatePut, StateDelete, Meta, Receipt, Effect, Save, Undo, Release, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Prefix, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, ListAll, ListWorker, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, TokenInsert, TokenList, TokenGet, TokenDelete, TokenFind, TokenUse, Bump, Increment, StatePut, StateDelete, Meta, Receipt, Effect, Save, Undo, Release, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Prefix, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, ListAll, ListWorker, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -242,6 +242,12 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "SELECT worker_name, deployment_id, source, config_json, assets_json, server_modules_json, asset_headers, temporary, expires_at_ms FROM deployments WHERE deployment_id = ?" { return Plan.RollbackSource; }
     if sql == "SELECT deployment_id FROM deployments WHERE deployment_id = ? AND worker_name = ?" { return Plan.Match; }
     if sql == "SELECT a.worker_name, d.deployment_id, d.source, d.config_json, d.assets_json, d.server_modules_json, d.asset_headers, d.temporary, d.expires_at_ms FROM active_deployments a LEFT JOIN deployments d ON a.deployment_id = d.deployment_id AND a.worker_name = d.worker_name" { return Plan.Restore; }
+    if sql == "INSERT INTO deploy_tokens (id, name, token_hash, created_at_unix, expires_at_unix, max_uses, uses, last_used_at_unix, capabilities_json) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?)" { return Plan.TokenInsert; }
+    if sql == "SELECT id, name, created_at_unix, expires_at_unix, max_uses, uses, last_used_at_unix, capabilities_json FROM deploy_tokens ORDER BY created_at_unix DESC" { return Plan.TokenList; }
+    if sql == "SELECT id, name, created_at_unix, expires_at_unix, max_uses, uses, last_used_at_unix, capabilities_json FROM deploy_tokens WHERE id = ?" { return Plan.TokenGet; }
+    if sql == "DELETE FROM deploy_tokens WHERE id = ?" { return Plan.TokenDelete; }
+    if sql == "SELECT id, expires_at_unix, max_uses, uses, capabilities_json FROM deploy_tokens WHERE token_hash = ?" { return Plan.TokenFind; }
+    if sql == "UPDATE deploy_tokens SET uses = uses + 1, last_used_at_unix = ? WHERE id = ? AND (max_uses IS NULL OR uses < max_uses)" { return Plan.TokenUse; }
     if sql == "DELETE FROM active_deployments WHERE worker_name = ?" { return Plan.Undeploy; }
     if sql == "DELETE FROM active_deployments WHERE EXISTS (SELECT 1 FROM deployments d WHERE d.deployment_id = active_deployments.deployment_id AND d.worker_name = active_deployments.worker_name AND d.temporary = 1 AND d.expires_at_ms <= ?)" { return Plan.Expire; }
     if sql == "SELECT d.worker_name, d.deployment_id, d.created_at_ms, CASE WHEN a.deployment_id = d.deployment_id THEN 1 ELSE 0 END, d.temporary, d.expires_at_ms FROM deployments d LEFT JOIN active_deployments a ON a.worker_name = d.worker_name WHERE d.worker_name = ? ORDER BY d.created_at_ms DESC" { return Plan.ListWorker; }
@@ -328,7 +334,7 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     if target == sqlite::Target.Cache && p != Plan.Wal && p != Plan.SetFull && p != Plan.SetForeign
         && p != Plan.Full && p != Plan.Foreign && p != Plan.CheckCache && p != Plan.CacheRead && !cache_write(p) { return -1; }
     if p == Plan.CheckCatalog && target != sqlite::Target.None && target != sqlite::Target.Control { return -1; }
-    if (p == Plan.Undeploy || p == Plan.Expire) && (!pool[i].writable
+    if (p == Plan.Undeploy || p == Plan.Expire || token_write(p)) && (!pool[i].writable
         || (target != sqlite::Target.None && target != sqlite::Target.Control)) { return -1; }
     if pool[i].active {
         if p != Plan.Commit && p != Plan.Rollback {
@@ -395,7 +401,9 @@ fn close(db: i64) {
 }
 
 fn parameters(p: Plan) -> i64 {
-    if p == Plan.Bump { return 2; }
+    if p == Plan.TokenInsert { return 7; }
+    if p == Plan.TokenGet || p == Plan.TokenFind || p == Plan.TokenDelete { return 1; }
+    if p == Plan.TokenUse || p == Plan.Bump { return 2; }
     if p == Plan.StateDelete || p == Plan.Meta { return 4; }
     if p == Plan.Receipt { return 6; }
     if p == Plan.StatePut { return 7; }
@@ -758,8 +766,8 @@ fn advance(c: Connection&) -> i64 {
     }
     if c.step != Step.Ready { return -1; }
     c.step = Step.Error;
-    if c.plan == Plan.Undeploy || c.plan == Plan.Expire {
-        let rc = withdraw(c);
+    if c.plan == Plan.Undeploy || c.plan == Plan.Expire || token_write(c.plan) {
+        let rc = control_mutation(c);
         if rc == 0 { c.step = Step.Done; }
         return rc;
     }

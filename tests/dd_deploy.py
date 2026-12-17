@@ -62,6 +62,129 @@ class TestDeployment(unittest.TestCase):
             self.assertEqual(subprocess.check_output(["sqlite3","-bail",path,"PRAGMA integrity_check;"],timeout=5),b"ok\n")
             return snapshot(db)
 
+    def test_tokens(self):
+        # Use the pinned consumer SQL on a separate stock database. Only
+        # synthetic labels are used, never a credential or a live request.
+        queries = json.loads((ROOT/"out/dd-operations.json").read_text())
+        def sql(line):
+            query, = [q["sql"] for q in queries if f"dd_storage.goose:{line}" in q["sites"]]
+            return query
+        oracle = sqlite3.connect(":memory:",isolation_level=None)
+        self.addCleanup(oracle.close)
+        self.db.backup(oracle)
+        def compare():
+            self.assertEqual(snapshot(self.db),snapshot(oracle))
+            columns = "id name created_at_unix expires_at_unix max_uses uses last_used_at_unix".split()
+            expected = [dict(zip(columns,row[:-1]),capabilities=json.loads(row[-1]))
+                        for row in oracle.execute(sql(553))]
+            self.assertEqual(json.loads(self.invoke("token-list")),dict(ok=True,tokens=expected))
+            self.assertEqual(self.invoke("token-get","missing"),b"")
+            for key in ("t","a","z","missing"):
+                item = oracle.execute(sql(570),(key,)).fetchone()
+                actual = self.invoke("token-get",key)
+                if item is None:
+                    self.assertEqual(actual,b"")
+                else:
+                    self.assertEqual(json.loads(actual),dict(ok=True,token=dict(
+                        zip(columns,item[:-1]),capabilities=json.loads(item[-1]))))
+            for label in ("hash","opaque-A","opaque-a","unknown"):
+                self.assertEqual(self.invoke("token-find",label),result(
+                    oracle.execute(sql(591),(label,)).fetchall(),5))
+            self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        for key,label,limited in [("z","opaque-A",True),("a","opaque-a",False)]:
+            name = 'λ "row"'
+            args = (key,name if limited else None,label,42,500 if limited else None,2 if limited else None,"{}")
+            self.assertEqual(oracle.execute(sql(522),args).rowcount,1)
+            self.assertEqual(self.invoke("token-limit" if limited else "token-add",key,name,label),b"1\n")
+        compare()
+        for key,label in [("a","other"),("new","opaque-A")]:
+            old = raw(self.wal)
+            with self.assertRaises(sqlite3.IntegrityError):
+                oracle.execute(sql(522),(key,None,label,42,None,None,"{}"))
+            self.assertEqual(self.invoke("token-add",key,"",label),b"-1\n")
+            self.assertEqual(raw(self.wal),old)
+        for key in ("z","z","z","a","missing"):
+            old = raw(self.wal)
+            n = oracle.execute(sql(599),(199,key)).rowcount
+            self.assertEqual(self.invoke("token-use",key),f"{n}\n".encode())
+            if not n:
+                self.assertEqual(raw(self.wal),old)
+        compare()
+        for key in ("z","z"):
+            n = oracle.execute(sql(584),(key,)).rowcount
+            self.assertEqual(self.invoke("token-delete",key),f"{n}\n".encode())
+        self.assertEqual(self.invoke("checkpoint"),b"0\n")
+        compare()
+
+    def test_token_race(self):
+        self.db.execute("UPDATE deploy_tokens SET max_uses=1")
+        self.db.execute("BEGIN")
+        old = snapshot(self.db)
+        cmd = arguments(self.path,"token-use","t")
+        with subprocess.Popen(cmd,cwd=self.root,stdout=subprocess.PIPE) as first:
+            second = self.invoke("token-use","t")
+            self.assertEqual(sorted([first.communicate(timeout=10)[0],second]),[b"0\n",b"1\n"])
+            self.assertEqual(first.returncode,0)
+        self.assertEqual(snapshot(self.db),old)
+        self.db.rollback()
+        self.assertEqual(self.db.execute("SELECT uses,last_used_at_unix FROM deploy_tokens").fetchone(),(1,199))
+        self.db.execute("BEGIN IMMEDIATE")
+        self.db.execute("UPDATE deploy_tokens SET max_uses=2")
+        self.assertEqual(self.invoke("token-use","t"),b"0\n")
+        self.db.rollback()
+        self.assertEqual(self.invoke("token-use","t"),b"0\n")
+        self.db.execute("UPDATE deploy_tokens SET max_uses=2")
+        q = "UPDATE deploy_tokens SET uses=uses+1,last_used_at_unix=201 WHERE id='t' AND uses<max_uses"
+        with subprocess.Popen(cmd,cwd=self.root,stdout=subprocess.PIPE) as worker:
+            self.db.execute("PRAGMA busy_timeout=3000")
+            stock = self.db.execute(q).rowcount
+            goose = int(worker.communicate(timeout=10)[0])
+            self.assertEqual((worker.returncode,stock+goose),(0,1))
+        self.assertEqual(self.db.execute("SELECT uses,last_used_at_unix FROM deploy_tokens").fetchone(),
+                         (2,201 if stock else 199))
+        self.db.execute("UPDATE deploy_tokens SET max_uses=NULL,uses=127")
+        self.assertEqual(self.invoke("token-use","t"),b"1\n")
+        self.assertEqual(self.db.execute("SELECT uses FROM deploy_tokens").fetchone(),(128,))
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+
+    def test_token_bounds(self):
+        before = raw(self.path),raw(self.wal)
+        for key,label in [("id","x"*1000),("x"*1000,"opaque")]:
+            self.assertEqual(self.invoke("token-add",key,"",label),b"-1\n")
+        self.assertEqual((raw(self.path),raw(self.wal)),before)
+        self.db.execute("UPDATE deploy_tokens SET uses=9223372036854775807")
+        self.assertEqual(self.invoke("token-use","t"),b"0\n")
+        self.assertEqual(self.db.execute("SELECT uses FROM deploy_tokens").fetchone(),(2**63-1,))
+        # Force a full table leaf, then prove that rejection did not leave
+        # an index-only edit or a partial row.
+        for i in range(12):
+            before = snapshot(self.db),raw(self.wal)
+            if self.invoke("token-limit",str(i),"x"*900,f"opaque{i}")==b"-1\n":
+                self.assertGreater(i,0)
+                self.assertEqual((snapshot(self.db),raw(self.wal)),before)
+                break
+        else:
+            self.fail("expected the leaf bound to be reached")
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+
+    def test_token_indexes(self):
+        # Change only the index key, keeping legal record lengths and
+        # unchanged table data. Reads and writes must both fail closed.
+        for n,old in ((7,b"t"),(8,b"hash")):
+            image = bytearray(raw(self.path))
+            last = n*4096
+            self.assertEqual(image[last-len(old):last],old)
+            image[last-1] ^= 1
+            path = self.root/f"broken{n}.db"
+            pair(path,image,b"")
+            self.invoke("token-list",path=path,rc=7)
+            self.assertEqual(self.invoke("token-add","new","","opaque",path=path),b"-1\n")
+            self.assertEqual(raw(path),image)
+            self.assertEqual(raw(path.with_suffix(".db-wal")),b"")
+
+    def test_token_cuts(self):
+        self.interrupt(None,4,token=True)
+
     def test_settings(self):
         before = raw(self.path),raw(self.wal)
         settings = ["PRAGMA journal_mode","PRAGMA synchronous","PRAGMA foreign_keys"]
@@ -387,15 +510,17 @@ class TestDeployment(unittest.TestCase):
         self.interrupt("雪"*1870,6)
         self.interrupt("x"*10500,7)
 
-    def interrupt(self,body,frames):
+    def interrupt(self,body,frames,token=False):
         # Expiry touches the active table, its PK and page one. A new
         # deployment also changes history, its PK and any overflow.
-        sweep = body is None
+        sweep = body is None and not token
         self.db.execute("UPDATE deploy_tokens SET uses=1")
         base,prefix = raw(self.path),raw(self.wal)
         trace = self.root/"trace"
         def write(path,inject=None):
             cmd = arguments(path,"expire") if sweep else arguments(path,"save","new","fixture",body)
+            if token:
+                cmd = arguments(path,"token-limit","fresh","name","synthetic")
             flags = ["-e","inject="+inject] if inject else []
             return subprocess.run(["strace","-qq","-o",trace,"-e","trace=fcntl,fsync,pwrite64",
                 *flags,*cmd],cwd=self.root,capture_output=True,timeout=8)
@@ -420,7 +545,7 @@ class TestDeployment(unittest.TestCase):
                 path = self.root/f"cut{i}.db"
                 pair(path,base,prefix)
                 p = write(path,fault)
-                self.assertEqual((p.returncode,p.stdout),(-9,b"") if "SIGKILL" in fault else (0,b"-1\n" if sweep else b"0\n"))
+                self.assertEqual((p.returncode,p.stdout),(-9,b"") if "SIGKILL" in fault else (0,b"-1\n" if sweep or token else b"0\n"))
                 self.assertIn("SIGKILL" if "SIGKILL" in fault else "INJECTED",trace.read_text())
                 cold = self.root/f"cold{i}.db"
                 pair(cold,raw(path),raw(path.with_suffix(".db-wal")))
@@ -428,14 +553,21 @@ class TestDeployment(unittest.TestCase):
                 with closing(sqlite3.connect(cold)) as stock:
                     self.assertEqual(candidate,result(stock.execute(RESTORE).fetchall(),9))
                     rows = snapshot(stock)
-                    if sweep:
+                    if token:
+                        expected = snapshot(self.db)
+                        if visible:
+                            expected["deploy_tokens"].append((2,"fresh","name","synthetic",42,500,2,0,None,"{}"))
+                        self.assertEqual(rows,expected)
+                        self.assertEqual(self.invoke("token-find","synthetic",path=path),
+                                         result([("fresh",500,2,0,"{}")] if visible else [],5))
+                    elif sweep:
                         expected = snapshot(self.db)
                         if visible:
                             expected["active_deployments"] = []
                         self.assertEqual(rows,expected)
                     else:
                         self.assertEqual([len(rows[t]) for t in TABLES[1:3]],[visible,visible])
-                    if visible and not sweep:
+                    if visible and not sweep and not token:
                         self.assertEqual(rows["deployments"][0][3],body)
                         self.assertEqual(rows["active_deployments"][0][1:],("fixture","new",rows["deployments"][0][8]))
                     self.assertEqual(stock.execute("PRAGMA integrity_check").fetchall(),[("ok",)])

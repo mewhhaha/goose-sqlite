@@ -135,7 +135,22 @@ fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u
         query(db,"PRAGMA journal_mode=WAL");
         query(db,"PRAGMA synchronous");
         query(db,"PRAGMA foreign_keys");
-    } else if op == "save" || op == "temporary" || op == "start-save" {
+    } else if op == "token-add" || op == "token-limit" {
+        let limited = op == "token-limit";
+        print(ctrl_insert_token(g_storage,id,limited,name,source,42,limited,500,limited,2,"{}"));
+    } else if op == "token-list" || op == "token-get" {
+        var out: u8[>..] = [];
+        if op == "token-list" {
+            if !ctrl_list_tokens_json(g_storage,out) { exit(7); return; }
+        } else if ctrl_get_token_json(g_storage,id,out) < 0 { exit(7); return; }
+        write_stdout(out[..]);
+    } else if op == "token-find" {
+        var rows = SqlResult {};
+        if !ctrl_find_token_by_hash(g_storage,id,rows) { exit(7); return; }
+        write_stdout(rows.raw[..]);
+    } else if op == "token-delete" { print(ctrl_delete_token(g_storage,id)); }
+    else if op == "token-use" { print(if ctrl_consume_token(g_storage,id,199) { 1 } else { 0 }); }
+    else if op == "save" || op == "temporary" || op == "start-save" {
         let temp = op == "temporary";
         let config = "{\"runtime\":\"scriptw\",\"public\":true,\"bindings\":[]}";
         let ok = ctrl_save_deployment(g_storage,name,source,config,"[]","[]",temp,"etag",temp,4102444800000,id);
