@@ -70,13 +70,14 @@ fn append_locked<S,B>(r: WalReader&, dir: const linux::Directory&, batch: const 
     var image: u8[>..] = [];
     var prefix: u8[>..] = [];
     var frames: u8[>..] = [];
-    var buf: u8[>..] = [];
     if !read_pinned(r,image,prefix,true) {
         return sqlite::Outcome.RecoveryRequired;
     }
     if batch.encode_frames(image[..],prefix[..],frames).len != 0 {
         return sqlite::Outcome.Rejected;
     }
+    // Keep lookup scratch out of the snapshot read and encoder lifetimes.
+    var buf: u8[>..] = [];
     buf.resize(sqlite::index_bytes(mx),0);
     if !sqlite::build_lookup(prefix[..],mx,buf[..]) { return sqlite::Outcome.RecoveryRequired; }
     return publish_suffix(r,mx,frames[..],buf,observer);

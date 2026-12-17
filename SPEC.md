@@ -599,7 +599,7 @@ Coverage is one level of DD command savepoints on a preexisting shard and a sync
 
 ## Fresh table growth
 
-The CLI and embedding examples use direct memory64 and a 655128-page Wasm maximum, matching the Linux pager. The previous default address-space configuration exhausted a data region on the 273-leaf case. The CLI benchmark uses the same compiler settings. The Linux command-line argument limit can be smaller than the library's 128 MiB image limit.
+The CLI and embedding examples use direct memory64 and a 65536-page Wasm maximum, matching the Linux pager. The previous default address-space configuration exhausted a data region on the 273-leaf case. The CLI benchmark uses the same compiler settings. The Linux command-line argument limit can be smaller than the library's 128 MiB image limit.
 
 [The fresh bulk writer](sqlite/create.goose) keeps root page two stable and packs sorted local cells left to right. A table branch uses header type 5, the maximum signed rowid in each left subtree as its separator and a final right-child page number. With four bytes per child pointer, up to nine bytes per separator and two bytes per cell offset, 4096-byte interior pages safely hold 273 children. Distribute children over consecutive parents at each level.
 
@@ -847,3 +847,5 @@ The dd-window transition test grows a stock 128-page cache and shard to 129 page
 ### Ordinary native DD gate
 
 Run `scripts/dd-ordinary.sh fast /path/to/goose-linux /path/to/goose-codecs /path/to/goose-https` and repeat with `release`. Use git checkouts containing the script's pinned commits, Node v24.22.3, the usual Linux tool prerequisites and access to the pinned archives. The script stages Linux d78b4fc in a temporary directory, checks the exact codec and HTTPS pins, substitutes only the committed SQLite HEAD for the old SQL registration pin and runs Linux's `integration/full_dd_native.py --persist --deployment` with all providers. The staged gate checks the static executable, native lost KV replies, grouped Memory results, authenticated deployment, rollback, stock disk contents and restarts. No consumer checkout edits are required. Run separately from the standalone dd-window profile tests. It uses the Linux test grants and instrumentation. It does not exercise large live deployments, unrelated outbound transport scenarios, general supervision or physical-device failure.
+
+**Fast-profile regression check.** At 57c371b the direct -O0 standalone WAL driver trapped after confirming WAL length, before the first database read. The release driver and the composed owner passed. Increasing the memory maximum in a disposable build did not fix the trap. Keep the lookup buffer local to the phase after frame encoding. Reproduce with `./scripts/check.sh fast` and the required wal-write gate, including its stale-floor rejection and all publication cuts. The precise backend cause remains unconfirmed.
