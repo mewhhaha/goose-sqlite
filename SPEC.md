@@ -114,7 +114,21 @@ DD initializes control then cache. Each file has its own transaction. Shards ope
 | creation, migration_wal, resize | Interrupt journal and database writes, sync, unlink and WAL writes on disposable fixtures. Recover the two-preimage journal after interrupted seeding. Compare stock reopen, integrity and byte-exact checkpoint completion from short base files. |
 | rebuild | Preserve existing cache rows on restart. Retire a clean disposable cache, reopen and require empty cache with unchanged shard contents. |
 
-The [shared pager](PAGER.md#control-first-open) supports a three-page cache and a twelve-page initial shard with bounded KV growth. Initializing an existing shard validates the supported primary indexes. Query execution for cache operations through the memory64 owner, arbitrary SQL, larger cache trees, live replacement of a cache file, native asynchronous shutdown and general reset remain outside this gate. These are serialized callers. They close their owned handles directly without dispatching workers. The independent rollback cache trace remains separate.
+The [shared pager](PAGER.md#control-first-open) supports a three-page cache and a twelve-page initial shard with bounded KV growth. Initializing an existing shard validates the supported primary indexes. Arbitrary SQL, larger cache trees, live replacement of a cache file, native asynchronous shutdown and general reset remain outside this gate. These are serialized callers. They close their owned handles directly without dispatching workers. The independent rollback cache trace remains separate.
+
+### Prepared DD cache operations
+
+Both profiles require `source scripts/reference.sh && /usr/bin/python3 -B tests/gate.py dd-cache` after building. [The staging script](scripts/dd_cache_stage.py) selects the pinned DD JS bridge operations 8–10, packet codec and [storage functions](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose#L1078-L1130). Run them through the actual storage initializer, typed memory64 bindings and the same live WAL reader and writer as KV. Only the explicitly managed cache connection accepts those statements. Each mutation acquires WRITE, rechecks the current image, stages the existing table and primary index and publishes one commit. The prepared pages must match the image used by the frame encoder. No-op DELETE publishes nothing. An ambiguous I/O failure retires the owner.
+
+| [TestCache](tests/dd_cache.py) | Required comparison |
+| --- | --- |
+| bridge, expiry | Compare all five selected columns in DD's binary result format with stock SQLite. Check rowid-preserving overwrite, header pairs, BLOB including empty and NUL, namespace isolation, missing DELETE, NULL, future and elapsed TTL. DD maps nonpositive input TTL to NULL on put. A stored integer expiry at or before the wall clock triggers cleanup on lookup. |
+| race | Pause after an expired SELECT. A stock writer replaces the row. DD's unconditional DELETE can erase a fresh response. Compare that outcome with stock SQL. Separately try an explicit conditional DELETE in a staged caller only. Its predicate under WRITE must preserve NULL and future replacements. Consumer adoption is pending. |
+| revision, readers | Compare observer transitions with PRAGMA data_version across uncommitted, rolled-back and committed stock updates. Keep both stock and Goose readers pinned across replacement. Refuse stock TRUNCATE until release, then delete in a fresh WAL generation. |
+| cancel, bounds | Cancel a registered statement before stepping, close with pending work, reject stale handles, wrong target and malformed bindings. Check the exact example body boundary of 4012 bytes and key boundary of 995 bytes in the specified fixture, plus 4097-byte binding refusals. Require unchanged WAL on rejection. Capacity depends on other columns, rows, record encoding and index occupancy. |
+| interrupted | Trace six WAL writes on a three-page insert. Kill at each write and sync, inject ENOSPC on final payload and EIO on sync. Compare Goose recovery to a cold stock sibling and integrity_check. A complete frame may survive without a successful reply. |
+
+The JS bridge reports a failed get as a miss. The raw SQL checks must also pass. No standalone cache store, automatic rewrite of DD's cleanup SQL, larger cache tree, asynchronous SQL dispatch or power-loss guarantee is included.
 
 ### DD observer and invalidation
 

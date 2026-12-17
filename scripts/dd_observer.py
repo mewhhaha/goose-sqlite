@@ -120,5 +120,7 @@ fn before_submit(slot: i64, module_key: i64, status: i64) -> StorageToken {
 """+release+grant+"""    return token;
 }""",
     ]
+    from dd_cache_stage import cache_source
+    parts.append(cache_source(src,storage,definition,section))
     parts.append((Path(__file__).resolve().parents[1]/"tests/dd/points.goose").read_text())
     (app/"dd_observer.goose").write_text("\n".join(parts))

@@ -158,7 +158,8 @@ fn startup(argv: u8[:][:]) {
     ddsql::allow_storage_init = true;
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
-    if op == "reject" {
+    if op == "cache" { cache_trace(argv[3..]); }
+    else if op == "reject" {
         if argv.len != 4 || dd_db_open(argv[3]) >= 0 { abort("invalid path"); }
     } else {
         if op != "init" && op != "put" && op != "checkpoint" { abort("storage operation"); }

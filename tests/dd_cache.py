@@ -1,0 +1,239 @@
+"""DD cache bridge, prepared statements and persistent WAL against stock SQLite."""
+import base64
+from contextlib import closing, contextmanager
+import json
+from pathlib import Path
+import select
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+import unittest
+
+from dd_oracle import result
+from dd_sql import CMD
+from dd_storage import run
+
+
+READ = "SELECT status,headers_json,body,vary,expires_at_ms FROM cache_entries WHERE namespace=? AND cache_key=?"
+KEY = ("ns","k")
+FUTURE = 4102444800000
+
+
+def payload(body,**kw):
+    return json.dumps(dict(body_b64=base64.b64encode(body).decode(),**kw),separators=(",",":"))
+
+
+class TestCache(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name)
+        self.path = self.data/"cache.db"
+        self.log = self.data/"cache.db-wal"
+        run(self.data,"init")
+        self.db = self.connect()
+        self.db.execute("PRAGMA wal_autocheckpoint=0")
+
+    def connect(self):
+        db = sqlite3.connect(self.path,isolation_level=None,timeout=0)
+        self.addCleanup(db.close)
+        return db
+
+    def stock(self,body,expiry=None):
+        self.db.execute("INSERT INTO cache_entries VALUES (?,?,202,'{}',?,'',?,10) "
+                        "ON CONFLICT(namespace,cache_key) DO UPDATE SET body=excluded.body,"
+                        "expires_at_ms=excluded.expires_at_ms",(*KEY,body,expiry))
+
+    def cache(self,op,*args,key=KEY):
+        return run(self.data,"cache",op,*key,*args)
+
+    def compare(self,key=KEY):
+        rows = self.db.execute(READ,key).fetchall()
+        self.assertEqual(self.cache("raw",key=key),result(rows,5))
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        return rows
+
+    @contextmanager
+    def paused(self,op,*args):
+        with subprocess.Popen([*CMD,"disposable-storage","cache",op,*KEY,*args],env={},cwd=self.data,
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+            try:
+                self.ready(p)
+                yield p
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+
+    def ready(self,p):
+        self.assertTrue(select.select([p.stderr],[],[],5)[0])
+        self.assertEqual(p.stderr.readline(),b"ready\n")
+
+    def resume(self,p,expected=b""):
+        self.assertEqual(p.communicate(b"go\n",timeout=5),(expected,b""))
+        self.assertEqual(p.returncode,0)
+
+    def test_bridge(self):
+        self.assertEqual(self.cache("get"),b"null")
+        headers = dict(pairs=[["custom","λ"],["custom","two"]],__req_vary={"accept":"x"})
+        for body in (b"first",b"\x00\xffa\x00",b""):
+            data = payload(body,status=201,headers=headers,vary="accept")
+            start = time.time_ns()//1000000
+            self.assertEqual(self.cache("put",data),b"1\n")
+            stamp, = self.db.execute("SELECT updated_at_ms FROM cache_entries WHERE rowid=1").fetchone()
+            self.assertTrue(start<=stamp<=time.time_ns()//1000000)
+            self.assertEqual(json.loads(self.cache("get")),json.loads(data))
+            row, = self.compare()
+            self.assertEqual((row[0],json.loads(row[1]),*row[2:]),(201,headers,body,"accept",None))
+        other = ("λ","k")
+        self.assertEqual(self.cache("put",payload(b"other"),key=other),b"1\n")
+        self.assertEqual(self.cache("delete"),b"1\n")
+        before = self.log.read_bytes()
+        self.assertEqual(self.cache("delete"),b"0\n")
+        self.assertEqual(self.log.read_bytes(),before)
+        self.assertEqual(self.compare(),[])
+        self.assertEqual(self.compare(other)[0][2],b"other")
+
+    def test_expiry(self):
+        for expiry in (None,FUTURE,1,0):
+            self.stock(b"stock",expiry)
+            self.assertEqual(self.compare()[0][4],expiry)
+            got = json.loads(self.cache("get"))
+            expired = expiry is not None and expiry<=time.time_ns()//1000000
+            self.assertEqual(got is None,expired)
+            self.assertEqual(len(self.compare()),int(not expired))
+        for expiry in (-1,0,FUTURE,1):
+            self.assertEqual(self.cache("put",payload(b"test",expires_at_ms=expiry)),b"1\n")
+            self.assertEqual(self.compare()[0][4],expiry if expiry>0 else None)
+            self.assertEqual(self.cache("get")==b"null",expiry==1)
+            self.assertEqual(len(self.compare()),int(expiry!=1))
+
+    def test_race(self):
+        # DD issues a separate unconditional DELETE. Also exercise a proposed
+        # guarded cleanup, explicitly separate from the pinned caller.
+        with closing(sqlite3.connect(":memory:")) as twin:
+            twin.execute("CREATE TABLE t(namespace,cache_key,expires_at_ms)")
+            for mode in ("race","guard"):
+                for expiry in (None,FUTURE,1):
+                    twin.execute("DELETE FROM t")
+                    twin.execute("INSERT INTO t VALUES('ns','k',1)")
+                    self.stock(b"old",1)
+                    with self.paused(mode) as p:
+                        self.stock(b"new",expiry)
+                        twin.execute("UPDATE t SET expires_at_ms=?",(expiry,))
+                        sql = "DELETE FROM t WHERE namespace=? AND cache_key=?"
+                        guard = mode=="guard"
+                        twin.execute(sql+(" AND expires_at_ms<=?" if guard else ""),
+                                     (*KEY,time.time_ns()//1000000) if guard else KEY)
+                        self.resume(p,b"0\n")
+                    self.assertEqual([r[4] for r in self.compare()],
+                                     [r[0] for r in twin.execute("SELECT expires_at_ms FROM t")])
+
+    def test_revision(self):
+        self.stock(b"one")
+        ref = self.connect()
+        def version():
+            return ref.execute("PRAGMA data_version").fetchone()[0]
+        base = version()
+        with self.paused("watch") as p:
+            self.assertEqual((p.stdout.readline(),p.stdout.readline()),(b"2\n",b"one\n"))
+            self.db.execute("BEGIN IMMEDIATE")
+            self.stock(b"rollback")
+            p.stdin.write(b"go\n")
+            p.stdin.flush()
+            self.ready(p)
+            self.assertEqual(version(),base)
+            self.assertEqual((p.stdout.readline(),p.stdout.readline()),(b"2\n",b"one\n"))
+            self.db.execute("ROLLBACK")
+            self.stock(b"two")
+            self.assertEqual(version(),base+1)
+            self.resume(p,b"3\ntwo\n")
+
+    def test_readers(self):
+        self.stock(b"one")
+        ref = self.connect()
+        ref.execute("BEGIN")
+        self.assertEqual(ref.execute(READ,KEY).fetchone()[2],b"one")
+        with self.paused("pin") as p:
+            self.assertEqual(self.cache("put",payload(b"second")),b"1\n")
+            self.assertEqual(ref.execute(READ,KEY).fetchone()[2],b"one")
+            ref.execute("COMMIT")
+            self.assertEqual(self.compare()[0][2],b"second")
+            self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0],1)
+            self.resume(p,b"one")
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(self.cache("delete"),b"1\n")
+        self.assertEqual(self.compare(),[])
+
+    def test_cancel(self):
+        self.stock(b"intact")
+        before = self.log.read_bytes()
+        for op in ("cancel","abandon"):
+            with self.paused(op) as p:
+                self.resume(p)
+        self.cache("malformed")
+        self.assertEqual(self.log.read_bytes(),before)
+        self.assertEqual(self.compare()[0][2],b"intact")
+
+    def test_bounds(self):
+        for size in (4012,4013,4097):
+            before = self.log.read_bytes() if self.log.exists() else b""
+            reply = self.cache("put",payload(bytes(size)))
+            if size==4012:
+                self.assertEqual(reply,b"1\n")
+            else:
+                self.assertEqual(reply,b"0\n")
+                self.assertEqual(self.log.read_bytes(),before)
+            self.assertEqual(self.compare()[0][2],bytes(4012))
+        self.assertEqual(self.cache("delete"),b"1\n")
+        for n in (995,996,4097):
+            key = ("ns","x"*n)
+            before = self.log.read_bytes()
+            reply = self.cache("put","{}",key=key)
+            if n==995:
+                self.assertEqual(reply,b"1\n")
+                self.assertEqual(self.compare(key)[0][2],b"")
+            else:
+                self.assertEqual(reply,b"0\n")
+                self.assertEqual(self.log.read_bytes(),before)
+
+    def test_interrupted(self):
+        self.stock(b"old")
+        prefix = self.log.read_bytes()
+        trace = self.data/"trace"
+        def write(name,fault=None):
+            root = self.data/name
+            root.mkdir()
+            for path in (self.path,self.log,self.data/"control.db"):
+                (root/path.name).write_bytes(path.read_bytes())
+            args = ["-e","inject="+fault] if fault else []
+            p = subprocess.run(["strace","-qq","-o",trace,"-e","trace=pwrite64,fsync",*args,
+                *CMD,"disposable-storage","cache","put","ns","new",payload(b"new")],
+                cwd=root,env={},capture_output=True,timeout=10)
+            return root,p
+        _,baseline = write("baseline")
+        self.assertEqual((baseline.returncode,baseline.stdout),(0,b"1\n"))
+        lines = trace.read_text().splitlines()
+        sizes = [int(s.split(" = ")[-1]) for s in lines if s.startswith("pwrite64(")]
+        pre = len(sizes)-6
+        self.assertEqual(sizes,[1]*pre+[24,4096]*3)
+        self.assertTrue(lines[-1].startswith("fsync("))
+        sync = sum(line.startswith("fsync(") for line in lines)
+        cuts = [(f"pwrite64:signal=SIGKILL:when={pre+i}",False) for i in range(1,7)]
+        cuts += [(f"fsync:signal=SIGKILL:when={sync}",True),(f"fsync:error=EIO:when={sync}",True),
+                 (f"pwrite64:error=ENOSPC:when={pre+6}",False)]
+        for i,(fault,visible) in enumerate(cuts):
+            with self.subTest(fault=fault):
+                root,p = write(str(i),fault)
+                self.assertEqual((p.returncode,p.stdout),(-9,b"") if "SIGKILL" in fault else (0,b"0\n"))
+                self.assertIn("SIGKILL" if "SIGKILL" in fault else "INJECTED",trace.read_text())
+                self.assertTrue((root/self.log.name).read_bytes().startswith(prefix))
+                for path in (self.path,self.log):
+                    (root/path.name.replace("cache","twin")).write_bytes((root/path.name).read_bytes())
+                with closing(sqlite3.connect(root/"twin.db")) as db:
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+                    for key,body in (("k",b"old"),("new",b"new" if visible else None)):
+                        rows = db.execute(READ,("ns",key)).fetchall()
+                        self.assertEqual([r[2] for r in rows],[body] if body else [])
+                        self.assertEqual(run(root,"cache","raw","ns",key),result(rows,5))

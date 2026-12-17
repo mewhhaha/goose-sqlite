@@ -76,6 +76,7 @@ timeout 60 /usr/bin/python3 -B tests/gate.py dd-checkpoint
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-deploy
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-provision
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-storage
+timeout 60 /usr/bin/python3 -B tests/gate.py dd-cache
 timeout 60 /usr/bin/python3 -B tests/gate.py wal-copy
 if [[ -n "${2:-}" ]]; then
     /usr/bin/python3 -B tests/state_metrics.py "$kv/state_candidate.goose" "$2"

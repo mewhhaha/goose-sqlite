@@ -55,6 +55,7 @@ struct Projection {
 var results: Projection[34] = [Projection {};34];
 
 fn projection_width(p: Plan) -> i64 {
+    if p == Plan.CacheRead { return 5; }
     if p == Plan.Restore { return 9; }
     if p == Plan.Match { return 1; }
     if p == Plan.Detail { return 11; }
@@ -73,8 +74,8 @@ fn project(out: Projection&, row: const sqlite::Row&, col: i64) -> bool {
         return true;
     }
     let text = sqlite::bytes(row,v);
-    if v.kind != sqlite::Kind.Text || text.len > out.data.len-out.used { return false; }
-    out.fields[pos] = Field { tag: 3, start: out.used, length: text.len, .. };
+    if (v.kind != sqlite::Kind.Text && v.kind != sqlite::Kind.Blob) || text.len > out.data.len-out.used { return false; }
+    out.fields[pos] = Field { tag: if v.kind == sqlite::Kind.Blob { 4 } else { 3 }, start: out.used, length: text.len, .. };
     copy_from(out.data[out.used..out.used+text.len],text);
     out.used += text.len;
     return true;

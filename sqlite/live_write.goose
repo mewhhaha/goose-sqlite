@@ -56,7 +56,7 @@ fn publish_header<S>(r: const WalReader&, header: const u8[:], offset: i64, obse
     return true;
 }
 
-fn append_locked<S,B>(r: WalReader&, dir: const linux::Directory&, batch: B,
+fn append_locked<S,B>(r: WalReader&, dir: const linux::Directory&, batch: const B&,
                     observer: S&) -> sqlite::Outcome {
     let mx: i64 = binary::u32le(r.header[..],16);
     if !confirm_slot(r) { return sqlite::Outcome.Busy; }
@@ -218,7 +218,7 @@ fn clear_generation<S>(r: const WalReader&,observer: S&) -> bool {
     return true;
 }
 
-fn begin_generation<S,B>(r: const WalReader&, dir: const linux::Directory&, batch: B,
+fn begin_generation<S,B>(r: const WalReader&, dir: const linux::Directory&, batch: const B&,
                        observer: S&) -> sqlite::Outcome {
     if r.slot != 0 || !empty_extent(r)
         || !separate_files(r.db,r.shm) { return sqlite::Outcome.RecoveryRequired; }

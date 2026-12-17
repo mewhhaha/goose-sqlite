@@ -20,7 +20,7 @@ struct CacheValue {
 enum CacheAction { Put, Delete, Expire }
 enum CacheHit { Live, Expired, Missing, Invalid }
 
-fn cache_lookup(db: Database, k: CacheKey, now: i64, matched: Row&) -> CacheHit {
+fn cache_lookup(db: Database, k: CacheKey, now: i64, matched: Row&, raw: bool = false) -> CacheHit {
     if matched.payload.len != 0 || matched.values.len != 0 { return CacheHit.Invalid; }
     if !cache_layout(db) { return CacheHit.Invalid; }
     var row = Row {};
@@ -33,7 +33,7 @@ fn cache_lookup(db: Database, k: CacheKey, now: i64, matched: Row&) -> CacheHit 
         let v = row.values[..];
         if !valid_record(2, v, 0, false) { return CacheHit.Invalid; }
         if bytes(row, v[0]) == k.ns && bytes(row, v[1]) == k.key {
-            if v[6].kind == Kind.Integer && v[6].integer <= now { return CacheHit.Expired; }
+            if !raw && v[6].kind == Kind.Integer && v[6].integer <= now { return CacheHit.Expired; }
             matched.rowid = row.rowid;
             matched.payload.append(row.payload[..]);
             matched.values.append(row.values[..]);

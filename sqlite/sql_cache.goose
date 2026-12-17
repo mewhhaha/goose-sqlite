@@ -1,0 +1,77 @@
+// Cache statements share the DD connection, writer locks and WAL publisher.
+// The consumer decides expiry after decoding a row. SQL SELECT must return
+// even an expired row with its original NULL or integer expiry.
+namespace ddsql;
+import sqlite.sql_owner;
+import sqlite.sql_control;
+import sqlite.sql_write;
+import sqlite.sql_checkpoint;
+import sqlite.cache;
+import sqlite.live_write;
+
+fn cache_write(p: Plan) -> bool {
+    return p == Plan.CachePut || p == Plan.CacheDelete || p == Plan.CacheExpire;
+}
+
+fn cache_key(c: const Connection&) -> sqlite::CacheKey {
+    return sqlite::CacheKey { ns: c.params[0].text[..c.params[0].length],
+        key: c.params[1].text[..c.params[1].length] };
+}
+
+fn project_cache(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
+    if c.plan != Plan.CacheRead || c.params[0].tag != 3 || c.params[1].tag != 3 { return -1; }
+    out.used = 0;
+    out.offset = 0;
+    out.count = 0;
+    var row = sqlite::Row {};
+    let hit = sqlite::cache_lookup(db,cache_key(c),0,row,true);
+    if hit == sqlite::CacheHit.Missing { return 0; }
+    if hit != sqlite::CacheHit.Live { return -1; }
+    for col in 2..7 { if !project(out,row,col) { return -1; } }
+    return 1;
+}
+
+fn cache_mutation(c: Connection&) -> i64 {
+    if c.active || !c.writable || c.target != sqlite::Target.Cache
+        || c.params[0].tag != 3 || c.params[1].tag != 3 { return -1; }
+    let key = cache_key(c);
+    var value = sqlite::CacheValue {};
+    var action = sqlite::CacheAction.Delete;
+    var cutoff: i64 = 0;
+    if c.plan == Plan.CachePut {
+        action = sqlite::CacheAction.Put;
+        if c.params[2].tag != 1 || c.params[3].tag != 3 || c.params[4].tag != 4
+            || c.params[5].tag != 3 || c.params[7].tag != 1 { return -1; }
+        let expiry = c.params[6].tag;
+        if expiry != 0 && (expiry != 1 || c.params[6].number <= 0) { return -1; }
+        value = sqlite::CacheValue { status: c.params[2].number,
+            headers: c.params[3].text[..c.params[3].length],
+            body: c.params[4].text[..c.params[4].length],
+            vary: c.params[5].text[..c.params[5].length],
+            expires: if expiry == 0 { 0 } else { c.params[6].number },
+            updated: c.params[7].number };
+    } else if c.plan == Plan.CacheExpire {
+        if c.params[2].tag != 1 { return -1; }
+        cutoff = c.params[2].number;
+        action = sqlite::CacheAction.Expire;
+    } else if c.plan != Plan.CacheDelete { return -1; }
+
+    var image: u8[>..] = [];
+    let rc = writer_image(c,image);
+    if rc != 0 { return rc; }
+    let db,err = sqlite::parse_header(image[..],true);
+    var tx = sqlite::ChangeSet { db: db, .. };
+    var status = sqlite::Outcome.Rejected;
+    var changes: i64 = 0;
+    if err.len == 0 && sqlite::catalog_prefix(db,c.target) && names_match(c) {
+        changes = sqlite::stage_cache(tx,key,value,action,cutoff);
+        if changes == 0 { status = sqlite::Outcome.Committed; }
+        if changes == 1 {
+            var hook = Recovery {};
+            status = pager_linux::append_locked(c.reader,c.dir,tx,hook);
+        }
+    }
+    let result = finish_implicit(c,status);
+    if result == 0 { c.changes = changes; }
+    return result;
+}

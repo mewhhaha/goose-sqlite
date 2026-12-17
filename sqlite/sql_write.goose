@@ -78,7 +78,7 @@ fn acquire(c: Connection&) -> i64 {
     return -1;
 }
 
-fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
+fn writer_image(c: Connection&, image: u8[>..]&) -> i64 {
     var wait = pager_linux::BusyWait {};
     loop {
         let rc = acquire(c);
@@ -98,25 +98,31 @@ fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
         } else if rc != -2 { return rc; }
         if !pager_linux::busy_delay(wait) { return -2; }
     }
-    discard(tx);
-    var image: u8[>..] = [];
     var log: u8[>..] = [];
     let mx: i64 = binary::u32le(c.reader.header[..],16);
     let valid = if mx == 0 { c.reader.slot == 0 && pager_linux::empty_extent(c.reader) }
         else { c.reader.slot > 0 && pager_linux::exact_length(c.reader,mx) };
-    if valid && pager_linux::read_pinned(c.reader,image,log,true) {
-        let db, err = sqlite::parse_header(image[..],true,catalog);
-        if catalog && err.len == 0 && sqlite::catalog_prefix(db,c.target) {
-            tx.control = true;
-            tx.initial = db.pages;
-            return 0;
-        }
-        if !catalog && err.len == 0 && sqlite::control_layout(db) { tx.control = true; return 0; }
-        if !catalog && err.len == 0 && sqlite::shard_layout(db) {
-            tx.initial = sqlite::persisted_floor(db);
-            tx.floor = tx.initial;
-            if tx.floor >= 0 { return 0; }
-        }
+    if valid && pager_linux::read_pinned(c.reader,image,log,true) { return 0; }
+    let _ = release_writer(c);
+    return -1;
+}
+
+fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
+    var image: u8[>..] = [];
+    let status = writer_image(c,image);
+    if status != 0 { return status; }
+    discard(tx);
+    let db, err = sqlite::parse_header(image[..],true,catalog);
+    if catalog && err.len == 0 && sqlite::catalog_prefix(db,c.target) {
+        tx.control = true;
+        tx.initial = db.pages;
+        return 0;
+    }
+    if !catalog && err.len == 0 && sqlite::control_layout(db) { tx.control = true; return 0; }
+    if !catalog && err.len == 0 && sqlite::shard_layout(db) {
+        tx.initial = sqlite::persisted_floor(db);
+        tx.floor = tx.initial;
+        if tx.floor >= 0 { return 0; }
     }
     let _ = release_writer(c);
     return -1;
@@ -130,9 +136,16 @@ fn migrate(c: Connection&) -> i64 {
     var status = sqlite::Outcome.Committed;
     if writes[c.slot].initial < sqlite::root_count(c.target) {
         var hook = Recovery {};
-        status = pager_linux::append_locked(c.reader,c.dir,sqlite::Catalog { target: c.target },hook);
+        let op = sqlite::Catalog { target: c.target };
+        status = pager_linux::append_locked(c.reader,c.dir,op,hook);
     }
     discard(writes[c.slot]);
+    return finish_implicit(c,status);
+}
+
+// Autocommit may retry only before the first persistent write. Retire a
+// connection if the pager cannot establish the commit outcome.
+fn finish_implicit(c: Connection&, status: sqlite::Outcome) -> i64 {
     if status != sqlite::Outcome.Committed && status != sqlite::Outcome.Busy && status != sqlite::Outcome.Rejected {
         close(c.db);
         return -1;

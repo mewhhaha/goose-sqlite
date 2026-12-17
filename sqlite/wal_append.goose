@@ -63,3 +63,11 @@ fn encode_frames(batch: Batch, image: const u8[:], prefix: const u8[:],
     if issue.len != 0 { return issue; }
     return append_frames(tx, prefix, out);
 }
+
+// A prepared page set must still name the exact snapshot under WRITE.
+// Never apply dirty pages to a later generation or to a different file.
+fn encode_frames(tx: const ChangeSet&, image: const u8[:], prefix: const u8[:],
+                 out: u8[>..]&) -> const u8[:] {
+    if image != tx.db.image { return "stale write snapshot"; }
+    return append_frames(tx,prefix,out);
+}

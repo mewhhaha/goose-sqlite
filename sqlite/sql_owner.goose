@@ -11,9 +11,10 @@ import linux.file;
 import linux.lock;
 import sqlite.sql_write;
 import sqlite.sql_control;
+import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match }
+enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -163,6 +164,10 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "SELECT COALESCE(MAX(version), 0) FROM worker_kv" { return Plan.MaxKv; }
     if sql == "SELECT COALESCE(MAX(version), 0) FROM memory_state" { return Plan.MaxMemory; }
     if sql == "SELECT COALESCE(MAX(max_version), 0) FROM memory_meta" { return Plan.MaxMeta; }
+    if sql == "SELECT status, headers_json, body, vary, expires_at_ms FROM cache_entries WHERE namespace = ? AND cache_key = ?" { return Plan.CacheRead; }
+    if sql == "DELETE FROM cache_entries WHERE namespace = ? AND cache_key = ?" { return Plan.CacheDelete; }
+    if sql == "INSERT INTO cache_entries (namespace, cache_key, status, headers_json, body, vary, expires_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(namespace, cache_key) DO UPDATE SET status = excluded.status, headers_json = excluded.headers_json, body = excluded.body, vary = excluded.vary, expires_at_ms = excluded.expires_at_ms, updated_at_ms = excluded.updated_at_ms" { return Plan.CachePut; }
+    if sql == "DELETE FROM cache_entries WHERE namespace = ? AND cache_key = ? AND expires_at_ms <= ?" { return Plan.CacheExpire; }
     if sql == "BEGIN IMMEDIATE" { return Plan.Begin; }
     if sql == "COMMIT" { return Plan.Commit; }
     if sql == "ROLLBACK" { return Plan.Rollback; }
@@ -186,7 +191,9 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     if p == Plan.Invalid { return -1; }
     let target = pool[i].target;
     if (p == Plan.CheckShard || p == Plan.Seed) && target != sqlite::Target.Shard { return -1; }
-    if p == Plan.CheckCache && target != sqlite::Target.Cache { return -1; }
+    if (p == Plan.CheckCache || p == Plan.CacheRead || cache_write(p)) && target != sqlite::Target.Cache { return -1; }
+    if target == sqlite::Target.Cache && p != Plan.Wal && p != Plan.SetFull && p != Plan.SetForeign
+        && p != Plan.Full && p != Plan.Foreign && p != Plan.CheckCache && p != Plan.CacheRead && !cache_write(p) { return -1; }
     if p == Plan.CheckCatalog && target != sqlite::Target.None && target != sqlite::Target.Control { return -1; }
     if pool[i].active {
         if p != Plan.Commit && p != Plan.Rollback {
@@ -241,6 +248,9 @@ fn close(db: i64) {
 fn parameters(p: Plan) -> i64 {
     if p == Plan.Point || p == Plan.Get { return 4; }
     if p == Plan.Reserve || p == Plan.Match { return 2; }
+    if p == Plan.CacheRead || p == Plan.CacheDelete { return 2; }
+    if p == Plan.CachePut { return 8; }
+    if p == Plan.CacheExpire { return 3; }
     if p == Plan.Upsert { return 7; }
     if p == Plan.History { return 10; }
     if p == Plan.Activate { return 3; }
@@ -333,7 +343,7 @@ fn kv_value(c: Connection&, db: sqlite::Database) -> i64 {
 // the two header copies and taking a reader slot. Stabilize that handoff
 // only for the startup statements. Never wait or promote while holding it.
 fn statement_pin(c: Connection&) -> pager_linux::Pin {
-    let startup = c.target != sqlite::Target.None;
+    let startup = c.target != sqlite::Target.None && c.plan != Plan.CacheRead;
     if startup {
         let rc = linux::lock_shared(c.reader.shm,pager_linux::WAL_WRITE,2);
         if rc != 0 { return if linux::lock_busy(rc) { pager_linux::Pin.Busy } else { pager_linux::Pin.Refused }; }
@@ -387,7 +397,7 @@ fn read(c: Connection&) -> i64 {
             return migrate(c);
         }
         if ddl || c.plan == Plan.Seed { c.changes = 0; return 0; }
-        if c.target == sqlite::Target.Cache { return -1; }
+        if c.target == sqlite::Target.Cache { return project_cache(c,db,results[c.slot]); }
     }
     if sqlite::control_layout(db) {
         if c.plan == Plan.Wal { return 1; }
@@ -429,6 +439,11 @@ fn advance(c: Connection&) -> i64 {
     }
     if c.step != Step.Ready { return -1; }
     c.step = Step.Error;
+    if cache_write(c.plan) {
+        let rc = cache_mutation(c);
+        if rc == 0 { c.step = Step.Done; }
+        return rc;
+    }
     if c.plan == Plan.Activate && !c.active {
         let rc = activate(c,writes[c.slot]);
         if rc == 0 { c.step = Step.Done; }
