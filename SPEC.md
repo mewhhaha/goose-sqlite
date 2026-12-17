@@ -1179,6 +1179,17 @@ dispatcher and its typed adapter separate from this synchronous gate.
   repeated state edits visible to subsequent statements. Require the
   matching meta, preserve owner epoch and bind the checked receipt key
   before completion. Validate each outbox ID, ordinal and revision.
+* After the complete, unchanged shard catalog, admit only page-one
+  triggers of the form `CREATE TRIGGER name BEFORE INSERT ON memory_outbox
+  WHEN NEW.kind = 'value' BEGIN SELECT RAISE(ABORT,'message'); END`.
+  [Parse each definition](sqlite/trigger.goose) in full. Support simple
+  or double-quoted names and doubled quotes in string literals. Compare
+  the new kind byte for byte in the writer snapshot. A match fails the
+  insert through the existing DD error path. DD rolls back the command
+  or its savepoint. DD does not expose the SQL message. No general SQL
+  trigger execution or trigger DDL is provided. TestRaw.test_trigger and
+  test_unknown_trigger compare live stock-installed triggers, grouped
+  rollback, retry after DROP and rejection of other bodies and predicates.
 * Support one named dd_item savepoint at a time. Snapshot dirty pages
   and the floor, restore both on failure, then release. Publish one WAL
   commit after the last successful release. A replay reserves nothing.

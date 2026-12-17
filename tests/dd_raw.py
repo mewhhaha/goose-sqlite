@@ -67,7 +67,12 @@ def stock(db,floor,batch):
     for cmd in batch:
         if group:
             db.execute(SQL["Save"])
-        floor,delta,reply = execute(db,floor,cmd)
+        try:
+            floor,delta,reply = execute(db,floor,cmd)
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorname != "SQLITE_CONSTRAINT_TRIGGER":
+                raise
+            delta,reply = 0,None
         committed += delta
         if group:
             if reply is None:
@@ -80,6 +85,8 @@ def stock(db,floor,batch):
 
 
 class TestRaw(unittest.TestCase):
+    ddl = SHARD
+
     def setUp(self):
         self.assertEqual(sqlite3.sqlite_version,"3.46.1")
         tmp = TemporaryDirectory()
@@ -101,7 +108,7 @@ class TestRaw(unittest.TestCase):
         self.assertEqual(self.tables(self.path),self.tables(self.ref))
 
     def tables(self,path):
-        rows = verify(path,SHARD)
+        rows = verify(path,self.ddl)
         for row in rows["memory_outbox"]:
             self.assertTrue(self.start <= row[-1] <= time.time_ns()//1000000)
         rows["memory_outbox"] = [r[:-1] for r in rows["memory_outbox"]]
@@ -123,6 +130,44 @@ class TestRaw(unittest.TestCase):
             command(1,"two",[DELETE,dict(PUT,v="last")],EFFECTS))
         self.compare(3,command(0,"two"),command(0,"one"),command(1,"stale"))
         self.compare(3,command(2,"late",[DELETE],entity=SECOND),command(3,"late",[DELETE]))
+
+    def test_trigger(self):
+        triggers = [
+            """CREATE TRIGGER "block mail" BEFORE INSERT ON memory_outbox
+               WHEN NEW.kind='don''t' BEGIN SELECT RAISE(ABORT,'can''t send'); END;""",
+            """CREATE TRIGGER another before insert on memory_outbox
+               when new.KIND = 'other' begin select raise(abort, 'another'); end;"""]
+        with closing(sqlite3.connect(self.path,isolation_level=None)) as writer:
+            for db in (writer,self.con):
+                db.executescript("".join(triggers))
+            self.ddl = SHARD + triggers
+            bad = [EFFECTS[0],dict(kind="don't",payload="blocked")]
+            # Different case is a BINARY mismatch. The second effect of
+            # the next command must undo the first, receipt, state and floor.
+            self.compare(0,command(0,"ok",[PUT],[dict(kind="DON'T",payload="ok")]))
+            self.compare(1,command(1,"retry",[DELETE],bad))
+            self.compare(1,command(1,"first",[PUT],EFFECTS),
+                         command(2,"retry",[dict(PUT,v="x"*5000)],bad),
+                         command(2,"also",[DELETE],[dict(kind="other",payload="")]),
+                         command(2,"last",[dict(PUT,v="kept")],EFFECTS))
+            self.assertEqual(writer.execute(SQL["Floor"]).fetchone(),(3,))
+            for db in (writer,self.con):
+                db.executescript('DROP TRIGGER "block mail"; DROP TRIGGER another;')
+            self.ddl = SHARD
+            retry = command(3,"retry",[DELETE],bad)
+            self.compare(3,retry)
+            self.compare(4,retry)
+
+    def test_unknown_trigger(self):
+        with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
+            for suffix in ("SELECT 1;", "SELECT RAISE(IGNORE);", ""):
+                body = "SELECT RAISE(ABORT,'blocked'); " + suffix
+                field = "kind" if suffix else "worker"
+                db.execute(f"""CREATE TRIGGER extra BEFORE INSERT ON memory_outbox
+                               WHEN NEW.{field}='bad' BEGIN {body} END""")
+                run(self.root,"init",MAIN,rc=4)
+                db.execute("DROP TRIGGER extra")
+        self.compare(0,command(0,"valid",[PUT],EFFECTS))
 
     def test_mixed(self):
         v = 2**53+7

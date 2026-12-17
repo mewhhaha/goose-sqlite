@@ -8,7 +8,7 @@ REQUIRED = {
     "dd-grouped-kv": ("dd_grouped_kv", {"TestGroupedKV": "split mixed limits space cuts memory competing full_cuts capacity churn"}),
     "dd-reuse": ("dd_reuse", {"TestRestart": "tail reset refuse cuts window append cycles restart_cuts sync regions"}),
     "dd-survivor": ("dd_survivor", {"TestSurvivor": "append zero busy repeat damage io split locked split_damage repair_exit stock_writer capacity long_exit invalid_base"}),
-    "dd-raw": ("dd_raw", {"TestRaw": "single group mixed guard pages split interrupted"}),
+    "dd-raw": ("dd_raw", {"TestRaw": "single group mixed guard pages split interrupted trigger unknown_trigger"}),
     "dd-split": ("dd_split", {"TestSplit": "compact window bad_compact bad_window snapshot snapshot_limit rowid_order prefix prefix_binding prefix_limit prefix_revision"}),
     "dd-tree": ("dd_tree", {"TestTree": "rowid index limit kv deep_kv promoted split_cuts merge_cuts floor_cuts growth_io"}),
     "dd-ranges": ("dd_ranges", {"TestRanges": "reads generation damage bounds busy cancel transfer checksum guarded"}),

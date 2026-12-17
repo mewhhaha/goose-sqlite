@@ -1,6 +1,7 @@
 namespace sqlite;
 import sqlite;
 import sqlite.dd;
+import sqlite.trigger;
 import sqlite.index;
 import std;
 import binary;
@@ -26,7 +27,7 @@ fn key_body(record: u8[>..]&, k: Key) {
 }
 
 // Validate the catalog by record, independent of the page's freeblocks and
-// cell packing. In particular, reject triggers or different PK collations.
+// cell packing. In particular, reject unknown triggers or PK collations.
 fn shard_layout(db: Database) -> bool {
     return state_size(db.pages) && mutable_layout(db,false);
 }
@@ -194,8 +195,12 @@ fn matches_schema(db: Database, expected: Database) -> bool {
     loop {
         let x, xe = next(a, left);
         let y, ye = next(b, right);
-        if xe.len != 0 || ye.len != 0 || x != y { return false; }
-        if !x { return true; }
+        if xe.len != 0 || ye.len != 0 { return false; }
+        if !x { return !y; }
+        if !y {
+            if expected.pages != 12 || outbox_trigger(left,"") == TriggerResult.Unsupported { return false; }
+            continue;
+        }
         if left.rowid != right.rowid || left.payload[..] != right.payload[..] { return false; }
     }
 }
@@ -399,6 +404,9 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         row.payload.append(payload);
         if decode(row).len != 0 || !valid_edit(control, number, row.values[..], 9223372036854775807,
             change.action == Action.Remove) { return "invalid staged row"; }
+        if number == 11 && !accepts_effect(db,bytes(row,row.values[6])) {
+            return "outbox insert aborted";
+        }
         if history && (change.action != Action.Insert || payload.len > MAX_HISTORY_RECORD
             || bytes(row,row.values[2]).len > MAX_SOURCE) { return "invalid history insert"; }
         var item = pk(payload, row.values[..], number, 0, cells.len, control);
