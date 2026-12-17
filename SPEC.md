@@ -1086,6 +1086,13 @@ The 32 independent shard prefixes must each be scanned once on a cold page. A wa
   remain mandatory. Mapping assumes cooperating SQLite locks and a healthy
   local filesystem. Truncation outside the locking protocol or a mapped
   media error can fault the process. Device qualification remains open.
+* Each new window initializes its page cache, directory and frame batch
+  by copying a constant zero block. Allocate only the frames to be read
+  for short logs. Never reuse previous window contents as initialization.
+  Keep committed-prefix checks independent of allocation and transfer
+  choices. The same zero initialization applies to writer and reader
+  directory restoration. Exercise tiny, partial, exact-batch and multi-
+  region WALs through the existing read, recovery and publication gates.
 * TestRanges.generation interleaves a stock append, full backfill with a blocked TRUNCATE, equal-length generation recycle between scopes and cold reopen. Check stock values, WAL-resident pages and integrity.
 * TestRanges.damage rejects five changes during a held mark, including same-length obsolete-frame corruption and a short committed tail. Restore only the disposable input after each injection.
 * TestRanges.bounds checks a hit at 256 frames and full validation on the same prefix with an incomplete unpublished tail or 257 committed frames.

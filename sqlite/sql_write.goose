@@ -84,7 +84,7 @@ fn commit_window(c: Connection&, w: pager_linux::Window&) -> bool {
             copy_from(w.head[..],writer_pin.wal[..]);
             w.region.append(writer_region[..]);
             w.latest.append(writer_latest[..]);
-            w.data.resize(pager_linux::WINDOW_SLOTS*4096,0);
+            pager_linux::zero_buffer(w.data,pager_linux::WINDOW_SLOTS*4096);
             forget_writer(c.db);
             return pager_linux::checked_catalog(w,sqlite::Target.Shard,c.catalog);
         }

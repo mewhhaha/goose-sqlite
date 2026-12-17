@@ -87,7 +87,7 @@ fn restore_prefix(p: const ReadPrefix&, w: Window&, r: const WalReader&) -> bool
     w.pages = w.size/4096;
     w.mx = binary::u32le(p.proof.header[..],16);
     copy_from(w.head[..],p.proof.wal[..]);
-    w.data.resize(WINDOW_SLOTS*4096,0);
+    zero_buffer(w.data,WINDOW_SLOTS*4096);
     w.latest.resize(w.mx,0);
     for j in w.mx {
         let page: i64 = p.directory[j];

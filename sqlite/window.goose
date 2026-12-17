@@ -15,6 +15,17 @@ import std;
 const WINDOW_SLOTS: i64 = 16;
 const WINDOW_LIMIT: i64 = sqlite::LIVE_PAGE_LIMIT;
 
+// Direct AOT lowers byte-vector resize with a fill value to a per-byte
+// loop. Copy an immutable zero span into each new private buffer instead.
+// No page, key, mapping or validation state survives the window.
+const ZERO_BLOCK: u8[65536] = [0;65536];
+
+fn zero_buffer(buf: u8[>..]&, length: i64) {
+    while buf.len < length {
+        buf.append(ZERO_BLOCK[..min(length-buf.len,ZERO_BLOCK.len)]);
+    }
+}
+
 root struct Window {
     db: linux::File,
     wal: linux::File,
@@ -176,22 +187,23 @@ fn scan_pages(w: Window&, mx: i64, expected: const u8[:], region: const linux::R
     w.size = info.size;
     w.pages = info.size/4096;
     w.mx = mx;
-    w.region.resize(sqlite::index_bytes(mx),0);
-    w.data.resize(WINDOW_SLOTS*4096,0);
+    zero_buffer(w.region,sqlite::index_bytes(mx));
+    zero_buffer(w.data,WINDOW_SLOTS*4096);
     var end = sqlite::WalBoundary {};
     if mx > 0 {
         if !read_exact(w.wal,0,w.head[..]) || sqlite::scan_wal(w.head[..],end).len != 0 || end.width != 4096 { return false; }
         var sum = sqlite::WalSum {
             a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
         var chunk: u8[>..] = [];
-        chunk.resize(16*sqlite::FRAME_SIZE,0);
+        let batch = if mapped > 0 { 15 } else { 16 };
+        zero_buffer(chunk,min(batch,mx)*sqlite::FRAME_SIZE);
         let skip = if w.pages < sqlite::LOCK_PAGE && w.pages+mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
         let limit = min(WINDOW_LIMIT,w.pages+mx+skip);
         w.latest.resize(mx,0);
         var highest = 0;
         var prior = 0;
         while end.frames < mx {
-            let count = min(if mapped > 0 { 15 } else { 16 },mx-end.frames);
+            let count = min(batch,mx-end.frames);
             let start = 32+end.frames*sqlite::FRAME_SIZE;
             let bytes = count*sqlite::FRAME_SIZE;
             // A chunk may straddle either edge of the mapping. Refill
