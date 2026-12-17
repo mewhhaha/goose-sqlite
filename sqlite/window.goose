@@ -161,7 +161,18 @@ fn pinned_window(w: Window&, r: const WalReader&, kind: sqlite::Target) -> bool 
     return scan_window(w,mx,r.header[..]) && window_catalog(w,kind);
 }
 
+// Store the descent as page numbers and child ordinals. Neither a range
+// scan nor a split may keep a borrowed page alive across LRU eviction.
+struct Path {
+    pages: i64[32] = [0;32],
+    slots: i64[32] = [0;32],
+    depth: i64 = 0,
+}
+
 struct Location {
+    keys: Path = Path {},
+    rows: Path = Path {},
+    table: i64 = 0,
     index: i64 = 0,
     key_slot: i64 = 0,
     parent: i64 = 0,
@@ -187,11 +198,14 @@ fn cell_offset(data: const u8[:], leaf: bool, slot: i64) -> i64 {
 
 fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
     let roots = sqlite::root_count(w.target);
-    var n = if w.target == sqlite::Target.Cache { 3 } else { 4 };
+    if loc.table == 0 { loc.table = if w.target == sqlite::Target.Cache { 2 } else { 3 }; }
+    var n = loc.table+1;
     var row = sqlite::Row {};
     for depth in 32 {
         let data = fetch(w,n);
         if data.len != 4096 || (data[0] != 2 && data[0] != 10) { return -1; }
+        loc.keys.depth = depth;
+        loc.keys.pages[depth] = n;
         let leaf = data[0] == 10;
         let count = node_count(data,leaf);
         if count < 0 || (count == 0 && depth != 0) { return -1; }
@@ -210,16 +224,18 @@ fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
             for i in key.arity { if row.values[i].kind != sqlite::Kind.Text { return -1; } }
             let id = row.values[key.arity];
             if id.kind != sqlite::Kind.Integer || id.integer < 1 { return -1; }
-            let k = sqlite::pk(row.payload[..],row.values[..],key.arity,id.integer,0);
+            let k = sqlite::pk(row.payload[..],row.values[..],loc.table,id.integer,0);
             if sqlite::index_less(k,key) { lo = mid+1; }
             else if sqlite::index_less(key,k) { hi = mid; }
             else {
+                loc.keys.slots[depth] = mid;
                 loc.index = n;
                 loc.key_slot = mid;
                 loc.id = id.integer;
                 return 1;
             }
         }
+        loc.keys.slots[depth] = lo;
         if leaf {
             loc.index = n;
             loc.key_slot = lo;
@@ -235,7 +251,7 @@ fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
 
 fn table_seek(w: Window&, loc: Location&, append: bool) -> bool {
     let roots = sqlite::root_count(w.target);
-    var n = if w.target == sqlite::Target.Cache { 2 } else { 3 };
+    var n = loc.table;
     for depth in 32 {
         let data = fetch(w,n);
         if data.len != 4096 || (data[0] != 5 && data[0] != 13) { return false; }
@@ -261,6 +277,9 @@ fn table_seek(w: Window&, loc: Location&, append: bool) -> bool {
                 break;
             }
         }
+        loc.rows.depth = depth;
+        loc.rows.pages[depth] = n;
+        loc.rows.slots[depth] = slot;
         if leaf {
             if append {
                 if previous == 9223372036854775807 { return false; }
@@ -313,8 +332,8 @@ fn locate(w: Window&, key: sqlite::IndexKey, loc: Location&, row: sqlite::Row&) 
     let hit = index_seek(w,key,loc);
     if hit != 1 { return hit; }
     if !table_seek(w,loc,false) || !window_row(w,loc.leaf,loc.slot,row) || row.rowid != loc.id
-        || !sqlite::valid_record(key.arity,row.values[..],9223372036854775807,false)
-        || sqlite::bytes(row,row.values[if key.arity == 2 { 4 } else { 3 }]).len > sqlite::MAX_BLOB { return -1; }
+        || !sqlite::valid_record(loc.table,row.values[..],9223372036854775807,false)
+        || (loc.table != 7 && sqlite::bytes(row,row.values[if loc.table == 3 { 3 } else { 4 }]).len > sqlite::MAX_BLOB) { return -1; }
     for i in key.arity { if sqlite::bytes(row,row.values[i]) != key.parts[i] { return -1; } }
     return 1;
 }
@@ -372,4 +391,45 @@ fn window_max(w: Window&, root_page: i64, column: i64) -> i64 {
         }
     }
     return highest;
+}
+
+// At an interior match the record itself is visible. Advance to the
+// leftmost record of the right subtree before returning to the parent.
+fn next_key(w: Window&, path: Path&, arity: i64, row: sqlite::Row&) -> i64 {
+    while path.depth >= 0 {
+        let d = path.depth;
+        let slot = path.slots[d];
+        let data = fetch(w,path.pages[d]);
+        if data.len != 4096 || (data[0] != 2 && data[0] != 10) { return -1; }
+        let leaf = data[0] == 10;
+        let count = node_count(data,leaf);
+        if count < 0 || slot < -1 || slot > count { return -1; }
+        if slot == count { path.depth -= 1; continue; }
+        path.slots[d] += 1;
+        if !leaf {
+            if d+1 >= path.pages.len { return -1; }
+            let ptr = if slot+1 == count { 8 } else { cell_offset(data,false,slot+1) };
+            if ptr < 0 { return -1; }
+            let n: i64 = binary::u32be(data,ptr);
+            if n <= sqlite::root_count(w.target) { return -1; }
+            path.depth += 1;
+            path.pages[d+1] = n;
+            // -1 visits the first child before consuming key zero.
+            path.slots[d+1] = -1;
+        }
+        if slot < 0 { continue; }
+        var pos = cell_offset(data,leaf,slot);
+        if pos < 0 { return -1; }
+        if !leaf { pos += 4; }
+        let size,ok = sqlite::read_varint(data,pos);
+        if !ok || size < 1 || size > min(1002,4096-pos) { return -1; }
+        row.payload.clear();
+        row.payload.append(data[pos..pos+size]);
+        if sqlite::decode(row).len != 0 || row.values.len != arity+1
+            || row.values[arity].kind != sqlite::Kind.Integer || row.values[arity].integer <= 0 { return -1; }
+        for i in arity { if row.values[i].kind != sqlite::Kind.Text { return -1; } }
+        row.rowid = row.values[arity].integer;
+        return 1;
+    }
+    return 0;
 }

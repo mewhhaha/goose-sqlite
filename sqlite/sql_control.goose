@@ -86,6 +86,8 @@ fn field_data(out: const Projection&, f: Field) -> const u8[:] {
 }
 
 fn projection_width(p: Plan) -> i64 {
+    if p == Plan.KvList { return 1; }
+    if p == Plan.KvTuple { return 3; }
     if p == Plan.Items { return 2; }
     if p == Plan.Saved { return 1; }
     if p == Plan.CacheRead { return 5; }

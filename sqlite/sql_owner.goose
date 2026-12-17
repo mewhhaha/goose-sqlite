@@ -18,7 +18,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -157,6 +157,8 @@ fn open(request: const u8[:]) -> i64 {
 }
 
 fn plan(sql: const u8[:]) -> Plan {
+    if sql == "SELECT key FROM worker_kv WHERE worker = ?1 AND binding = ?2 AND deleted = 0 AND key >= ?3 AND (?4 = '' OR key > ?4) ORDER BY key LIMIT ?5" { return Plan.KvList; }
+    if sql == "SELECT value, encoding, deleted FROM worker_kv WHERE worker = ? AND binding = ? AND key = ?" { return Plan.KvTuple; }
     if sql == "PRAGMA journal_mode=WAL" { return Plan.Wal; }
     if sql == "PRAGMA synchronous=FULL" { return Plan.SetFull; }
     if sql == "PRAGMA foreign_keys=ON" { return Plan.SetForeign; }
@@ -273,6 +275,8 @@ fn close(db: i64) {
 }
 
 fn parameters(p: Plan) -> i64 {
+    if p == Plan.KvList { return 5; }
+    if p == Plan.KvTuple { return 3; }
     if p == Plan.Saved || p == Plan.Point || p == Plan.Get { return 4; }
     if p == Plan.Reserve || p == Plan.Match { return 2; }
     if p == Plan.CacheRead || p == Plan.CacheDelete { return 2; }
@@ -292,113 +296,17 @@ fn parameter_slot(stmt: i64, index: i64) -> i64 {
     return i;
 }
 
-fn memory_version(c: Connection&, db: sqlite::Database) -> i64 {
-    var cur = sqlite::Cursor { db: db, .. };
-    var record = sqlite::Row {};
-    if sqlite::start(cur,7).len != 0 { return -1; }
-    var found: i64 = 0;
-    loop {
-        let more, err = sqlite::next(cur,record);
-        if err.len != 0 { return -1; }
-        if !more { return found; }
-        if !sqlite::valid_record(7,record.values[..],9223372036854775807,false) { return -1; }
-        var same = true;
-        for j in 3 {
-            let n = c.params[j].length;
-            if c.params[j].tag == 4 || n < 0 || sqlite::bytes(record,record.values[j]) != c.params[j].text[..n] {
-                same = false;
-                break;
-            }
-        }
-        if same {
-            if found != 0 { return -1; }
-            found = 1;
-            c.value = record.values[3].integer;
-        }
-    }
-}
-
-// DD opens an optimistic callback with a NULL-key version row followed
-// by at most five items in BINARY order. The fifth is a continuation
-// sentinel. Sort owned field descriptors, never slices of the scan cursor.
-fn project_memory(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
+fn project_saved(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
     out.offset = 0;
     out.used = 0;
     out.count = 0;
-    for i in parameters(c.plan) { if c.params[i].tag != 3 { return -1; } }
+    for i in 4 { if c.params[i].tag != 3 { return -1; } }
     let key = sqlite::Key { c.params[0].text[..c.params[0].length],
         c.params[1].text[..c.params[1].length], c.params[2].text[..c.params[2].length] };
     var row = sqlite::Row {};
-    if c.plan == Plan.Saved {
-        let hit = sqlite::memory_lookup(db,9,key,c.params[3].text[..c.params[3].length],row);
-        if hit != 1 { return hit; }
-        return if project(out,row,4) { 1 } else { -1 };
-    }
-    if sqlite::page(db,5)[0] != 13 || memory_version(c,db) < 0 { return -1; }
-    out.fields[0] = Field {};
-    out.fields[1] = Field { tag: 1,number: c.value, .. };
-    out.count = 2;
-    var cur = sqlite::Cursor { db: db, .. };
-    if sqlite::start(cur,5).len != 0 { return -1; }
-    loop {
-        let more,err = sqlite::next(cur,row);
-        if err.len != 0 { return -1; }
-        if !more { return 1; }
-        let v = row.values[..];
-        if !sqlite::valid_record(5,v,9223372036854775807,false) { return -1; }
-        if v[6].integer != 0 || sqlite::bytes(row,v[0]) != key.worker
-            || sqlite::bytes(row,v[1]) != key.binding || sqlite::bytes(row,v[2]) != key.key { continue; }
-        let item = sqlite::bytes(row,v[3]);
-        var pos = 2;
-        while pos < out.count {
-            let f = out.fields[pos];
-            let prior = field_data(out,f);
-            if item == prior { return -1; }
-            if sqlite::byte_less(item,prior) { break; }
-            pos += 2;
-        }
-        if pos >= 12 { continue; }
-        let value = if sqlite::bytes(row,v[4]).len > 4096 { -1 } else { 4 };
-        if !project(out,row,3) || !project(out,row,value) { return -1; }
-        let k = out.fields[out.count-2];
-        let data = out.fields[out.count-1];
-        out.count = min(out.count,12);
-        var dst = out.count-2;
-        while dst > pos {
-            out.fields[dst] = out.fields[dst-2];
-            out.fields[dst+1] = out.fields[dst-1];
-            dst -= 2;
-        }
-        out.fields[pos] = k;
-        out.fields[pos+1] = data;
-    }
-}
-
-// DD's follow-up get rechecks the revision in memory_items.
-// Both scalar subqueries must see the same pinned image, even if a
-// concurrent writer replaces the entity between version and item reads.
-fn point(c: Connection&, db: sqlite::Database) -> i64 {
-    c.blob_len = -1; // SQL NULL, distinct from an empty BLOB
-    let get = c.plan == Plan.Get;
-    if !get && memory_version(c,db) < 0 { return -1; }
-    for i in 4 {
-        if c.params[i].length < 0 || c.params[i].tag == 4 { return if get { 0 } else { 1 }; }
-    }
-    let key = sqlite::Key {
-        worker: c.params[0].text[..c.params[0].length],
-        binding: c.params[1].text[..c.params[1].length],
-        key: c.params[2].text[..c.params[2].length],
-    };
-    var row = sqlite::Row {};
-    let rc = sqlite::memory_lookup(db,5,key,c.params[3].text[..c.params[3].length],row);
-    if rc < 0 { return -1; }
-    if rc == 1 && row.values[6].integer == 0 {
-        let data = sqlite::bytes(row,row.values[4]);
-        if data.len > 4096 { return -1; }
-        c.blob_len = data.len;
-        copy_from(c.blob[..data.len],data);
-    } else if get { return 0; }
-    return 1;
+    let hit = sqlite::memory_lookup(db,9,key,c.params[3].text[..c.params[3].length],row);
+    if hit != 1 { return hit; }
+    return if project(out,row,4) { 1 } else { -1 };
 }
 
 // During first open a peer can publish a new schema between sampling
@@ -596,6 +504,10 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
         }
         return if c.value < 0 { -1 } else { 1 };
     }
+    if !cache && (c.plan == Plan.KvList || c.plan == Plan.KvTuple || c.plan == Plan.MemoryVersion
+        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Items) {
+        return indexed_read(c,w,results[c.slot]);
+    }
     if c.plan != (if cache { Plan.CacheRead } else { Plan.KvValue }) { return -1; }
     let arity = if cache { 2 } else { 3 };
     for i in arity {
@@ -638,7 +550,9 @@ fn read_window(c: Connection&) -> i64 {
 
 fn read(c: Connection&) -> i64 {
     var hint: u8[48] = [0;48];
-    if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || pager_linux::large_base(c.reader.db)
+    if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || c.plan == Plan.KvList || c.plan == Plan.KvTuple
+        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Items || c.plan == Plan.MemoryVersion
+        || pager_linux::large_base(c.reader.db)
         || (pager_linux::index_header(c.reader.region,hint[..]) && binary::u32le(hint[..],20) > sqlite::MAX_PAGER_PAGES) {
         return read_window(c);
     }
@@ -658,9 +572,9 @@ fn read(c: Connection&) -> i64 {
         if ddl || c.plan == Plan.Seed { c.changes = 0; return 0; }
         if c.target == sqlite::Target.Cache { return -1; }
     }
-    if c.plan == Plan.Items || c.plan == Plan.Saved {
+    if c.plan == Plan.Saved {
         if !sqlite::shard_layout(db) { return -1; }
-        return project_memory(c,db,results[c.slot]);
+        return project_saved(c,db,results[c.slot]);
     }
     if sqlite::control_layout(db) {
         if c.plan == Plan.Wal { return 1; }
@@ -670,8 +584,6 @@ fn read(c: Connection&) -> i64 {
     }
     if c.plan == Plan.CheckCatalog || projection_width(c.plan) != 0 { return -1; }
     if !sqlite::shard_layout(db) { return -1; }
-    if c.plan == Plan.Point || c.plan == Plan.Get { return point(c,db); }
-    if c.plan == Plan.MemoryVersion { return memory_version(c,db); }
     if maximum(c.plan) {
         let root = if c.plan == Plan.MaxKv { 3 } else if c.plan == Plan.MaxMemory { 5 } else { 7 };
         let col = if root == 3 { 6 } else if root == 5 { 7 } else { 3 };
@@ -763,4 +675,99 @@ fn bytes(i: i64, out: u8[:]) -> i64 {
         out[n-1-j] = a;
     }
     return n;
+}
+
+// The DD list statement treats the empty cursor as absent. Keep its
+// exact semantics. Prefix termination and the cross-shard merge are DD's.
+fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
+              exclusive: bool, limit: i64) -> i64 {
+    let memory = key.arity == 4;
+    let root = if memory { 5 } else { 3 };
+    var loc = pager_linux::Location { table: root, .. };
+    let hit = pager_linux::index_seek(w,key,loc);
+    if hit < 0 { return -1; }
+    var idx = sqlite::Row {};
+    var row = sqlite::Row {};
+    var emitted = 0;
+    var skip = exclusive && hit == 1;
+    // Bound visits even if a corrupt branch aliases an earlier subtree.
+    var remaining = w.pages*512;
+    while emitted < limit {
+        if remaining <= 0 { return -1; }
+        remaining -= 1;
+        let rc = pager_linux::next_key(w,loc.keys,key.arity,idx);
+        if rc < 0 { return -1; }
+        if rc == 0 { break; }
+        if skip { skip = false; continue; }
+        for i in (key.arity-1) {
+            if sqlite::bytes(idx,idx.values[i]) != key.parts[i] { return if out.count > 0 { 1 } else { 0 }; }
+        }
+        loc.id = idx.rowid;
+        if !pager_linux::table_seek(w,loc,false) || !pager_linux::window_row(w,loc.leaf,loc.slot,row)
+            || row.rowid != loc.id || !sqlite::valid_record(root,row.values[..],9223372036854775807,false) { return -1; }
+        for i in key.arity {
+            if sqlite::bytes(idx,idx.values[i]) != sqlite::bytes(row,row.values[i]) { return -1; }
+        }
+        if row.values[key.arity+2].integer != 0 { continue; }
+        if !project(out,row,key.arity-1) { return -1; }
+        if memory && !project(out,row,if sqlite::bytes(row,row.values[4]).len <= 4096 { 4 } else { -1 }) { return -1; }
+        emitted += 1;
+    }
+    return if out.count > 0 { 1 } else { 0 };
+}
+
+fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i64 {
+    out.offset = 0;
+    out.used = 0;
+    out.count = 0;
+    c.blob_len = -1;
+    c.value = 0;
+    for i in 3 {
+        if c.params[i].length < 0 || c.params[i].tag == 4 {
+            return if c.plan == Plan.Point { 1 } else { 0 };
+        }
+    }
+    var key = bound_key(c,false);
+    var row = sqlite::Row {};
+    if c.plan == Plan.KvList {
+        let limit = c.params[4].number;
+        if c.params[3].tag != 3 || c.params[4].tag != 1 || limit < 1 || limit > 1000 { return -1; }
+        let cursor = c.params[3].text[..c.params[3].length];
+        let after = cursor.len != 0 && !sqlite::byte_less(cursor,key.parts[2]);
+        if after { key.parts[2] = cursor; }
+        return range_rows(w,out,key,after,limit);
+    }
+    if c.plan == Plan.KvTuple {
+        var loc = pager_linux::Location {};
+        let rc = pager_linux::locate(w,key,loc,row);
+        if rc != 1 { return rc; }
+        for i in 3..6 { if !project(out,row,i) { return -1; } }
+        return 1;
+    }
+    if c.plan != Plan.Get {
+        var meta = pager_linux::Location { table: 7, .. };
+        let rc = pager_linux::locate(w,key,meta,row);
+        if rc < 0 { return -1; }
+        if rc == 1 { c.value = row.values[3].integer; }
+        if c.plan == Plan.MemoryVersion { return rc; }
+    }
+    key.arity = 4;
+    if c.plan == Plan.Items {
+        out.fields[0] = Field {};
+        out.fields[1] = Field { tag: 1, number: c.value, .. };
+        out.count = 2;
+        return range_rows(w,out,key,false,5);
+    }
+    if c.params[3].length < 0 || c.params[3].tag == 4 { return if c.plan == Plan.Get { 0 } else { 1 }; }
+    key.parts[3] = c.params[3].text[..c.params[3].length];
+    var item = pager_linux::Location { table: 5, .. };
+    let match_row = pager_linux::locate(w,key,item,row);
+    if match_row < 0 { return -1; }
+    if match_row == 1 && row.values[6].integer == 0 {
+        let data = sqlite::bytes(row,row.values[4]);
+        if data.len > 4096 { return -1; }
+        c.blob_len = data.len;
+        copy_from(c.blob[..data.len],data);
+    } else if c.plan == Plan.Get { return 0; }
+    return 1;
 }

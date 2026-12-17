@@ -184,7 +184,33 @@ fn startup(argv: u8[:][:]) {
     ddsql::allow_storage_init = true;
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
-    if op == "cache" { cache_trace(argv[3..]); }
+    if op == "list" {
+        assert(argv.len == 6);
+        for i in STATE_SHARDS { assert(ensure_state_shard(g_storage,i) > 0); }
+        let n,ok = parse_int(argv[5]);
+        var reply: u8[>..] = [];
+        write_stderr("measured\n");
+        assert(ok && state_kv_list_json(g_storage,"worker","binding",argv[3],n,argv[4],reply));
+        write_stdout(reply[..]);
+    }
+    else if op == "entity" {
+        assert(argv.len == 6);
+        let db = ensure_state_shard(g_storage,state_shard_index("worker","binding","entity"));
+        let prior,valid = parse_int(argv[5]);
+        assert(db > 0 && valid);
+        var version = prior;
+        var reply: u8[>..] = [];
+        write_stderr("measured\n");
+        if argv[3] == "point" {
+            assert(memory_point(db,true,"worker","binding","entity",argv[4],version,reply));
+        } else {
+            let kind: u8 = if argv[3] == "open" { 'r' } else { 'g' };
+            if !memory_items(db,"worker","binding","entity",kind,argv[4],version,reply) { exit(8); return; }
+        }
+        print(version);
+        write_stdout(reply[..]);
+    }
+    else if op == "cache" { cache_trace(argv[3..]); }
     else if op == "reject" {
         if argv.len != 4 || dd_db_open(argv[3]) >= 0 { abort("invalid path"); }
     } else {

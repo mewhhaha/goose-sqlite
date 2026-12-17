@@ -57,6 +57,8 @@ def stage_observer(src, app):
         definition(storage,"fn ctrl_load_active_deployments("),
         definition(storage,"fn memory_point("),
         definition(storage,"fn memory_items("),
+        definition(storage,"fn state_kv_get("),
+        section(storage,"struct KeySpan {","// --- Keyed Memory"),
         definition(storage,"fn storage_checkpoint_json("),
         definition(scheduler,"fn end_memory("),
         definition(scheduler,"fn memory_blocked("),
