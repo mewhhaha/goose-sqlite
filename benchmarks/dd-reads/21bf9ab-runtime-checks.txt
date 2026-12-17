@@ -1,0 +1,60 @@
+release main SQL owner SHA256 11509f0f252287d90b4576451e0f4eed2ca668656bdb42957d3d651bf7e2773c
+scripts/check.sh release gate counts offline=26 transaction=5 linux=16 kernel-oracle=2 reference=7 dd-candidate=17 dd-sql=15 dd-write=18 dd-observer=19 dd-checkpoint=13 dd-reuse=10 dd-survivor=14 dd-deploy=24 dd-provision=12 dd-storage=11 dd-bootstrap=11 dd-cache=21 dd-window=22 dd-grouped-kv=10 dd-scatter=1 dd-ranges=10 dd-split=11 dd-raw=9 dd-tree=10 dd-recycle=4 wal-copy=5 wal-reader=12 wal-append=3 wal-write=7 wal-recover=11 wal-checkpoint=6 wal-passive=8 wal-reset=6 wal-generation=9 wal-regions=12 wal-growth=17 total 414
+DD runtime SQL inventory (static) 62 shapes {'recognized': 62}
+77 sites, inventory SHA256 751b50780773b65b8b043a2b87bd2c016cbd12991fa64eddc944290c1e1b6c53
+Bound 22 DD SQL imports, 0 outside this build
+Unchanged registered DD server SHA256 61f587c6a6997aa353f0667bde418940f373598297f418e1acb0f87789e69688
+PASS ordinary DD expiry, lists, pinned undeploy, restart, rollback and stock reopen
+PASS Scriptw prefix callbacks registered 6
+PASS compact registered restart 1 two reads and integrity
+PASS default registered restart 1 two reads and integrity
+snapshot projected/JSON bytes 540000 571025 stock 200
+snapshot projected/JSON bytes 540000 571025 direct 500
+PASS ordinary fresh response after commit, pinned old reader, two WAL resets
+PASS v1 ordinary HTTP 200 1 frames, 4 reads, base pread, WAL pread and WAL mmap calls/bytes [896, 3670016, 504, 697536, 0, 0] first [768, 3145728, 1310, 1899824, 0, 0]
+PASS v1 ordinary HTTP 200 33 frames, 4 reads, base pread, WAL pread and WAL mmap calls/bytes [896, 3670016, 504, 826560, 168, 22020096] first [768, 3145728, 1310, 2226992, 426, 55836672]
+release trial SQL owner SHA256 7cfb5b7d9a1f3f7b03a51a7bfe3af3753572e8d2af1b96f2092b5d829c74cb51
+scripts/check.sh release gate counts offline=26 transaction=5 linux=16 kernel-oracle=2 reference=7 dd-candidate=17 dd-sql=15 dd-write=18 dd-observer=19 dd-checkpoint=13 dd-reuse=10 dd-survivor=14 dd-deploy=24 dd-provision=12 dd-storage=11 dd-bootstrap=11 dd-cache=21 dd-window=23 dd-grouped-kv=10 dd-scatter=1 dd-ranges=10 dd-split=11 dd-raw=9 dd-tree=10 dd-recycle=4 wal-copy=5 wal-reader=12 wal-append=3 wal-write=7 wal-recover=11 wal-checkpoint=6 wal-passive=8 wal-reset=6 wal-generation=9 wal-regions=12 wal-growth=17 total 415
+DD runtime SQL inventory (static) 62 shapes {'recognized': 62}
+77 sites, inventory SHA256 751b50780773b65b8b043a2b87bd2c016cbd12991fa64eddc944290c1e1b6c53
+Bound 22 DD SQL imports, 0 outside this build
+Unchanged registered DD server SHA256 24c75501c5e6e956226060b4c41d3dfc19eca9648575a74f21f51052332400f0
+PASS ordinary DD expiry, lists, pinned undeploy, restart, rollback and stock reopen
+PASS Scriptw prefix callbacks registered 6
+PASS compact registered restart 1 two reads and integrity
+PASS default registered restart 1 two reads and integrity
+snapshot projected/JSON bytes 540000 571025 stock 200
+snapshot projected/JSON bytes 540000 571025 direct 500
+PASS ordinary fresh response after commit, pinned old reader, two WAL resets
+PASS v1 ordinary HTTP 200 1 frames, 4 reads, base pread, WAL pread and WAL mmap calls/bytes [896, 3670016, 504, 697536, 0, 0] first [768, 3145728, 1310, 1899824, 0, 0]
+PASS v1 ordinary HTTP 200 33 frames, 4 reads, base pread, WAL pread and WAL mmap calls/bytes [896, 3670016, 504, 826560, 168, 22020096] first [768, 3145728, 1310, 2226992, 426, 55836672]
+fast main SQL owner SHA256 c3bfac433383ce859c4d8296a5230c53bb153f71edd16cb199f5ddcccd7e023a
+scripts/check.sh fast gate counts offline=26 transaction=5 linux=16 kernel-oracle=2 reference=7 dd-candidate=17 dd-sql=15 dd-write=18 dd-observer=19 dd-checkpoint=13 dd-reuse=10 dd-survivor=14 dd-deploy=24 dd-provision=12 dd-storage=11 dd-bootstrap=11 dd-cache=21 dd-window=22 dd-grouped-kv=10 dd-scatter=1 dd-ranges=10 dd-split=11 dd-raw=9 dd-tree=10 dd-recycle=4 wal-copy=5 wal-reader=12 wal-append=3 wal-write=7 wal-recover=11 wal-checkpoint=6 wal-passive=8 wal-reset=6 wal-generation=9 wal-regions=12 wal-growth=17 total 414
+DD runtime SQL inventory (static) 62 shapes {'recognized': 62}
+77 sites, inventory SHA256 751b50780773b65b8b043a2b87bd2c016cbd12991fa64eddc944290c1e1b6c53
+Bound 22 DD SQL imports, 0 outside this build
+Unchanged registered DD server SHA256 353649d9e922db874edefc865d5d7c70942f3782f090b2b9eb5a5b5bf86c3ad9
+PASS ordinary DD expiry, lists, pinned undeploy, restart, rollback and stock reopen
+PASS Scriptw prefix callbacks registered 6
+PASS compact registered restart 1 two reads and integrity
+PASS default registered restart 1 two reads and integrity
+snapshot projected/JSON bytes 540000 571025 stock 200
+snapshot projected/JSON bytes 540000 571025 direct 500
+PASS ordinary fresh response after commit, pinned old reader, two WAL resets
+PASS v1 ordinary HTTP 200 1 frames, 4 reads, base pread, WAL pread and WAL mmap calls/bytes [896, 3670016, 504, 697536, 0, 0] first [768, 3145728, 1310, 1899824, 0, 0]
+PASS v1 ordinary HTTP 200 33 frames, 4 reads, base pread, WAL pread and WAL mmap calls/bytes [896, 3670016, 504, 826560, 168, 22020096] first [768, 3145728, 1310, 2226992, 426, 55836672]
+fast trial SQL owner SHA256 5feff37db6f16d81ef9bc015c515d10d449f3610e7059a5429d3c79044ac8845
+scripts/check.sh fast gate counts offline=26 transaction=5 linux=16 kernel-oracle=2 reference=7 dd-candidate=17 dd-sql=15 dd-write=18 dd-observer=19 dd-checkpoint=13 dd-reuse=10 dd-survivor=14 dd-deploy=24 dd-provision=12 dd-storage=11 dd-bootstrap=11 dd-cache=21 dd-window=23 dd-grouped-kv=10 dd-scatter=1 dd-ranges=10 dd-split=11 dd-raw=9 dd-tree=10 dd-recycle=4 wal-copy=5 wal-reader=12 wal-append=3 wal-write=7 wal-recover=11 wal-checkpoint=6 wal-passive=8 wal-reset=6 wal-generation=9 wal-regions=12 wal-growth=17 total 415
+DD runtime SQL inventory (static) 62 shapes {'recognized': 62}
+77 sites, inventory SHA256 751b50780773b65b8b043a2b87bd2c016cbd12991fa64eddc944290c1e1b6c53
+Bound 22 DD SQL imports, 0 outside this build
+Unchanged registered DD server SHA256 a8f4969be5473cb5b44ce859650217caaf5433f3982abbbcb5e9092fcc6fa88c
+PASS ordinary DD expiry, lists, pinned undeploy, restart, rollback and stock reopen
+PASS Scriptw prefix callbacks registered 6
+PASS compact registered restart 1 two reads and integrity
+PASS default registered restart 1 two reads and integrity
+snapshot projected/JSON bytes 540000 571025 stock 200
+snapshot projected/JSON bytes 540000 571025 direct 500
+PASS ordinary fresh response after commit, pinned old reader, two WAL resets
+PASS v1 ordinary HTTP 200 1 frames, 4 reads, base pread, WAL pread and WAL mmap calls/bytes [896, 3670016, 504, 697536, 0, 0] first [768, 3145728, 1310, 1899824, 0, 0]
+PASS v1 ordinary HTTP 200 33 frames, 4 reads, base pread, WAL pread and WAL mmap calls/bytes [896, 3670016, 504, 826560, 168, 22020096] first [768, 3145728, 1310, 2226992, 426, 55836672]
