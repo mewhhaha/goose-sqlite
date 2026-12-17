@@ -5,6 +5,7 @@ import unittest
 
 REQUIRED = {
     "dd-reuse": ("dd_reuse", {"TestRestart": "tail reset refuse cuts window append cycles restart_cuts sync regions"}),
+    "dd-survivor": ("dd_survivor", {"TestSurvivor": "append zero busy repeat damage io"}),
     "dd-split": ("dd_split", {"TestSplit": "compact window bad_compact bad_window snapshot snapshot_limit"}),
     "dd-tree": ("dd_tree", {"TestTree": "rowid index limit kv over promoted split_cuts merge_cuts floor_cuts growth_io"}),
     "dd-ranges": ("dd_ranges", {"TestRanges": "reads generation damage bounds busy cancel"}),

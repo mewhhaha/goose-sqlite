@@ -216,7 +216,7 @@ fn unfinished_append(log: const u8[:], pages: i64, mx: i64, target: sqlite::Targ
     return unfinished_cells(log[32+mx*sqlite::FRAME_SIZE..],log[16..24],pages,target,false);
 }
 
-fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: sqlite::Target, window: bool) -> bool {
+fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: sqlite::Target, window: bool, allow_commit: bool = false) -> bool {
     let count = (tail.len+sqlite::FRAME_SIZE-1)/sqlite::FRAME_SIZE;
     let limit = if window { WINDOW_LIMIT } else { sqlite::MAX_PAGER_PAGES };
     if count < 1 || count > sqlite::MAX_PAGER_PAGES { return false; }
@@ -242,10 +242,11 @@ fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: s
         if target == sqlite::Target.Shard && n >= 5 && n <= 12 { return false; }
         seen[n-1] = 1;
         extent = max(extent,n);
-        // Only the final, incomplete page-one frame may name a commit.
+        // A live TRUNCATE may see a complete but unpublished commit.
+        // Cold recovery must never discard a complete page-one frame.
         var expected: u8[4] = [0;4];
         if n == 1 {
-            if frame.len == sqlite::FRAME_SIZE { return false; }
+            if i+1 != count || (frame.len == sqlite::FRAME_SIZE && !allow_commit) { return false; }
             sqlite::put32(expected[..],0,extent);
         }
         if frame[4..min(8,frame.len)] != expected[..min(4,frame.len-4)] { return false; }

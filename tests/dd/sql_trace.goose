@@ -632,6 +632,14 @@ fn observer_trace(path: const u8[:]) {
         }
         else if op == "pinned" { rc = sql_number(stmt,0); }
         else if op == "unpin" { sql_finish(stmt); }
+        else if op == "evidence" {
+            let prior = ddsql::Revision { 12,12,"last\0","text" };
+            let next = ddsql::Revision { 17,17,"last\0","text" };
+            let key = sqlite::Key { "w","b","73" };
+            let ev = ddsql::reconcile(db,key,prior,next);
+            rc = if ev == ddsql::Evidence.Unavailable { -1 } else if ev == ddsql::Evidence.Prior { 12 }
+                else if ev == ddsql::Evidence.Published { 17 } else { 0 };
+        }
         else if op == "checkpoint" { rc = dd_db_checkpoint(db); }
         else if op == "checkpoint-all" {
             var data: u8[>..] = [];

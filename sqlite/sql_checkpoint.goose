@@ -46,11 +46,21 @@ fn attempt_reset<S>(c: Connection&, hook: S&) -> sqlite::Outcome {
     var result = sqlite::Outcome.Rejected;
     if names_match(c) && pager_linux::index_header(c.reader.region,c.reader.header[..]) {
         let mx: i64 = binary::u32le(c.reader.header[..],16);
-        let first = if linux::load_acquire(c.reader.region,96) == mx { 1 } else { 0 };
+        let extent = if mx == 0 { pager_linux::empty_extent(c.reader) }
+            else { pager_linux::append_extent(c.reader,mx) >= 0 };
+        let first = if extent && linux::load_acquire(c.reader.region,96) == mx { 1 } else { 0 };
         let start = pager_linux::WAL_READ + first;
         let lock = linux::lock_exclusive(c.reader.shm,start,5-first);
         if lock == 0 {
-            result = pager_linux::backfill_and_reset(c.reader,hook,c.target);
+            if extent {
+                result = pager_linux::backfill_and_reset(c.reader,hook,c.target);
+            } else if c.target == sqlite::Target.None || c.target == sqlite::Target.Shard {
+                result = pager_linux::settle_shard(c.reader,mx,hook);
+                if result == sqlite::Outcome.Recovered {
+                    result = pager_linux::backfill_and_reset(c.reader,hook,c.target);
+                    if result == sqlite::Outcome.Rejected { result = sqlite::Outcome.Uncertain; }
+                }
+            }
             if linux::unlock(c.reader.shm,start,5-first) != 0 { result = sqlite::Outcome.Uncertain; }
         } else { result = pager_linux::lock_status(lock); }
     }

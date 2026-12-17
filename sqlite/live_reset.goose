@@ -151,3 +151,76 @@ fn reset_window<S>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&)
     copy_from(check.region[..48],r.header[..]);
     return finish_reset(r,check.region[..],observer,true);
 }
+
+// Valid double headers define the live snapshot, even after a writer
+// synced more frames. Only an explicit TRUNCATE holding WRITE, CKPT,
+// RECOVER and all five reader bytes may retire this single DD suffix.
+// No inference about the interrupted request or its acknowledgment.
+fn settle_shard<S>(r: WalReader&, mx: i64, observer: S&) -> sqlite::Outcome {
+    var info = linux::FileStat {};
+    if !r.may_backfill || r.pinned || r.slot >= 0 || !consistent(r,mx)
+        || linux::stat(r.log,info) != 0 || info.size > sqlite::LIVE_WAL_LIMIT { return sqlite::Outcome.Rejected; }
+    let length = generation_extent(r.log,info.size);
+    let prior = linux::load_acquire(r.region,96);
+    let attempted = linux::load_acquire(r.region,128);
+    let start = 32+mx*sqlite::FRAME_SIZE;
+    if length < start || prior < 0 || attempted < prior || attempted > mx { return sqlite::Outcome.Rejected; }
+    var w = Window { db: r.db, wal: r.log, .. };
+    if !scan_window(w,mx,r.header[..]) || !window_catalog(w,sqlite::Target.Shard)
+        || !admit_memory(w) || window_floor(w) < 0 { return sqlite::Outcome.Rejected; }
+    if mx > 0 {
+        var word: u8[4] = [0;4];
+        if !map_index(r,w.region.len,false,observer) || !prefix_matches(r,w.region[..],mx)
+            || !verify_base(w,prior) || (prior > 0 && (!read_exact(r.log,36+(prior-1)*sqlite::FRAME_SIZE,word[..])
+            || binary::u32be(word[..],0) == 0)) { return sqlite::Outcome.Rejected; }
+    }
+    if !recognized_suffix(w,r.header[..],length) || !consistent(r,mx) { return sqlite::Outcome.Rejected; }
+    // Sync the authoritative base and prefix before reducing the extent.
+    // A kill after truncate leaves an ordinary live prefix with at most
+    // obsolete hash entries, which the subsequent TRUNCATE can ignore.
+    if linux::sync(r.log) != 0 || linux::sync(r.db) != 0 { return sqlite::Outcome.Failed; }
+    observer.phase("resolved",0);
+    let keep = if mx == 0 { 0 } else { start };
+    if linux::truncate(r.log,keep) != 0 { return sqlite::Outcome.Uncertain; }
+    observer.phase("shortened",0);
+    if linux::sync(r.log) != 0 || !consistent(r,mx) { return sqlite::Outcome.Uncertain; }
+    observer.phase("settled",0);
+    return sqlite::Outcome.Recovered;
+}
+
+fn recognized_suffix(w: Window&, header: const u8[:], length: i64) -> bool {
+    let start = 32+w.mx*sqlite::FRAME_SIZE;
+    if w.mx == 0 {
+        var boundary = sqlite::WalBoundary {};
+        if !read_exact(w.wal,0,w.head[..]) || sqlite::scan_wal(w.head[..],boundary).len != 0
+            || boundary.width != 4096 { return false; }
+        // A restart can stop after publishing zero but before replacing
+        // the previous WAL header. Require exact prior backfill in this case.
+        let old: i64 = binary::u32be(w.head[..],16);
+        let next: i64 = binary::u32be(header,32);
+        if next == (old+1)%4294967296 && length > 32 {
+            var prev = Window { db: w.db, wal: w.wal, .. };
+            return (length-32)%sqlite::FRAME_SIZE == 0 && scan_window(prev,(length-32)/sqlite::FRAME_SIZE,"")
+                && prev.pages == w.pages && prev.region[20..32] == header[20..32] && verify_base(prev,prev.mx);
+        }
+        if binary::u32be(w.head[..],12) != 0 && w.head[16..24] != header[32..40] { return false; }
+        w.a = binary::u32be(w.head[..],24);
+        w.b = binary::u32be(w.head[..],28);
+        if length == 32 { return true; }
+    }
+    let size = length-start;
+    if size < 24 || size > sqlite::WINDOW_DIRTY*sqlite::FRAME_SIZE
+        || (size%sqlite::FRAME_SIZE != 0 && size%sqlite::FRAME_SIZE != 24) { return false; }
+    var tail: u8[>..] = [];
+    tail.resize(size,0);
+    if !read_exact(w.wal,start,tail[..])
+        || !unfinished_cells(tail[..],w.head[16..24],w.pages,sqlite::Target.Shard,true,true) { return false; }
+    var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };
+    for i in (size/sqlite::FRAME_SIZE) {
+        let frame = tail[i*sqlite::FRAME_SIZE..(i+1)*sqlite::FRAME_SIZE];
+        sqlite::accumulate(sum,frame[..8]);
+        sqlite::accumulate(sum,frame[24..]);
+        if !sqlite::matches_sum(sum,frame,16) { return false; }
+    }
+    return true;
+}
