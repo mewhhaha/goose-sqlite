@@ -181,7 +181,9 @@ fn read_query<S>(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: C
         let size = min(1048576,((32+mx*sqlite::FRAME_SIZE)/4096-1)*4096);
         if linux::map_shared(w.wal,4096,size,false,region) == 0 { mapped = size; }
     }
-    let ok = scan_pages(w,mx,r.header[..],region,mapped,reader,retain_directory);
+    // Only the mapped path uses the compact lookup. Keep the existing
+    // private directory for short WALs, map failures and retained marks.
+    let ok = scan_pages(w,mx,r.header[..],region,mapped,reader,retain_directory || mapped == 0);
     if mapped != 0 && linux::unmap(region) != 0 { return false; }
     return ok && verify_catalog(w,kind,proof,reader);
 }

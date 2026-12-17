@@ -1618,7 +1618,11 @@ slow first requests at one frame. Do not infer a worst-case bound.
 
 After acquiring the same reader and checkpoint guards, validate the
 whole committed prefix with the existing header, salt, checksum, page,
-commit and growth checks. An ordinary query allocates just the first
+commit and growth checks. Only an ordinary read with a successful WAL
+mapping (at least eight frames) uses the compact lookup. Short WALs
+and failed mapping attempts keep the original full region path. The
+[all-length experiment](LOOKUP_COSTS.md) did not establish short-WAL
+tail non-regression. A mapped ordinary read allocates just the first
 136 bytes of private index metadata for header reconstruction. It uses
 the existing bounded list of absolute (page, frame) pairs for lookup.
 At most 12,254 pairs of 8 bytes are live before compaction. Adjacent
@@ -1637,7 +1641,9 @@ unchanged.
 
 `dd-ranges.test_lookup` compares the two private representations under
 one pin and independently derives the latest page map from stock bytes
-at 0, 1, 33, 4062, 4063, 8158, 8159 and 12254 frames. It exercises
+at 0, 1, 7, 8, 33, 4062, 4063, 8158, 8159 and 12254 frames. Require
+all private index bytes to match at zero, one and seven frames and
+when the first eight-frame map gets injected ENOMEM. It exercises
 scattered and repeated writes, old readers, passive backfill, obsolete
 frame damage across both boundaries, TRUNCATE, a new generation,
 stock point results and integrity. Existing range and bootstrap tests

@@ -360,10 +360,22 @@ class TestRanges(unittest.TestCase):
             total=db.execute("PRAGMA page_count").fetchone()[0]
             if count:
                 self.assertEqual(pages,total)
-            result=subprocess.run(cmd,cwd=self.root,env={},capture_output=True,timeout=30)
+            log=self.root/"lookup.trace"
+            trace=["strace","-qq","-yy","-e","trace=mmap","-o",log] if count==8 else []
+            result=subprocess.run([*trace,*cmd],cwd=self.root,env={},capture_output=True,timeout=30)
             self.assertEqual((result.returncode,result.stderr),(0,b""))
             expected=[count,total]+[v for pair in sorted(latest.items()) for v in pair]
             self.assertEqual(list(map(int,result.stdout.split())),expected)
+            if trace:
+                maps=[s for s in log.read_text().splitlines() if s.startswith("mmap(")]
+                first=next(i for i,s in enumerate(maps,1) if f"<{self.wal}>" in s)
+                fault=["-e",f"inject=mmap:error=ENOMEM:when={first}"]
+                fallback=[v if v!="lookup" else "lookup-fallback" for v in cmd]
+                retry=subprocess.run([*trace,*fault,*fallback],cwd=self.root,env={},
+                                     capture_output=True,timeout=30)
+                self.assertEqual((retry.returncode,retry.stderr,retry.stdout),(0,b"",result.stdout))
+                injected,=[s for s in log.read_text().splitlines() if "INJECTED" in s]
+                self.assertIn(f"<{self.wal}>",injected)
             self.assertEqual(self.invoke(*self.point),self.stock_point(db))
         verify(0)
         rng=random.Random(4062)
@@ -375,7 +387,7 @@ class TestRanges(unittest.TestCase):
                 db.execute("UPDATE worker_kv SET value=? WHERE rowid=?",(i.to_bytes(151,'big'),k))
         last=0
         with closing(sqlite3.connect(self.path,isolation_level=None)) as old:
-            for n in (1,33,4062,4063,8158,8159,12254):
+            for n in (1,7,8,33,4062,4063,8158,8159,12254):
                 fill(last,n)
                 last=n
                 if n==1:

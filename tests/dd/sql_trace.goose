@@ -126,7 +126,7 @@ fn errors(db: i64) {
 
 // Compare both projections under one stock-compatible mark. The caller
 // independently reconstructs the last frame for each page from stock WAL.
-fn lookup_trace(c: ddsql::Connection&) {
+fn lookup_trace(c: ddsql::Connection&, fallback: bool) {
     assert(ddsql::statement_pin(c) == pager_linux::Pin.Pinned);
     c.reader.pinned = true;
     let guarded = c.reader.slot != 0;
@@ -136,8 +136,10 @@ fn lookup_trace(c: ddsql::Connection&) {
     var reader = ddsql::WordChecksum {};
     assert(pager_linux::read_query(a,c.reader,c.target,c.catalog,reader,false));
     assert(pager_linux::read_query(b,c.reader,c.target,c.catalog,reader,true));
-    assert(a.region.len == sqlite::DIRECTORY_START && b.region.len == sqlite::index_bytes(b.mx));
-    assert(a.mx == b.mx && a.pages == b.pages && a.region[..] == b.region[..sqlite::DIRECTORY_START]);
+    assert(b.region.len == sqlite::index_bytes(b.mx));
+    if fallback || a.mx < 8 { assert(a.region[..] == b.region[..]); }
+    else { assert(a.region.len == sqlite::DIRECTORY_START); }
+    assert(a.mx == b.mx && a.pages == b.pages && a.region[..sqlite::DIRECTORY_START] == b.region[..sqlite::DIRECTORY_START]);
     assert(a.latest[..] == b.latest[..] && a.latest.len <= a.mx);
     print(a.mx);
     print(a.pages);
@@ -488,10 +490,10 @@ fn startup(argv: u8[:][:]) {
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
     if op == "unit" { unit_trace(argv[3]); return; }
-    if op == "lookup" {
+    if op == "lookup" || op == "lookup-fallback" {
         let db = ddsql::open(argv[3]);
         assert(db > 0);
-        lookup_trace(ddsql::pool[ddsql::owner(db)]);
+        lookup_trace(ddsql::pool[ddsql::owner(db)],op == "lookup-fallback");
         ddsql::close(db);
         return;
     }
