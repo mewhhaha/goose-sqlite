@@ -27,6 +27,17 @@ fn main() {
         publish_group(result, rows[..]);
         return;
     }
+    if argv.len == 2 && (argv[1] == "kv-spill" || argv[1] == "kv-drop"
+        || argv[1] == "cache-spill" || argv[1] == "cache-drop") {
+        var body: u8[>..] = [];
+        body.resize(12288,'Z');
+        let ok = if argv[1] == "kv-spill" { state_kv_put(st,"w","b","k",body[..],"raw") }
+            else if argv[1] == "kv-drop" { state_kv_delete(st,"w","b","k") }
+            else if argv[1] == "cache-spill" { cache_put(st,"ns","spill",200,"{}",body[..],"",0) }
+            else { cache_delete(st,"ns","spill") };
+        if !ok { exit(7); }
+        return;
+    }
     if argv.len == 2 && argv[1] == "expire" {
         var body: u8[>..] = [];
         if cache_get_json(st, "ns", "old", body) != 0 || body.len != 0 { abort("expected miss"); }

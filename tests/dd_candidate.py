@@ -9,6 +9,7 @@ import subprocess
 import unittest
 
 import dd_oracle as oracle
+from freelist import audit
 
 
 class CandidateContract(unittest.TestCase):
@@ -347,6 +348,69 @@ class CandidateContract(unittest.TestCase):
             self.assertEqual(dest.execute("PRAGMA integrity_check").fetchone(), ("ok",))
         self.assertEqual(path.stat().st_size, 12288)
         return path
+
+    def test_overflow_recovery(self):
+        # Identical caller for an initial extension, eviction and reuse.
+        # At each cut let either stock or Goose own the first recovery.
+        cmd = [oracle.ROOT/"out/state-candidate","--allow-files",".","--"]
+        trace = self.root/"spill.trace"
+        for cache,path in ((False,self.snapshot()),(True,self.cache_copy())):
+            roots = 3 if cache else 12
+            journal = path.with_suffix(".db-journal")
+            check = "expire" if cache else "read"
+            for step in ("fill","evict","reuse"):
+                action = ("cache-" if cache else "kv-")+("drop" if step=="evict" else "spill")
+                old = path.read_bytes()
+                p = subprocess.run(["strace","-qq","-o",trace,"-e","trace=pwrite64,fsync,unlinkat",*cmd,action],
+                                   cwd=path.parent,capture_output=True,timeout=10)
+                self.assertEqual((p.returncode,p.stdout,p.stderr),(0,b"",b""))
+                new = path.read_bytes()
+                self.assertEqual(len(new),(roots+3)*4096)
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual(audit(self,db),(roots+3,set(range(roots+1,roots+4)) if step=="evict" else set()))
+                    if cache:
+                        rows = db.execute("SELECT rowid,body FROM cache_entries ORDER BY rowid").fetchall()
+                        self.assertEqual(rows,[(1,b"body")]+([] if step=="evict" else [(2,b"Z"*12288)]))
+                    else:
+                        row = db.execute("SELECT rowid,value,deleted,version FROM worker_kv WHERE key='k'").fetchone()
+                        self.assertEqual(row,(1,b"" if step=="evict" else b"Z"*12288,int(step=="evict"),
+                                              {"fill":5,"evict":6,"reuse":7}[step]))
+                ops = [line.split("(")[0] for line in trace.read_text().splitlines()]
+                self.assertEqual((ops.count("fsync"),ops.count("unlinkat")),(5,1))
+                writes = ops.count("pwrite64")
+                sync = [i for i,op in enumerate(ops) if op=="fsync"]
+                preimages = ops[:sync[2]].count("pwrite64")
+                self.assertEqual(writes-preimages,4 if step=="evict" else 6)
+                cuts = [("pwrite64",i) for i in range(preimages+1,writes+1)]
+                cuts += [("fsync",4),("unlinkat",1),("fsync",5)]
+                for syscall,n in cuts:
+                    for recover in ("goose","stock"):
+                        with self.subTest(cache=cache,step=step,syscall=syscall,n=n,recover=recover):
+                            path.write_bytes(old)
+                            fault = f"inject={syscall}:signal=SIGKILL:when={n}"
+                            p = subprocess.run(["strace","-qq","-e",fault,*cmd,action],
+                                               cwd=path.parent,capture_output=True,timeout=10)
+                            self.assertEqual((p.returncode,p.stdout),(-9,b""))
+                            self.assertIn(b"SIGKILL",p.stderr)
+                            committed = syscall=="fsync" and n==5
+                            self.assertEqual(journal.exists(),not committed)
+                            if recover=="goose":
+                                subprocess.run([*cmd,check],cwd=path.parent,check=True,capture_output=True,timeout=10)
+                                self.assertFalse(journal.exists())
+                            with closing(sqlite3.connect(path)) as db:
+                                audit(self,db)
+                            self.assertFalse(journal.exists())
+                            if committed:
+                                # Cache timestamp is supplied by the live DD caller.
+                                if cache:
+                                    with closing(sqlite3.connect(path)) as db:
+                                        self.assertEqual(db.execute("SELECT body FROM cache_entries WHERE cache_key='spill'").fetchall(),
+                                                         [] if step=="evict" else [(b"Z"*12288,)])
+                                else:
+                                    self.assertEqual(path.read_bytes(),new)
+                            else:
+                                self.assertEqual(path.read_bytes(),old)
+                path.write_bytes(new)
 
     def test_cache_cut(self):
         path = self.cache_copy()
