@@ -157,10 +157,15 @@ fn empty_extent(r: const WalReader&) -> bool {
         && linux::stat(r.log,info) == 0 && info.size == 0;
 }
 
-fn clear_generation(r: const WalReader&) -> bool {
+fn clear_generation<S>(r: const WalReader&,observer: S&) -> bool {
     // WRITE excludes other publishers. No frame is visible at mxFrame=0.
+    for slot in 1..5 {
+        let mark = linux::load_acquire(r.region,100+4*slot);
+        if mark != 0 && mark != 0xffffffff { return false; }
+    }
     for i in 34..8192 {
         if !publish_word(r,i*4,0) { return false; }
+        if i == 4095 { observer.phase("directory",0); }
     }
     linux::shared_barrier();
     return true;
@@ -185,7 +190,7 @@ fn begin_generation<S>(r: const WalReader&, dir: const linux::Directory&, expect
     let readers = linux::lock_exclusive(r.shm,WAL_READ+1,4);
     if linux::lock_busy(readers) { return sqlite::Outcome.Busy; }
     if readers != 0 { return sqlite::Outcome.Failed; }
-    let cleared = confirm_slot(r) && clear_generation(r);
+    let cleared = confirm_slot(r) && clear_generation(r,observer);
     if linux::unlock(r.shm,WAL_READ+1,4) != 0 || !cleared { return sqlite::Outcome.Failed; }
     observer.phase("locked",0);
     let n,rc = linux::write_at(r.log,0,prefix[..]);

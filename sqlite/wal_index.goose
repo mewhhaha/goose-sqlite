@@ -55,44 +55,55 @@ fn index_entry(buf: u8[:], addr: FrameAddress, page: i64) -> i64 {
 fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
                  region: u8[>..]&) -> const u8[:] {
     if region.len != 0 || log.len > REGION_WAL_LIMIT { return "expected one WAL region"; }
-    // After a completed TRUNCATE, stock first-open recovery initializes
-    // an empty native index with no encoded page geometry and no marks.
-    if log.len == 0 {
+    var end = WalBoundary {};
+    if log.len <= 32 {
+        // No complete frame can exist. Require a self-contained base.
+        // Recognize a torn prefix of our generation header, including
+        // any checksum bytes already persisted, without accepting junk.
         let db,err = parse_header(base,true);
         if err.len != 0 || db.page_size != 4096 || image.len != 0 { return "invalid empty WAL base"; }
-        region.resize(REGION_BYTES,0);
-        native32(region[..],0,3007000);
-        region[12] = 1;
-        seal_header(region[..48]);
-        copy_from(region[48..96],region[..48]);
-        for i in 1..5 { native32(region[..],100+i*4,0xffffffff); }
+        if log.len == 32 {
+            if scan_wal(log,end).len != 0 || end.width != 4096 { return "invalid generation header"; }
+        } else if log.len > 0 {
+            var check: u8[32] = [0; 32];
+            var salts: u8[8] = [0; 8];
+            if log.len > 16 {
+                let n = min(8,log.len-16);
+                copy_from(salts[..n],log[16..16+n]);
+            }
+            generation_header(check[..],salts[..]);
+            if check[..log.len] != log { return "unrecognized partial WAL header"; }
+        }
         image.append(base);
-        return "";
+    } else {
+        let issue = wal_snapshot(base,log,image,end,true);
+        if issue.len != 0 { return issue; }
+        if end.width != 4096 { return "unsupported WAL geometry"; }
     }
-    var end = WalBoundary {};
-    let issue = wal_snapshot(base,log,image,end,true);
-    if issue.len != 0 { return issue; }
-    if end.width != 4096 || end.commit == 0 { return "no supported WAL commit"; }
     region.resize(REGION_BYTES,0);
     let h = region[..48];
-    let last = 32+(end.commit-1)*FRAME_SIZE;
     native32(h,0,3007000);
     h[12] = 1;
-    h[13] = log[3] & 1;
-    h[15] = 16; // native u16 page size 4096
-    native32(h,16,end.commit);
-    native32(h,20,end.pages);
-    native32(h,24,binary::u32be(log,last+16));
-    native32(h,28,binary::u32be(log,last+20));
-    copy_from(h[32..40],log[16..24]);
+    if log.len > 32 {
+        h[13] = log[3] & 1;
+        copy_from(h[32..40],log[16..24]);
+    }
+    if end.commit > 0 {
+        let last = 32+(end.commit-1)*FRAME_SIZE;
+        h[15] = 16; // native u16 page size 4096
+        native32(h,16,end.commit);
+        native32(h,20,end.pages);
+        native32(h,24,binary::u32be(log,last+16));
+        native32(h,28,binary::u32be(log,last+20));
+    }
     seal_header(h);
     copy_from(region[48..96],h);
     // Unknown checkpoint progress. Attempted can be as high as the last
     // commit, but zero pages are known to have been copied and synced.
-    native32(region[..],104,end.commit);
+    native32(region[..],104,if end.commit > 0 { end.commit } else { 0xffffffff });
     for i in 2..5 { native32(region[..],100+i*4,0xffffffff); }
     native32(region[..],128,end.commit);
-    if !build_lookup(log,end.frames,region[..]) { return "index insertion failed"; }
+    if end.frames > 0 && !build_lookup(log,end.frames,region[..]) { return "index insertion failed"; }
     return "";
 }
 

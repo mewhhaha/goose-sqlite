@@ -4,6 +4,7 @@ from pathlib import Path
 import fcntl
 import select
 import time
+import sys
 import sqlite3
 import struct
 import subprocess
@@ -149,6 +150,57 @@ class Cold(Fixture):
         p.kill()
         self.assertEqual(p.communicate(timeout=5),(b"",b""))
         self.assertEqual(p.returncode,-9)
+
+    def owner(self, name, truncate=False):
+        # Recover a new fixture using stock alone. Keep the original transaction
+        # open in a separate process so no cleanup checkpoint runs after a kill.
+        self.path = self.ref.root/(name+".db")
+        self.wal = self.path.with_suffix(".db-wal")
+        self.shm = self.path.with_suffix(".db-shm")
+        self.path.write_bytes(self.base)
+        self.wal.write_bytes(self.prefix)
+        program = """
+import sqlite3,sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.executescript('PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;')
+if sys.argv[2] == 'truncate':
+    assert db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone() == (0,0,0)
+db.execute('BEGIN')
+while True:
+    floor = db.execute('SELECT version FROM state_floor').fetchone()[0]
+    count = db.execute("SELECT count(*) FROM worker_kv WHERE key='73'").fetchone()[0]
+    ok = db.execute('PRAGMA integrity_check').fetchone()[0]
+    print(floor,count,ok,flush=True)
+    if not sys.stdin.readline():
+        break
+"""
+        p = subprocess.Popen([sys.executable,"-B","-c",program,self.path,"truncate" if truncate else "append"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def cleanup():
+            if p.poll() is None:
+                p.kill()
+            p.communicate(timeout=5)
+        self.addCleanup(cleanup)
+        self.check_old(p)
+        return p
+
+    def check_old(self,p):
+        self.assertTrue(select.select([p.stdout],[],[],5)[0])
+        self.assertEqual(p.stdout.readline(),b"4 0 ok\n")
+
+    def restart(self,p,expected):
+        p.stdin.write(b"read\n")
+        p.stdin.flush()
+        self.check_old(p)
+        p.kill()
+        self.assertEqual(p.communicate(timeout=5),(b"",b""))
+        self.assertTrue(self.shm.exists())
+        with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
+            self.assertEqual(state(db),expected)
+            db.execute("UPDATE state_floor SET version=8")
+            self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(state(db),{**expected,"state_floor":[(1,1,8)]})
 
     def waiter(self):
         # The unix VFS retries the DMS protocol independently of busy_timeout.

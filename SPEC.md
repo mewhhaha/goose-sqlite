@@ -75,8 +75,8 @@ The independent `./scripts/check.sh replacement` gate exits **2 (blocked)**. It 
 
 | Profile | goosew ms | wtime-aot ms | Scan 4,001 rows ms | Create 100 rows ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fast | 35.089 | 28.428 | 6.835 | 0.361 | 157,793 / 381,176 |
-| Release | 41.718 | 39.395 | 7.368 | 0.475 | 212,936 / 504,920 |
+| Fast | 44.003 | 29.012 | 6.929 | 0.375 | 157,793 / 381,176 |
+| Release | 39.073 | 35.212 | 7.237 | 0.383 | 212,936 / 504,920 |
 
 The scan uses the 588,288-byte test fixture and checks 4,001 output lines (782,826 bytes here). Creation uses 100 ascending keys, five-byte labels and two-byte blobs, producing 8,192 bytes. These figures include serialization and are independent of the DD reference process.
 
@@ -159,8 +159,8 @@ Both profiles require binutils readelf and [state_metrics.py](tests/state_metric
 
 | Linux x86-64 sample | Cold build ms | KV put ms | Memory trace ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Fast | 1775.844 | 3.326 | 7.405 | 336,214 / 1,071,796 |
-| Release | 2126.155 | 3.338 | 7.435 | 538,115 / 1,669,668 |
+| Fast | 1825.182 | 3.325 | 7.445 | 336,214 / 1,071,796 |
+| Release | 2027.107 | 3.336 | 7.418 | 538,115 / 1,669,668 |
 
 These shared-machine measurements do not establish sustained throughput, tail latency or performance on physical disks.
 
@@ -306,7 +306,7 @@ Both direct profiles run `tests/gate.py wal-recover`. [The recovery scanner](sql
 
 - **test_boundaries** truncates each header and payload in both checksum orders, including complete but uncommitted frames.
 - **test_malformed** damages a stock WAL followed by another commit, including checksum-correct zero page numbers. No later transaction may become visible.
-- **test_reject** requires no result for incomplete or damaged WAL headers, no commits or physical region overflow.
+- **test_reject** requires no result for a damaged WAL header, a header alone or partial header paired with an incomplete base, or physical region overflow.
 
 ## Exclusive first-owner recovery · partial B2, B5 and B6
 
@@ -320,7 +320,7 @@ Both direct profiles run `tests/gate.py wal-recover`. [The recovery scanner](sql
 - **test_interrupt** kills the owner at eight phases from lock acquisition through both header copies. Alternate Goose and stock recovery. Trace the stock writer encountering the exclusive DMS before killing the owner. Require the latest whole revision and integrity.
 - **test_writer_crash** interrupts the actual direct-AOT WAL writer at eight write, sync and publication boundaries. Require Busy while the original lease exists, then kill that owner. Compare the Goose restart with detached stock recovery before admitting a new stock writer.
 
-This is explicit first-owner recovery. A zero-length WAL after TRUNCATE permits a validated base and an empty native index. A missing WAL, a nonempty generation with no commits, multiple regions, existing owners, file replacement and network filesystems are outside the contract. No repair of a live stale index, tail truncation, automatic takeover, final-close unlink or DD worker integration. A dirty tail remains in place. Goose append still requires an exact committed end.
+This is explicit first-owner recovery. A zero-length WAL after TRUNCATE permits a validated base and an empty native index. See the first-commit gate for interrupted headers and uncommitted generations. A missing WAL, multiple regions, existing owners, file replacement and network filesystems are outside the contract. No repair of a live stale index, tail truncation, automatic takeover, final-close unlink or DD worker integration. A dirty tail remains in place. Goose append still requires an exact committed end or a zero-length WAL.
 
 ## Quiescent checkpoint · partial B2, B5 and B6
 
@@ -370,11 +370,23 @@ A first owner can recover an existing zero-length WAL from a valid same-format b
 
 Both profiles require [TestScan.test_regions](tests/wal_recover.py) under `wal-recover`. Stock creates 8180 frames and three 32 KiB regions with different pages on each side of the 4062/4063 and 8158/8159 boundaries. On an immutable WAL copy the direct-AOT driver builds the complete page directory and hash arrays with [the same address calculation](sqlite/wal_layout.goose) used in live publication, recovery and checkpointing. Require every byte after the 136-byte control area to match the independently generated stock mapping, including collisions and region-relative frame numbers. The driver emits bytes only. Live publication, reset, checkpoint and first-owner recovery still reject generations requiring additional mapped regions.
 
-## First commit after truncation · partial B2 and B5
+## First commit after truncation · partial B2, B5 and B6
 
 Both profiles require [TestGeneration](tests/wal_generation.py) under `tests/gate.py wal-generation`. The same direct executable handles an established prefix and the [first-commit protocol](PAGER.md#first-commit-after-truncate). Require 4096-byte pages, fixed-size DD KV changes, an existing empty WAL and a trusted live owner. Allow stale directory data after stock TRUNCATE and an empty geometry after stock first open. Enforce the one-region live boundary separately from frame encoding.
 
 - **test_truncate** holds a stock database-only reader across the entire operation. Require old visibility after lookup publication, stock writer exclusion, a byte-exact directory, header and frame checksums, exact positional writes, header and directory sync before frames and another WAL sync before publication. Compare a fresh stock process and detached recovery with an independent SQL transaction. Require stock append, checkpoint, truncate and reopen.
 - **test_conflict** checks both a preexisting stock writer and a stock winner between the Goose read pin and WRITE acquisition. Never overwrite the winner’s data.
 - **test_cold** starts after last-close reopen with no page geometry in SHM. Stock must accept the published geometry.
+- **test_goose_reset** starts the first Goose transaction on the same files after Goose sole-owner TRUNCATE. Require a pinned stock reader to retain the old state, independent stock visibility of the new state and clean stock reopen.
 - **test_randomized** uses seed 0xFEED32 for 40 generations with nine independently routed keys, binary values, repeated updates, competing first writers and reader pins. Compare every rowid and typed column, all six tables, index contents, salt changes, checksums, integrity and independent reopen against stock.
+
+[TestFirstCrash](tests/wal_generation.py) runs in the same gate. A separate stock process truncates the WAL and holds a database-only transaction. Require unchanged database bytes, the original pinned view with integrity, independent stock recovery from the file pair, stock restart with stale SHM and a successful subsequent stock commit and checkpoint. On a sibling copy require direct Goose first-owner reconstruction, agreement with stock on control bytes and all defined lookup entries, then another stock transaction.
+
+| Test | Required interruption coverage |
+| --- | --- |
+| test_kill | Kill the writer at 25 pauses from the read pin through directory clearing, WAL header write, both initial syncs, every frame header and payload, commit sync, each lookup, both half and complete header copies and lock release. Check the acknowledged case separately. |
+| test_faults | Inject ENOSPC on each of nine writes, EIO on each of three syncs and a writer unlock error. Never report a successful commit after these errors. |
+| test_short | Enforce eight real file-size limits within the WAL header, frame header and frame bodies. Require the exact resulting length. |
+| test_bad_header | Refuse malformed prefixes and a damaged complete header without changing the base, WAL or existing SHM. |
+
+An intact base is required before accepting a zero-frame view. With 1–31 WAL bytes accept only a prefix of the sequence-zero header generated here, validating every available checksum byte. At 32 bytes check the full WAL header. With additional bytes retain the salt and checksum order and index valid frames. Until the first valid commit, publish zero visible frames and no geometry. A fresh stock recovery may leave lookup bytes unspecified if there is no complete frame. A surviving owner can still see the old view when the on-disk commit is complete. A mismatched header pair requires recovery. No retry over a nonempty WAL with zero published end. Process death and injected I/O failures leave device power-loss durability and DD replacement blocked.

@@ -1,6 +1,6 @@
 # Pager and recovery design
 
-**Next slice.** Add overflow allocation to the journaled KV growth path. Test reclaim and interrupted recovery before allowing page reuse. For WAL, interrupt the first commit after TRUNCATE at each durability and publication barrier. Then grow the live index across the first region boundary under writer and recovery exclusion. Keep the actual DD WAL adoption gate separate.
+**Next slice.** Add overflow allocation to the journaled KV growth path. Test reclaim and interrupted recovery before allowing page reuse. For WAL, cross frame 4062 into frame 4063 with a pinned reader. Grow the live index under writer or recovery exclusion, verify both mappings against stock, then interrupt extension, publication and recovery. Keep the actual DD WAL adoption gate separate.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 
@@ -135,9 +135,10 @@ A newly attached writer starts at sequence zero, as in [SQLite walFrames](https:
 
 Obtain fresh salt bytes and checksum the 32-byte WAL header. Write at offset zero, sync the WAL and sync its directory before writing any frames. Seed the first frame from that header. Reuse the normal frame sync, lookup publication and paired headers, supplying page geometry, byte order and salts even if a cold index had none. Never infer an empty physical WAL from a zero visible end. A nonempty tail at that end may contain an unpublished commit.
 
+On interruption, preserve the existing database and WAL. While an owner survives, its pinned slot-zero reader continues to use the old database. An unpublished complete commit can still be recovered from disk. Once all owners leave, rebuild from the physical WAL under exclusive DMS. With a valid standalone base, recognize a partial first header by regenerating its prefix, including any persisted checksum bytes. No valid commit means zero visible frames, no page geometry and no nonzero read marks in use. Index valid uncommitted frames for stock compatibility without making them visible. Never start a new generation over a nonempty tail. Require reconciliation and a clean physical end before retrying.
+
 ### Remaining concurrency and durability work
 
-- For a new WAL, test an empty generation after TRUNCATE with a pinned slot-zero reader. Write and synchronize a valid WAL header before extending its checksum chain. Reinitialize the first directory before publishing new frames. Compare the visible commit with stock recovery at every header, frame and sync interruption. Preserve the reader's prior database view until release.
 - Keep multi-owner RESTART, automatic recycling, TRUNCATE with active database-only readers and final-close cleanup disabled. They require writer and checkpoint serialization, exclusion of nonzero readers and a safe transition if the resetting process dies while another owner remains attached. DMS exclusion currently prevents that intermediate state from reaching any other process.
 - Add bounded growth and further index regions with live readers. Verify partial backfill during resizing, interrupt length changes and exercise competing recovery. Never truncate mapped SHM.
 - Exercise DD asynchronous workers, cancellation, idempotent retry, Memory/outbox atomicity and return to the stock adapter under real scheduling. Require device-level durability evidence before deployment. Keep defaults and consumer repositories unchanged.
