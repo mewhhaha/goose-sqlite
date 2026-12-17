@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Only temporary source copies receive clock probes. Run after scripts/check.sh release.
+set -euo pipefail
+umask 077
+if [[ $# != 2 ]]; then echo 'usage: scripts/dd-read-phases.sh linux-checkout pinned-stock-dd' >&2; exit 2; fi
+linux=$(realpath "$1")
+stock=$(realpath "$2")
+cd "$(dirname "$0")/.."
+source scripts/reference.sh
+export GOOSEW_DAEMON=0
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+dd=abc1b96ae7ce0fb84e089784c224b0df8a245bd7c0c85ed899104c989a560f67
+echo "$dd  toolchain/$dd" |sha256sum --check
+tar -xzf "toolchain/$dd" --strip-components=1 -C "$stage" "dd-ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src"
+git -C "$linux" archive 1d0d203a643abe5cec465d19d623fd67ed24c137 |tar -x -C "$stage"
+before=26f7194c581551af34bb733bb960e7582a379db6
+after=61de324ca4b111727ff335e993e2d7828b74c340
+for rev in "$before" "$after"; do
+    root="$stage/$rev"
+    mkdir -p "$root/out" "$root/toolchain/linux"
+    git archive "$rev" |tar -x -C "$root"
+    cp toolchain/linux/*.tar.gz "$root/toolchain/linux/"
+    PYTHONPATH="$root/scripts" /usr/bin/python3 -BP tests/dd_read_phases.py build "$stage/src" "$stage/$rev.elf"
+done
+PYTHONPATH="$stage/integration" /usr/bin/python3 -BP tests/dd_read_phases.py measure "$stock" "$stage/$before.elf" "$stage/$after.elf"

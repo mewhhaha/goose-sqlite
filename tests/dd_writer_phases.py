@@ -35,17 +35,20 @@ var scan_ns: i64 = 0;
 var sync_ns: i64 = 0;
 var scans: i64 = 0;
 var growth: i64 = 0;""")
-    sig = "fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {"
+    # Mapped reads enter scan_pages directly. Enclose every timed frame
+    # checksum, including those from the guarded statement during open.
+    sig = ("fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], "
+           "region: const linux::Region&, mapped: i64, reader: S&) -> bool {")
     s = one(s,sig,sig+"""
     let t = clock_ns();
-    let ok = timed_window(w,mx,expected);
+    let ok = timed_window(w,mx,expected,region,mapped,reader);
     prefix_ns += clock_ns()-t;
     scans += 1;
     if ok { growth = w.pages-w.size/4096; }
     return ok;
 }
 
-"""+sig.replace("scan_window","timed_window"))
+"""+sig.replace("scan_pages","timed_window"))
     marker = "                sqlite::accumulate(sum,frame[..8]);"
     s = one(s,marker,"                let tick = clock_ns();\n"+marker)
     marker = "                if !sqlite::matches_sum(sum,frame,16) { return false; }"

@@ -210,3 +210,36 @@ On allocation failure use ordinary reads, preserving salt, checksum,
 generation and extent validation. [dd-ranges](tests/dd_ranges.py) covers
 mapped corruption and ENOMEM. Uncoordinated truncation or device faults
 can cause a mapped access to fault. [Replacement is blocked](READINESS.md).
+
+## Storage phase probe
+
+After a direct release build, run
+`./scripts/dd-read-phases.sh "$linux" "$stock_dd"`.
+The [probe](tests/dd_read_phases.py) instruments isolated copies at the
+same before and after pins. It uses the same L80 data generator and
+pinned stock readers. Check the statement count and timer nesting on each measured call.
+Verify the final response for each workload. The list and snapshot bodies must be identical across
+calls and match the independent fixture. The point alternates two keys.
+Counters reset after startup and exclude HTTP and guest execution.
+The [sample table](benchmarks/dd-reads/61de324-phases.tsv) includes both
+policies, the two retained WAL sizes and the body lengths. Other local
+verification ran during this diagnostic. Use the uninstrumented series
+above for request timings.
+
+Each row reports the median of 31 calls after one warmup. The prefix
+includes all frame checksums, complete input transfers, directory and
+window initialization. The row timer includes index and table reads, decoding,
+and projection. Other window covers guards, admission, mapping and
+cleanup inside the page window. Other query is the rest of DD's bound
+query, including parameters, statement lifecycle and result framing.
+Decode measures DD's SQL result decoder. Other DD includes JSON
+formatting, merging and any explicit scope. Residuals are calculated
+per call. Independent medians need not add to the total.
+
+For 33 retained frames, the ordinary list prefix median fell from 6.39
+to 3.56 ms. The 1,000-field snapshot produced 212,025 bytes of DD JSON.
+Its candidate medians were 2.83 ms in row lookup and projection,
+1.81 ms in the rest of the bound query outside the window and 0.09 ms
+in DD result decoding. Investigate SQL framing and projection separately
+from Linux's guest transfer. Do not subtract these probe times from the
+HTTP measurements.

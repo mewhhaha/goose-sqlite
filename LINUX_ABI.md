@@ -139,3 +139,10 @@ The separate token caller checkpoint is
 `562d558c62a8d587011eb4a56c00d582af792b42`. Re-pin that revision for
 further compatibility testing, retaining the measured performance pins
 for reproducibility. Verify HTTP policy separately from SQL.
+
+For the storage-side split run `scripts/dd-read-phases.sh "$linux" "$stock_dd"`.
+The [phase probe](PERFORMANCE.md#storage-phase-probe) records a
+212,025-byte default snapshot and 174-byte point response before guest
+execution. Use the same entity, encodings and alternating reads. The
+phase probe's snapshot covers every item, regardless of which key the
+guest later selects.
