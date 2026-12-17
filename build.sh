@@ -7,14 +7,18 @@ mkdir -p out toolchain
 fetch() {
     local url="$1" digest="$2" dest="$3"
     local archive="toolchain/$digest.tar.gz"
-    if [[ ! -f "$archive" ]]; then
-        curl -fsSL "$url" -o "$archive.tmp"
-        mv "$archive.tmp" "$archive"
+    local input="$archive"
+    if [[ ! -f "$input" ]]; then
+        # Retry transient release-host failures. Only cache verified bytes.
+        input="$archive.tmp"
+        curl -fsSL --retry 3 --connect-timeout 15 --max-time 90 --retry-max-time 180 \
+            "$url" -o "$input"
     fi
-    echo "$digest  $archive" | sha256sum --check --status || {
-        echo "Checksum mismatch for $archive" >&2
+    echo "$digest  $input" | sha256sum --check --status || {
+        echo "Checksum mismatch for $input" >&2
         exit 1
     }
+    if [[ "$input" != "$archive" ]]; then mv "$input" "$archive"; fi
     mkdir -p "$dest"
     tar -xzf "$archive" -C "$dest"
 }
