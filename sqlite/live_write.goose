@@ -66,7 +66,7 @@ fn append_locked<S,B>(r: WalReader&, dir: const linux::Directory&, batch: const 
         || linux::load_acquire(r.region,128) < backfill {
         return sqlite::Outcome.Rejected;
     }
-    if !exact_length(r,mx) { return sqlite::Outcome.RecoveryRequired; }
+    if append_extent(r,mx) < 0 { return sqlite::Outcome.RecoveryRequired; }
     var image: u8[>..] = [];
     var prefix: u8[>..] = [];
     var frames: u8[>..] = [];
@@ -99,8 +99,17 @@ fn publish_suffix<S>(r: WalReader&, mx: i64, frames: const u8[:], buf: u8[>..]&,
         linux::shared_barrier();
         observer.phase("cleared",0);
     }
+    let end = 32+mx*sqlite::FRAME_SIZE;
+    let physical = append_extent(r,mx);
+    if physical < end { return sqlite::Outcome.RecoveryRequired; }
+    if physical > end {
+        // A partial overwrite must never turn stale payload into a
+        // complete, bad-checksum frame bearing this generation's salts.
+        if linux::truncate(r.log,end) != 0 || linux::sync(r.log) != 0 { return sqlite::Outcome.Failed; }
+        observer.phase("retired",0);
+    }
     observer.phase("locked",0);
-    return publish_frames(r,mx,32+mx*sqlite::FRAME_SIZE,frames,buf[..],observer);
+    return publish_frames(r,mx,end,frames,buf[..],observer);
 }
 
 fn publish_frames<S>(r: const WalReader&, mx: i64, start: i64, frames: const u8[:],
@@ -187,11 +196,57 @@ fn map_index<S>(r: WalReader&, size: i64, grow: bool, observer: S&) -> bool {
     return true;
 }
 
-fn exact_length(r: const WalReader&, mx: i64) -> bool {
+// Stock RESTART overwrites the beginning of an existing WAL. Old
+// generations may remain after the current commit. Call only with WRITE
+// or exclusive recovery. This is an extent hint, never a checksum proof.
+// Walk backwards through complete older-salt runs. A partial, conflicting
+// or unrecognized suffix keeps its physical length and must fail the
+// existing exact-end test. Never skip a current-salt frame.
+fn generation_extent(file: const linux::File&, size: i64) -> i64 {
+    if size <= 32+sqlite::FRAME_SIZE || size > sqlite::LIVE_WAL_LIMIT
+        || (size-32)%sqlite::FRAME_SIZE != 0 { return size; }
+    var head: u8[32] = [0;32];
+    let n,rc = linux::read_at(file,0,head[..]);
+    if rc != 0 || n != head.len { return -1; }
+    let salt: i64 = binary::u32be(head[..],16);
+    if binary::u32be(head[..],12) == 0 { return size; }
+    var prior: i64 = 2147483648;
+    var nonce: i64 = 0;
+    var pos = size;
+    var frame: u8[16] = [0;16];
+    while pos > 32 {
+        let got,err = linux::read_at(file,pos-sqlite::FRAME_SIZE,frame[..]);
+        if err != 0 || got != frame.len { return -1; }
+        if frame[8..16] == head[16..24] { return pos; }
+        let old: i64 = binary::u32be(frame[..],8);
+        let age = (salt-old+4294967296)%4294967296;
+        let second: i64 = binary::u32be(frame[..],12);
+        let page: i64 = binary::u32be(frame[..],0);
+        if age <= 0 || age > prior || age >= 2147483648
+            || (age == prior && nonce != second) || page == 0 || page > sqlite::MAX_IMAGE/4096
+            || binary::u32be(frame[..],4) > sqlite::MAX_IMAGE/4096 { return size; }
+        prior = age;
+        nonce = second;
+        pos -= sqlite::FRAME_SIZE;
+    }
+    return size;
+}
+
+// Return the physical size so a publisher can retire an old suffix
+// after checking the entire current prefix and before the first write.
+fn append_extent(r: const WalReader&, mx: i64) -> i64 {
     var info = linux::FileStat {};
-    return linux::stat(r.shm,info) == 0 && info.size >= sqlite::index_bytes(mx)
-        && info.size <= sqlite::LIVE_INDEX_LIMIT && info.size%4096 == 0
-        && linux::stat(r.log,info) == 0 && info.size == 32+mx*sqlite::FRAME_SIZE;
+    let end = 32+mx*sqlite::FRAME_SIZE;
+    if mx < 1 || mx > sqlite::LIVE_FRAMES
+        || linux::stat(r.shm,info) != 0 || info.size < sqlite::index_bytes(mx)
+        || info.size > sqlite::LIVE_INDEX_LIMIT || info.size%4096 != 0
+        || linux::stat(r.log,info) != 0 || info.size < end { return -1; }
+    if info.size != end && generation_extent(r.log,info.size) != end { return -1; }
+    return info.size;
+}
+
+fn exact_length(r: const WalReader&, mx: i64) -> bool {
+    return append_extent(r,mx) == 32+mx*sqlite::FRAME_SIZE;
 }
 
 // Slot zero protects the base throughout the first transaction. A stock

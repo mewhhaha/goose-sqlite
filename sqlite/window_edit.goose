@@ -234,7 +234,7 @@ fn publish_window<S>(w: Window&, tx: sqlite::ChangeSet&, r: WalReader&, dir: con
     } else {
         let prior = linux::load_acquire(r.region,96);
         if prior < 0 || prior >= w.mx || linux::load_acquire(r.region,128) < prior
-            || !exact_length(r,w.mx) { return sqlite::Outcome.RecoveryRequired; }
+            || append_extent(r,w.mx) < 0 { return sqlite::Outcome.RecoveryRequired; }
     }
     var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };
     var frames: u8[>..] = [];

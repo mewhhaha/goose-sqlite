@@ -47,8 +47,9 @@ fn truncate_locked<S>(r: WalReader&, observer: S&, live: bool = false) -> sqlite
     var log: u8[>..] = [];
     var image: u8[>..] = [];
     var region: u8[>..] = [];
+    var info = linux::FileStat {};
     if !read_extent(r.db,4096*sqlite::MAX_PAGER_PAGES,base)
-        || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log)
+        || linux::stat(r.log,info) != 0 || !read_generation(r.log,generation_extent(r.log,info.size),log)
         || sqlite::recover_index(base[..],log[..],image,region,r.allow_blank).len != 0
         || base[..] != image[..] { return sqlite::Outcome.Rejected; }
     let mx: i64 = binary::u32le(region[..],16);
@@ -113,7 +114,7 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) ->
     }
     let mx: i64 = binary::u32le(r.header[..],16);
     if mx > sqlite::LIVE_FRAMES || !consistent(r,mx)
-        || (mx == 0 && !empty_extent(r)) || (mx > 0 && !exact_length(r,mx)) {
+        || (mx == 0 && !empty_extent(r)) || (mx > 0 && append_extent(r,mx) < 0) {
         return sqlite::Outcome.Rejected;
     }
     if large_snapshot(r) { return reset_window(r,mx,target,observer); }
@@ -122,7 +123,7 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) ->
     var image: u8[>..] = [];
     var region: u8[>..] = [];
     if !read_extent(r.db,4096*sqlite::MAX_PAGER_PAGES,base)
-        || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
+        || !read_generation(r.log,if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE },log)
         || sqlite::recover_index(base[..],log[..],image,region,r.allow_blank).len != 0
         || !backfill_extent(base[..],image[..],r.allow_blank) || !observer.accept(image[..]) {
         return sqlite::Outcome.Rejected;
@@ -186,7 +187,7 @@ fn reset_window<S>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&)
     }
     var check = Window { db: r.db, wal: r.log, .. };
     if !scan_window(check,mx,r.header[..]) || check.size != w.pages*4096
-        || !verify_base(check,mx) || !consistent(r,mx) || !exact_length(r,mx) { return sqlite::Outcome.Failed; }
+        || !verify_base(check,mx) || !consistent(r,mx) || append_extent(r,mx) < 0 { return sqlite::Outcome.Failed; }
     if prior < mx && !publish_word(r,96,mx as u32) { return sqlite::Outcome.Failed; }
     copy_from(check.region[..48],r.header[..]);
     return finish_reset(r,check.region[..],observer,true);

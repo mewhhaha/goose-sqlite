@@ -62,6 +62,15 @@ fn read_extent(file: const linux::File&, limit: i64, out: u8[>..]&, allow_empty:
     return n == info.size && rc == 0;
 }
 
+// The length was determined under WRITE. Never feed a stale suffix to
+// the current generation's frame scanner, even for a backfilled WAL.
+fn read_generation(file: const linux::File&, length: i64, log: u8[>..]&) -> bool {
+    if length < 0 || length > sqlite::LIVE_WAL_LIMIT { return false; }
+    if length == 0 { return true; }
+    log.resize(length,0);
+    return read_exact(file,0,log[..]);
+}
+
 fn rebuild_region<S>(r: WalReader&, region: const u8[:], observer: S&) -> bool {
     // Invalidate both copies before touching payload. Bytes 120..127 are
     // reserved for OS locks. Never overwrite them through a mapped view.
@@ -157,15 +166,16 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         var region: u8[>..] = [];
         var info = linux::FileStat {};
         if linux::stat(r.log,info) != 0 { let _ = end_read(r); return sqlite::Outcome.Failed; }
-        let mx,hint = recent_end(r.log,info.size);
-        if mx < 0 { result = sqlite::Outcome.Failed; }
+        let length = generation_extent(r.log,info.size);
+        let mx,hint = recent_end(r.log,length);
+        if length < 0 || mx < 0 { result = sqlite::Outcome.Failed; }
         else if large_base(r.db) || hint > sqlite::MAX_PAGER_PAGES {
             var w = Window { db: r.db, wal: r.log, .. };
-            if !resume_window(r,w,info.size,mx,target,provision && write_log && writable) {
+            if !resume_window(r,w,length,mx,target,provision && write_log && writable) {
                 result = sqlite::Outcome.Rejected;
             }
             else { region.append(w.region[..]); }
-        } else if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
+        } else if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_generation(r.log,length,log)
             || sqlite::recover_index(base[..],log[..],image,region,provision).len != 0 {
             result = sqlite::Outcome.Rejected;
         } else if provision && (!write_log || !writable || !resume_catalog(r,base[..],log,image,region,target)) {

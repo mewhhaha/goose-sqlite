@@ -65,6 +65,7 @@ timeout 60 /usr/bin/python3 -B tests/gate.py dd-sql
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-write
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-observer
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-checkpoint
+timeout 90 /usr/bin/python3 -B tests/gate.py dd-reuse
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-deploy
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-provision
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-storage
