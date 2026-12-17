@@ -125,6 +125,15 @@ class TestBound(Bound):
         self.ref.run_consumer("group")
         self.db = self.ref.db
         check(b"published")
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            check(b"unavailable")
+        finally:
+            self.db.rollback()
+        # The stock DD batch changes unrelated data. The original command
+        # positions are still required even after its reservation.
+        self.assertTrue(apply(self.db))
+        check(b"retained")
         for sql in ("UPDATE memory_commands SET revision=7 WHERE idempotency_key='g2'",
                     "UPDATE memory_commands SET revision=6,result_blob=x'00' WHERE idempotency_key='g2'",
                     "DELETE FROM memory_commands WHERE idempotency_key='g2'"):

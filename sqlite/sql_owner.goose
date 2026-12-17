@@ -459,7 +459,7 @@ fn pin_image(c: Connection&,image: u8[>..]&) -> i64 {
 // Compare one surviving key and its revision against the same committed
 // floor. A match describes visible bytes only. It cannot establish which
 // writer produced them or authorize a retry after losing a completion.
-enum Evidence { Unavailable, Prior, Published, Diverged }
+enum Evidence { Unavailable, Prior, Published, Diverged, Retained }
 struct Revision {
     floor: i64,
     version: i64,
@@ -529,7 +529,11 @@ fn reconcile_group(id: i64, before: i64, commands: const SavedCommand[:]) -> Evi
     if err.len != 0 || !sqlite::shard_layout(db) { return Evidence.Unavailable; }
     let floor = sqlite::persisted_floor(db);
     if floor < 0 { return Evidence.Unavailable; }
-    if floor != before && floor != before+commands.len { return Evidence.Diverged; }
+    // Later writers may advance the shared floor without replacing a
+    // command. In that case only a complete match of the original
+    // revisions and saved results is evidence. Never infer a prior state.
+    let last = before+commands.len;
+    if floor != before && floor < last { return Evidence.Diverged; }
     for cmd,i in commands {
         if cmd.token.len == 0 { return Evidence.Unavailable; }
         for other in commands[..i] {
@@ -546,7 +550,8 @@ fn reconcile_group(id: i64, before: i64, commands: const SavedCommand[:]) -> Evi
         } else if found != 1 || row.values[5].integer != before+i+1
             || sqlite::bytes(row,row.values[4]) != cmd.result { return Evidence.Diverged; }
     }
-    return if floor == before { Evidence.Prior } else { Evidence.Published };
+    if floor == before { return Evidence.Prior; }
+    return if floor == last { Evidence.Published } else { Evidence.Retained };
 }
 
 fn read(c: Connection&) -> i64 {

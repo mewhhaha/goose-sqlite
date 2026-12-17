@@ -701,7 +701,8 @@ fn inspect_commands(db: i64) {
     let duplicate = [first,first,first];
     assert(ddsql::reconcile_group(db,4,duplicate[..]) != ddsql::Evidence.Published);
     let seen = ddsql::reconcile_group(db,4,group[..]);
-    if seen == ddsql::Evidence.Prior { print("prior"); }
+    if seen == ddsql::Evidence.Retained { print("retained"); }
+    else if seen == ddsql::Evidence.Prior { print("prior"); }
     else if seen == ddsql::Evidence.Published { print("published"); }
     else if seen == ddsql::Evidence.Diverged { print("diverged"); }
     else { print("unavailable"); }
