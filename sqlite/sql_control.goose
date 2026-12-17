@@ -107,7 +107,8 @@ fn field_data(out: const Projection&, f: Field) -> const u8[:] {
 fn projection_width(p: Plan) -> i64 {
     if p == Plan.TokenList || p == Plan.TokenGet { return 8; }
     if p == Plan.TokenFind { return 5; }
-    if p == Plan.KvList { return 1; }
+    if p == Plan.KvList || kv_range(p) { return 1; }
+    if p == Plan.KvEncoded { return 2; }
     if p == Plan.Snapshot { return 3; }
     if p == Plan.KvTuple { return 3; }
     if p == Plan.Items || p == Plan.Prefix { return 2; }

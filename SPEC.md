@@ -1515,3 +1515,19 @@ tests missing paths, FIFOs, denied reads and a new journal.
 of ten successful rechecks, then faults every one of these operations
 on the last recheck. Stock TRUNCATE must succeed before the paused
 process exits, followed by stock integrity verification.
+
+### Current DD KV projections
+
+DD 7688d2b uses a two-column (value, encoding) point lookup with tombstones
+filtered out and four ordered range statements. The range starts at or
+after parameter 3, takes its limit from parameter 4 and optionally stops
+before parameter 5 concatenated with FF. The exclusive form skips an
+exact empty key as well. The pager checks the upper bound against valid
+UTF-8 index bytes before reading the table row. Existing limits on field
+sizes and result storage apply. These are exact statements only.
+
+After building the registered owner, run
+`python3 -B tests/dd_current_kv.py out/dd-sql`. The independent SQLite
+connection keeps its WAL open. The test compares binary values, missing
+and deleted rows, both cursor forms and the U+10FFFF prefix boundary,
+then checks database integrity. The historical inventory remains pinned.

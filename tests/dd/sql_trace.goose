@@ -217,6 +217,30 @@ fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u
     dd_db_close(db);
 }
 
+// Read-only gate for current DD statement shapes, independent of the
+// historical DD consumer used by the rest of the harness.
+fn current_kv(argv: u8[:][:]) {
+    let db = dd_db_open(argv[2]);
+    assert(db > 0);
+    var p = SqlParams {};
+    sqlp_reset(p);
+    sqlp_text(p,"worker");
+    sqlp_text(p,"binding");
+    sqlp_text(p,argv[4]);
+    if argv.len > 5 { sqlp_i64(p,2); }
+    if argv.len == 7 { sqlp_text(p,argv[6]); }
+    var res = SqlResult {};
+    assert(sql_query(db,argv[3],p,res));
+    var wire: u8[>..] = [];
+    for i in res.row_count {
+        for j in res.col_count {
+            put_bytes_u32(wire,sql_cell_bytes(res,i,j));
+        }
+    }
+    dd_db_close(db);
+    write_stdout(wire);
+}
+
 fn measured_read(argv: u8[:][:], db: i64, arg: i64, reply: u8[>..]&) -> bool {
     if argv[2] == "list" {
         return state_kv_list_json(g_storage,"worker","binding",argv[3],arg,argv[4],reply);
@@ -570,6 +594,7 @@ fn startup(argv: u8[:][:]) {
 
 fn main() {
     var argv = args();
+    if argv.len >= 5 && argv.len <= 7 && argv[1] == "current-kv" { current_kv(argv[..]); return; }
     if argv.len >= 3 && argv[1] == "disposable-storage" { startup(argv[..]); return; }
     if argv.len == 7 && argv[1] == "disposable-control" {
         deployment(argv[2],argv[3],argv[4],argv[5],argv[6]);

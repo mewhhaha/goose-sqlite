@@ -63,6 +63,7 @@ build_stock_consumer "$stage" out "${1:--O2}"
 timeout 60 /usr/bin/python3 -B tests/gate.py reference
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-candidate
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-sql
+timeout 60 /usr/bin/python3 -B tests/dd_current_kv.py out/dd-sql
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-write
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-observer
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-checkpoint

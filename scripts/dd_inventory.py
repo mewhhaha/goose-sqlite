@@ -31,7 +31,13 @@ def audit(src):
                     sites.setdefault(token[1:-1],[]).append(f"{rel}:{n}")
     assert len(sites)==62 and sum(map(len,sites.values()))==77
     gaps = {f"dd_storage.goose:{n}":group for group,lines in GAPS.items() for n in lines}
-    assert set(plans)-sites.keys()=={
+    # The current Scriptw consumer constructs these four ranges at runtime.
+    # Keep the older pinned source inventory unchanged.
+    current = {"SELECT value, encoding FROM worker_kv WHERE worker = ? AND binding = ? AND key = ? AND deleted = 0"}
+    for lower in (">", ">="):
+        for upper in ("", " AND key<(?5||x'ff')"):
+            current.add(f"SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key{lower}?3{upper} ORDER BY key LIMIT ?4")
+    assert set(plans)-sites.keys()==current | {
         "PRAGMA synchronous","PRAGMA foreign_keys",
         "DELETE FROM cache_entries WHERE namespace = ? AND cache_key = ? AND expires_at_ms <= ?"}
     report = []

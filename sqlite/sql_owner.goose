@@ -21,7 +21,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, TokenInsert, TokenList, TokenGet, TokenDelete, TokenFind, TokenUse, Bump, Increment, StatePut, StateDelete, Meta, Receipt, Effect, Save, Undo, Release, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Prefix, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, ListAll, ListWorker, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, TokenInsert, TokenList, TokenGet, TokenDelete, TokenFind, TokenUse, Bump, Increment, StatePut, StateDelete, Meta, Receipt, Effect, Save, Undo, Release, KvList, KvFrom, KvAfter, KvFromPrefix, KvAfterPrefix, KvEncoded, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Prefix, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, ListAll, ListWorker, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -182,7 +182,20 @@ fn open(request: const u8[:]) -> i64 {
     return -1;
 }
 
+fn kv_range(p: Plan) -> bool {
+    return p == Plan.KvFrom || p == Plan.KvAfter || p == Plan.KvFromPrefix || p == Plan.KvAfterPrefix;
+}
+
+fn kv_projection(p: Plan) -> bool {
+    return p == Plan.KvList || kv_range(p) || p == Plan.KvTuple || p == Plan.KvEncoded;
+}
+
 fn plan(sql: const u8[:]) -> Plan {
+    if sql == "SELECT value, encoding FROM worker_kv WHERE worker = ? AND binding = ? AND key = ? AND deleted = 0" { return Plan.KvEncoded; }
+    if sql == "SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key>=?3 ORDER BY key LIMIT ?4" { return Plan.KvFrom; }
+    if sql == "SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key>?3 ORDER BY key LIMIT ?4" { return Plan.KvAfter; }
+    if sql == "SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key>=?3 AND key<(?5||x'ff') ORDER BY key LIMIT ?4" { return Plan.KvFromPrefix; }
+    if sql == "SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key>?3 AND key<(?5||x'ff') ORDER BY key LIMIT ?4" { return Plan.KvAfterPrefix; }
     if sql == "SELECT key FROM worker_kv WHERE worker = ?1 AND binding = ?2 AND deleted = 0 AND key >= ?3 AND (?4 = '' OR key > ?4) ORDER BY key LIMIT ?5" { return Plan.KvList; }
     if sql == "SELECT value, encoding, deleted FROM worker_kv WHERE worker = ? AND binding = ? AND key = ?" { return Plan.KvTuple; }
     if sql == "PRAGMA journal_mode=WAL" { return Plan.Wal; }
@@ -348,7 +361,7 @@ fn end_reads_v1(generation: i64, token: i64, deliver: bool) -> i64 {
 }
 
 fn scoped_plan(p: Plan) -> bool {
-    return p == Plan.KvList || p == Plan.KvTuple || p == Plan.MemoryVersion
+    return kv_projection(p) || p == Plan.MemoryVersion
         || p == Plan.Point || p == Plan.Items || p == Plan.Get || p == Plan.Prefix;
 }
 
@@ -454,8 +467,9 @@ fn parameters(p: Plan) -> i64 {
     if p == Plan.Receipt { return 6; }
     if p == Plan.StatePut { return 7; }
     if p == Plan.Effect { return 9; }
-    if p == Plan.KvList { return 5; }
-    if p == Plan.KvTuple { return 3; }
+    if p == Plan.KvList || p == Plan.KvFromPrefix || p == Plan.KvAfterPrefix { return 5; }
+    if p == Plan.KvFrom || p == Plan.KvAfter { return 4; }
+    if p == Plan.KvTuple || p == Plan.KvEncoded { return 3; }
     if p == Plan.Saved || p == Plan.Point || p == Plan.Get || p == Plan.Prefix { return 4; }
     if p == Plan.Reserve || p == Plan.Match { return 2; }
     if p == Plan.CacheRead || p == Plan.CacheDelete { return 2; }
@@ -686,7 +700,7 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
         }
         return if c.value < 0 { -1 } else { 1 };
     }
-    if !cache && (c.plan == Plan.KvList || c.plan == Plan.KvTuple || c.plan == Plan.MemoryVersion
+    if !cache && (kv_projection(c.plan) || c.plan == Plan.MemoryVersion
         || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Prefix || c.plan == Plan.Snapshot || c.plan == Plan.Items) {
         return indexed_read(c,w,results[c.projection]);
     }
@@ -804,7 +818,7 @@ fn read(c: Connection&) -> i64 {
     // Never pass a retained mark into pin_image, migration or a writer.
     if startup_db != 0 { return read_window(c); }
     var hint: u8[48] = [0;48];
-    if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || c.plan == Plan.KvList || c.plan == Plan.KvTuple
+    if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || kv_projection(c.plan)
         || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Prefix || c.plan == Plan.Snapshot || c.plan == Plan.Items || c.plan == Plan.MemoryVersion
         || pager_linux::large_base(c.reader.db)
         || (pager_linux::index_header(c.reader.region,hint[..]) && binary::u32le(hint[..],20) > sqlite::MAX_PAGER_PAGES) {
@@ -935,10 +949,10 @@ fn bytes(i: i64, out: u8[:]) -> i64 {
     return n;
 }
 
-// The DD list statement treats the empty cursor as absent. Keep its
-// exact semantics. Prefix termination and the cross-shard merge are DD's.
+// The index seek owns the lower bound. Stop at the upper bound before
+// loading a table row. DD merges ordered results across shards.
 fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
-              exclusive: bool, limit: i64, plan: Plan) -> i64 {
+              exclusive: bool, limit: i64, plan: Plan, upper: const u8[:] = "") -> i64 {
     let memory = key.arity == 4;
     let root = if memory { 5 } else { 3 };
     var loc = pager_linux::Location { table: root, .. };
@@ -959,6 +973,12 @@ fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
         if skip { skip = false; continue; }
         for i in (key.arity-1) {
             if sqlite::bytes(idx,idx.values[i]) != key.parts[i] { return if out.count > 0 { 1 } else { 0 }; }
+        }
+        if plan == Plan.KvFromPrefix || plan == Plan.KvAfterPrefix {
+            // For a valid UTF-8 key, prefix || FF sorts above every
+            // extension of prefix and below every subsequent prefix.
+            let k = sqlite::bytes(idx,idx.values[2]);
+            if !sqlite::byte_less(k,upper) && (k.len < upper.len || k[..upper.len] != upper) { break; }
         }
         if plan == Plan.Prefix {
             // BINARY lower bound came from index_seek. Within valid UTF-8
@@ -1001,6 +1021,16 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
     }
     var key = bound_key(c,false);
     var row = sqlite::Row {};
+    if kv_range(c.plan) {
+        let limit = c.params[3].number;
+        if c.params[3].tag != 1 || limit < 1 || limit > 1000 { return -1; }
+        let after = c.plan == Plan.KvAfter || c.plan == Plan.KvAfterPrefix;
+        if c.plan == Plan.KvFromPrefix || c.plan == Plan.KvAfterPrefix {
+            if c.params[4].tag != 3 || c.params[4].length < 0 { return -1; }
+            return range_rows(w,out,key,after,limit,c.plan,c.params[4].text[..c.params[4].length]);
+        }
+        return range_rows(w,out,key,after,limit,c.plan);
+    }
     if c.plan == Plan.KvList {
         let limit = c.params[4].number;
         if c.params[3].tag != 3 || c.params[4].tag != 1 || limit < 1 || limit > 1000 { return -1; }
@@ -1009,11 +1039,13 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
         if after { key.parts[2] = cursor; }
         return range_rows(w,out,key,after,limit,c.plan);
     }
-    if c.plan == Plan.KvTuple {
+    if c.plan == Plan.KvTuple || c.plan == Plan.KvEncoded {
         var loc = pager_linux::Location {};
         let rc = pager_linux::locate(w,key,loc,row);
         if rc != 1 { return rc; }
-        for i in 3..6 { if !project(out,row,i) { return -1; } }
+        if c.plan == Plan.KvEncoded && row.values[5].integer != 0 { return 0; }
+        let end = if c.plan == Plan.KvEncoded { 5 } else { 6 };
+        for i in 3..end { if !project(out,row,i) { return -1; } }
         return 1;
     }
     if c.plan == Plan.Prefix {
