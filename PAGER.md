@@ -6,7 +6,7 @@
 
 ## Host boundary
 
-Run `./build.sh && /usr/bin/python3 tests/pager_probe.py` on Linux x86-64. The pinned direct AOT host admits the granted-directory whole-file and entropy control. It rejects the standard library range-read import. This probe tracks the standalone backend. The [Linux adapter](sqlite/linux_store.goose) uses the [goose-linux typed file and OFD lock API](https://github.com/mewhhaha/goose-linux/tree/526f9677cead5f9660c5fbfd3800e81e09fbb349) through its own verified build path. The [pinned subset](vendor/goose-linux/README.md) includes the upstream build helper with OFD and shared region extensions. It constructs a temporary wtime Linux linker from 5349e35a9270489c0b3c622598d2223ea6611d55 via the v0.14.0 bootstrap and direct memory64 goosew v2026.6-2. There are no SQLite-specific host imports. No upstream checkout is modified.
+Run `./build.sh && /usr/bin/python3 tests/pager_probe.py` on Linux x86-64. The pinned direct AOT host admits the granted-directory whole-file and entropy control. It rejects the standard library range-read import. This probe tracks the standalone backend. The [Linux adapter](sqlite/linux_store.goose) uses the [goose-linux typed file and OFD lock API](https://github.com/mewhhaha/goose-linux/tree/36c54c40228c656614462492bf73775fed3893cf) through its own verified build path. The [pinned subset](vendor/goose-linux/README.md) includes the upstream build helper with OFD and shared region extensions. It constructs a temporary wtime Linux linker from 5349e35a9270489c0b3c622598d2223ea6611d55 via the v0.14.0 bootstrap and direct memory64 goosew v2026.6-2. There are no SQLite-specific host imports. No upstream checkout is modified.
 
 A production adapter must provide these operations under an explicit directory grant.
 
@@ -340,6 +340,21 @@ wait budget across attempts. Never resume a failed rebuild or republish a
 transaction from the open loop. Preserve the distinction between cold
 recovery and live repair under other owners' leases. A future scheduler
 must also honor cancellation between attempts without retaining any lease.
+
+### Reducing first-owner work
+
+Use the versioned Linux `gl_region_copy` interface on isolated bytes only.
+For an exclusive DMS rebuild, invalidate the two headers and verify the
+checkpoint words individually, preserving [120,128). For a single region
+the 8158 directory and hash words formerly required 16316 host entries.
+Write and read back the directory and hash separately in four transfers,
+then compare every byte before publishing either header. Later regions
+use the same bounded buffer. Fail closed on a transfer error. Keep the
+reader exclusion, existing crash boundaries and downgrade order. Retain
+atomic word access for shared live writers, reset and checkpoint operations.
+Larger WALs should use the same per-region verification independent of
+the eventual region count. Neither a copied range nor a verified directory
+authorizes reuse across a snapshot boundary.
 
 ### Projecting DD revision columns
 

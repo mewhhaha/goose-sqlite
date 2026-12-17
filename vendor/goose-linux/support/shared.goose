@@ -45,12 +45,18 @@ fn gl_open(reg: i64, fd: i64, offset: i64, length: i64, write: i64) -> i64 {
     return -24;
 }
 
-fn gl_access(reg: i64, op: i64, token: i64, offset: i64, value: i64) -> i64 {
-    if token <= 0 || (token&127) == 0 { return -9; }
+fn gl_entry(reg: i64, token: i64) -> i64 {
+    if token <= 0 || (token&127) == 0 { return 0; }
     let p = reg+32*(token&127);
+    if buffer_get(p+8) == 0 || buffer_get(p) != token { return 0; }
+    return p;
+}
+
+fn gl_access(reg: i64, op: i64, token: i64, offset: i64, value: i64) -> i64 {
+    let p = gl_entry(reg,token);
+    if p == 0 { return -9; }
     let base = buffer_get(p+8);
     let length = buffer_get(p+16);
-    if base == 0 || buffer_get(p) != token { return -9; }
     if op == 1 {
         let rc = free_buffer(base,length);
         if rc == 0 { buffer_set(p+8,0); }
@@ -75,6 +81,32 @@ export fn gl_shared(op: i64, id: i64, offset: i64, size: i64, value: i64) -> i64
     if reg < 0 { return reg; }
     if buffer_cas(reg,0,1) != 0 { return -16; }
     let rc = if op == 0 { gl_open(reg,id,offset,size,value) } else { gl_access(reg,op,id,offset,value) };
+    let _ = buffer_cas(reg,1,0);
+    return rc;
+}
+
+// A bounded byte copy is ordered but need not be atomic. The caller owns
+// the file lock protocol and retries inconsistent multiword snapshots.
+fn gl_copy_locked(reg: i64, ptr: i64, size: i64, token: i64, offset: i64, write: i64) -> i64 {
+    let p = gl_entry(reg,token);
+    if p == 0 { return -9; }
+    let base = buffer_get(p+8);
+    let length = buffer_get(p+16);
+    if offset < 0 || size < 0 || size > 65536 || offset > length-size { return -22; }
+    if write != 0 && write != 1 { return -22; }
+    if write == 1 && buffer_get(p+24) == 0 { return -13; }
+    if size == 0 { return 0; }
+    if write == 1 { view_fence(); }
+    let rc = wt_store_sync_page(ptr,size,base+offset,write);
+    if write == 0 { view_fence(); }
+    return rc;
+}
+
+export fn gl_region_copy(ptr: i64, size: i64, token: i64, offset: i64, write: i64) -> i64 {
+    let reg = gl_registry();
+    if reg < 0 { return reg; }
+    if buffer_cas(reg,0,1) != 0 { return -16; }
+    let rc = gl_copy_locked(reg,ptr,size,token,offset,write);
     let _ = buffer_cas(reg,1,0);
     return rc;
 }

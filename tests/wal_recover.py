@@ -270,6 +270,24 @@ class TestRebuild(Cold):
             self.assertRegex(calls,rf"db-shm>.*F_WRLCK.*l_start={offset}, l_len={length}.*= 0")
         self.assertRegex(calls,r"db-shm>.*F_RDLCK.*l_start=128, l_len=1.*= 0")
 
+    def test_reserved(self):
+        # Poison the whole detached index. Only the OS lock bytes may
+        # survive reconstruction, even in unused parts of the lookup.
+        expected,index = oracle(self.base,self.prefix)
+        stale = bytearray(b"\xa5"*len(index))
+        stale[120:128] = bytes(range(1,9))
+        self.cold("reserved",stale=stale)
+        p = self.start("ready0")
+        self.assertEqual(raw(self.shm),index[:120]+stale[120:128]+index[128:])
+        self.assertEqual((raw(self.path),raw(self.wal)),(self.base,self.prefix))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(state(db),expected)
+            self.finish(p)
+            db.execute("UPDATE state_floor SET version=9")
+            db.commit()
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(state(db),{**expected,"state_floor":[(1,1,9)]})
+
     def test_tails(self):
         suffix = self.encode(self.prefix)
         stale = oracle(self.base,self.prefix+suffix)[1]

@@ -716,6 +716,7 @@ Both direct profiles run `tests/gate.py wal-recover`. [The recovery scanner](sql
 [The live gate](tests/wal_recover.py) runs as part of `wal-recover` in both profiles. All files are disposable.
 
 - **test_lease** traces the recovery lock set, DMS downgrade and absence of data writes. Starting with no SHM or stock owner, another Goose process appends under the recovered lease. Stock reads, appends, truncates and reopens. Active stock writers and readers prevent recovery.
+- **test_reserved** poisons the entire detached index. Preserve eight nonzero OS lock bytes, compare all other bytes with independent stock recovery, then require a stock write, reopen and integrity check. Only the exclusive rebuild may copy lookup entries in bulk.
 - **test_tails** replaces stale index contents on the same inode. Require stock-equivalent reconstruction, old or new visibility, a subsequent stock append and clean reopen for partial headers, partial payloads, valid uncommitted frames, damage and complete commits.
 - **test_ownership** exercises each required byte conflict, an aliased WAL, short SHM and invalid WAL. No takeover or destructive resize is permitted.
 - **test_interrupt** kills the owner at eight phases from lock acquisition through both header copies. Alternate Goose and stock recovery. Trace the stock writer encountering the exclusive DMS before killing the owner. Require the latest whole revision and integrity.

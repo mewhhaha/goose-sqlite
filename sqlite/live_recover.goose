@@ -72,17 +72,24 @@ fn read_generation(file: const linux::File&, length: i64, log: u8[>..]&) -> bool
 }
 
 fn rebuild_region<S>(r: WalReader&, region: const u8[:], observer: S&) -> bool {
+    if region.len < SHM_SIZE || region.len%SHM_SIZE != 0 { return false; }
     // Invalidate both copies before touching payload. Bytes 120..127 are
     // reserved for OS locks. Never overwrite them through a mapped view.
     if !publish_word(r,12,0) || !publish_word(r,60,0) { return false; }
     linux::shared_barrier();
     observer.phase("invalid",0);
-    if !copy_lookup(r,region,24,4096) { return false; }
+    // Only these two exclusive DMS callers may transfer the directory
+    // in bulk. Keep checkpoint words atomic and skip the lock bytes.
+    for i in 24..34 {
+        if i == 30 || i == 31 { continue; }
+        if !publish_word(r,i*4,binary::u32le(region,i*4)) { return false; }
+    }
+    if !copy_lookup(r,region,136,16384) { return false; }
     observer.phase("directory",0);
-    if !copy_lookup(r,region,4096,8192) { return false; }
+    if !copy_lookup(r,region,16384,SHM_SIZE) { return false; }
     observer.phase("lookup",0);
     if region.len > SHM_SIZE {
-        if !copy_lookup(r,region,8192,region.len/4) { return false; }
+        if !copy_lookup(r,region,SHM_SIZE,region.len) { return false; }
         observer.phase("extended",0);
     }
     if !publish_header(r,region[..48],48,observer) || !publish_header(r,region[..48],0,observer) {
@@ -220,10 +227,18 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
 }
 
 fn copy_lookup(r: const WalReader&, region: const u8[:], start: i64, stop: i64) -> bool {
-    if stop*4 > region.len { return false; }
-    for i in start..stop {
-        if i == 30 || i == 31 { continue; }
-        if !publish_word(r,i*4,binary::u32le(region,i*4)) { return false; }
+    if start < 136 || stop > region.len || start >= stop { return false; }
+    // Headers are still invalid. Verify every byte before publishing
+    // either header, including stale entries beyond the last frame.
+    var check: u8[SHM_SIZE] = [0;SHM_SIZE];
+    var pos = start;
+    while pos < stop {
+        let n = min(stop-pos,SHM_SIZE);
+        let expected = region[pos..pos+n];
+        if linux::write_region(r.region,pos,expected) != 0
+            || linux::read_region(r.region,pos,check[..n]) != 0
+            || check[..n] != expected { return false; }
+        pos += n;
     }
     return true;
 }
