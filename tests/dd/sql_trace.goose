@@ -1,11 +1,11 @@
 import std;
 import os;
-// Import the pager first, so only the explicitly bound symbols form
-// the final run of imports in the direct Wasm module.
+// As in the full server, lower the memory helpers before live Linux
+// imports. The executable gates exercise relocated calls in both directions.
+import sqlite.sql_abi;
 import sqlite.sql_owner;
 import linux.wakeup;
 import linux.poll;
-import sqlite.sql_abi;
 import sqlite.host;
 import dd_floor;
 import dd_observer;

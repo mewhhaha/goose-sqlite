@@ -112,8 +112,8 @@ def bind_guest(raw, host):
 
 
 def intrinsics(source, target):
-    # Only memory primitives remain. Define the import suffix at identical
-    # indices, leaving all existing function, table and export indices intact.
+    # Promote only the three memory primitives. Keep every defined
+    # function at its original index, including all exported providers.
     section, sections, types = check(source,{})
     stream = section(2)
     new_types, bodies, keep = [], [], []
@@ -123,17 +123,18 @@ def intrinsics(source, target):
         "dd_copy_in": ((b"\x7e"*3,b""), b"\x20\0\x20\2\x20\1\xfc\x0a\0\0"),
         "dd_copy_out": ((b"\x7e"*3,b""), b"\x20\0\x20\1\x20\2\xfc\x0a\0\0"),
     }
-    for _ in range(unsigned(stream)):
+    kept, moved = [], []
+    for index in range(unsigned(stream)):
         start = stream.tell()
         namespace, name = vector(stream), vector(stream).decode()
         if stream.read(1) != b"\0":
             raise ValueError("expected imported functions")
         tid = unsigned(stream)
         if name not in operations:
-            if bodies:
-                raise ValueError(f"unexpected import after intrinsic suffix {name}")
+            kept.append(index)
             keep.append(stream.getvalue()[start:stream.tell()])
             continue
+        moved.append(index)
         signature, op = operations.pop(name)
         if namespace != b"env" or types[tid] != signature:
             raise ValueError(name)
@@ -146,7 +147,10 @@ def intrinsics(source, target):
         stream = section(tag)
         return uleb(unsigned(stream)+len(items)) + b"".join(items) + stream.read()
 
-    changed = {2: uleb(len(keep))+b"".join(keep), 3: prepend(3,new_types), 10: prepend(10,bodies)}
+    from dd_relocate import relocated
+    count, code = relocated(section,sections,kept+moved)
+    changed = {2: uleb(len(keep))+b"".join(keep), 3: prepend(3,new_types),
+               10: uleb(count+len(bodies))+b"".join(bodies)+code}
     target.write_bytes(b"\0asm\1\0\0\0" + b"".join(k+blob(changed.get(k[0],v)) for k,v in sections))
     check(target,{})
     print(f"Bound {len(BOUND)} DD SQL imports, {len(CATALOG_TYPES)-len(BOUND)} outside this build")

@@ -9,7 +9,6 @@ import tempfile
 import dd_link as link
 
 
-
 def stage(tree, linux, raw):
     shutil.copytree(link.ROOT/"sqlite", tree/"sqlite", dirs_exist_ok=True)
     shutil.copy2(link.ROOT/"sqlite.goose", tree)
@@ -18,7 +17,20 @@ def stage(tree, linux, raw):
 
 
 def check(wasm):
-    link.check(wasm, {})
+    section, _, types = link.check(wasm, {})
+    stream = section(2)
+    notify = []
+    for _ in range(link.unsigned(stream)):
+        namespace, name = link.vector(stream), link.vector(stream)
+        if stream.read(1) != b"\0":
+            raise ValueError("unexpected import kind")
+        typ = types[link.unsigned(stream)]
+        if name in (b"dd_address",b"dd_copy_in",b"dd_copy_out"):
+            raise ValueError("memory primitive still imported")
+        if name == b"dd_notify":
+            notify.append((namespace,typ))
+    if notify != [(b"env",(b"",b""))]:
+        raise ValueError("reassess native DD completion boundary")
     print("Full DD memory64: 22 SQL bindings, zero residual SQL imports. Native launch unverified.")
 
 
@@ -32,7 +44,9 @@ def direct(work, prepared, goosew, opt):
     subprocess.run([goosew,tree/"dd_server.goose","--target","wasm-direct",
                     "--wasm-memory64","--wasm-max-pages","1048576",opt,"-o",wasm],
                    check=True,timeout=180)
-    check(wasm)
+    linked = work/"linked.wasm"
+    link.intrinsics(wasm,linked)
+    check(linked)
 
 
 def launch(work, linux, opt):
@@ -47,11 +61,24 @@ def launch(work, linux, opt):
     products.mkdir()
     for path in (linux/"build").glob("*.tar.gz"):
         (products/path.name).symlink_to(path)
-    p = subprocess.run([linux/"build.py","--large-host",tree/"dd_server.goose"],
+    # Insert the same lowering between goosew and the actual Linux
+    # linker in the temporary archive only. Keep all host flags and limits.
+    source = (linux/"build.py").read_text()
+    anchor = "        wtime.link_linux_host("
+    if source.count(anchor) != 1:
+        raise ValueError("Linux linker hook changed")
+    driver = linux/"bind_dd.py"
+    driver.write_text(source.replace(anchor, """        import dd_link
+        raw = wasm.with_suffix(".raw.wasm")
+        wasm.rename(raw)
+        dd_link.intrinsics(raw,wasm)
+"""+anchor))
+    p = subprocess.run([sys.executable,"-B",driver,"--large-host",tree/"dd_server.goose"],
                        cwd=linux, capture_output=True,timeout=300,
-                       env=dict(os.environ,BUILD_OUT=str(products),GOOSE_OPT=opt,GOOSEW_DAEMON="0"))
+                       env=dict(os.environ,BUILD_OUT=str(products),GOOSE_OPT=opt,GOOSEW_DAEMON="0",
+                                PYTHONPATH=str(link.ROOT/"scripts")))
     wasm = products/"dd_server.wasm"
-    marker = b'"env"::"dd_address" (FuncType { params: [I64, I64], results: [I64] }) is not supported'
+    marker = b'"env"::"dd_notify" (FuncType { params: [], results: [] }) is not supported'
     if not wasm.exists() or not p.returncode or (products/"dd_server.elf").exists() or marker not in p.stderr:
         raise SystemExit(f"full server link changed {p.stderr[-1600:]!r}")
     check(wasm)

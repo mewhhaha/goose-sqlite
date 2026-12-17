@@ -62,6 +62,33 @@ class TestOwner(Fixture):
         self.assertNotIn(b"NEEDED",headers)
         self.run_guest("read",b"4\n")
 
+    def test_relocate(self):
+        from io import BytesIO
+        sys.path.insert(0,str(dd_oracle.ROOT/"scripts"))
+        try:
+            import dd_link
+            from dd_relocate import relocated
+            # Import 1 moves behind 2 and 3. Constants and v128
+            # immediates containing a call opcode must be untouched.
+            fixed = b"\0\x41\x10\x1a\xfd\x0c"+b"\x10\x01"*8+b"\x1a"
+            body = fixed+b"\x10\x01\x10\x02\x10\x04\x0b"
+            sections = {6:b"\0",7:b"\0",10:b"\1"+dd_link.blob(body)}
+
+            def move():
+                return relocated(lambda n: BytesIO(sections[n]),[],[0,2,3,1])
+
+            self.assertEqual(move(),(1,dd_link.blob(fixed+b"\x10\x03\x10\x01\x10\x04\x0b")))
+            for bad in (b"\0\xd2\x01\x0b",b"\0\x10\x81\0\x0b",b"\0\x0b\xff"):
+                sections[10] = b"\1"+dd_link.blob(bad)
+                with self.assertRaises(ValueError):
+                    move()
+            sections[10] = b"\1"+dd_link.blob(body)
+            sections[7] = b"\1\1f\0\1"
+            with self.assertRaises(ValueError):
+                move()
+        finally:
+            sys.path.pop(0)
+
     def test_frames(self):
         self.db.execute("PRAGMA foreign_keys=ON")
         for v in [0,1,127,128,2**32+7,2**63-1]:
