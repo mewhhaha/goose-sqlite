@@ -302,15 +302,30 @@ fn observer_trace(path: const u8[:]) {
     var line: u8[>..] = [];
     var stmt: i64 = -1;
     var token = StorageToken {};
+    var cache = KvRows {};
+    var sibling: i64 = -1;
     loop {
         line.clear();
         if !read_line(line) { break; }
         let op = line[..];
         var rc: i64 = 0;
-        if op == "sample" { rc = memo_version(shard); }
+        if op == "fetch" || op == "reject-read" || op == "fetch73" || op == "fetch-late" || op == "hit" || op == "hit73" || op == "wrong-binding" {
+            let key = if op == "fetch73" || op == "hit73" { "73" } else { "k" };
+            cached_read(cache,db,shard,key,op);
+            continue;
+        }
+        if op == "capture" { capture_read(2,shard); }
+        else if op == "sample" { rc = memo_version(shard); }
         else if op == "direct" { rc = sql_version(db); }
+        else if op == "sibling" {
+            if sibling < 0 {
+                sibling = dd_db_open(path);
+                if sibling <= 0 || sibling == db || sql_observer(sibling) != sibling { abort("sibling"); }
+            }
+            rc = sql_version(sibling);
+        }
         else if op == "grant" {
-            g_fetch.jobs[2] = FetchJob { external_version: memo_version(shard), shard: shard, op: 1, .. };
+            capture_read(2,shard);
             token = before_submit(2,0,0);
             if token.observer != db { abort("observer identity"); }
             rc = token.version;
@@ -364,5 +379,53 @@ fn observer_trace(path: const u8[:]) {
         print(rc);
         flush_stdout();
     }
+    if sibling > 0 { dd_db_close(sibling); }
     dd_db_close(db);
+}
+
+fn cached_read(cache: KvRows&, db: i64, shard: i64, key: const u8[:], op: const u8[:]) {
+    var query: u8[>..] = [];
+    query.append("b");
+    query.append(key);
+    var data: u8[>..] = [];
+    var found = false;
+    if op == "hit" || op == "hit73" || op == "wrong-binding" {
+        let split = if op == "wrong-binding" { 0 } else { 1 };
+        found = read_local_kv(cache,query[..],split,data);
+    } else {
+        if op != "fetch-late" { capture_read(2,shard); }
+        var batch: u8[>..] = [];
+        var p = SqlParams {};
+        kv_params(p,"w","b",key);
+        lookup_batch(batch,p);
+        var output: u8[>..] = [];
+        let ok = run_job(BatchJob { db: db, write: false, batch: batch[..] },output);
+        if op == "reject-read" {
+            let token = before_submit(2,0,-3);
+            if ok || output.len != 0 || token.observer >= 0 { abort("unsafe KV failure"); }
+            print(-3);
+            flush_stdout();
+            return;
+        }
+        if !ok { abort("KV read"); }
+        var result = SqlResult {};
+        var pos: i64 = 0;
+        if !sql_batch_next(output[..],pos,result) || pos != output.len ||
+            result.col_count != 1 || result.row_count > 1 { abort("KV framing"); }
+        found = result.row_count == 1;
+        if found {
+            if sql_cell(result,0,0).tag != 4 { abort("expected blob"); }
+            data.append(sql_cell_bytes(result,0,0));
+        }
+        let token = before_submit(2,0,if found { 0 } else { -2 });
+        remember_kv(cache,token,query[..],1,data[..]);
+    }
+    if found {
+        print(data.len);
+        write_stdout(data[..]);
+    } else {
+        if data.len != 0 { abort("bytes on miss"); }
+        print(-1);
+    }
+    flush_stdout();
 }

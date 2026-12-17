@@ -6,7 +6,7 @@ The CLI remains offline. A separate Linux test driver performs in-place rollback
 
 See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification harness. Run `./scripts/check.sh fast` or `./scripts/check.sh release` on Debian 13 x86-64. Both require binutils and strace for the Linux fault tests and include a separate stock DD reference, differential rollback KV, Memory and cache traces and benchmarks. The DD replacement gate is blocked.
 
-A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DD’s open pragmas, prepared version floor and Memory metadata lookup on disposable WAL shards. Its [bound KV write gate](SPEC.md#bound-dd-kv-writes) exercises the synchronous DD worker branch through stock-compatible WAL commit and rollback. The [persistent DD observer](SPEC.md#dd-observer-and-invalidation) detects local and external commits while suppressing pending writes. The serialized executor covers 17 of 22 host imports. Native worker handoff, Memory pins, checkpoint binding and general transactional SQL remain blocked.
+A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DD’s open pragmas, prepared version floor and Memory metadata lookup on disposable WAL shards. Its [bound KV write gate](SPEC.md#bound-dd-kv-writes) exercises the synchronous DD worker branch through stock-compatible WAL commit and rollback. The [persistent DD observer](SPEC.md#dd-observer-and-invalidation) invalidates Scriptw’s KV cache after local or external commits and suppresses hits during pending writes. The serialized executor covers 17 of 22 host imports. Native worker handoff, Memory pins, checkpoint binding and general transactional SQL remain blocked.
 
 ## Try it
 

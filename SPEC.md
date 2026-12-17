@@ -83,7 +83,16 @@ Match [SQLite data_version](https://sqlite.org/pragma.html#pragma_data_version) 
 | sql_memory_unpin | Unbound. The final owner subtracts one exactly once and notifies waiters if the old value exceeded one. Test transfer and cancellation. |
 | dd_db_checkpoint | Unbound. Run stock-compatible main TRUNCATE with busy handling and surviving owners. Sole-owner reset alone is insufficient. |
 
-TestObserver requires persistent descriptor and mapping lifetime, external writes and resets, local commit suppression until both pending jobs drain, cancellation including delayed completion after reopen, independent owners, a writer-side pinned statement, contention misses and a seeded 80-step schedule. A single serialized owner processes all events. Direct concurrent access to this process-local registry is unsupported. Native worker handoff must route to that owner with generation-checked IDs or provide verified shared synchronization. The full-server gate remains blocked.
+TestObserver requires persistent descriptor and mapping lifetime, external writes and resets, local commit suppression until both pending jobs drain, cancellation including delayed completion after reopen, independent owners within and across processes, a writer-side pinned statement, contention misses and a seeded 80-step schedule. A single serialized owner processes all events. Direct concurrent access to this process-local registry is unsupported. Native worker handoff must route to that owner with generation-checked IDs or provide verified shared synchronization. The full-server gate remains blocked.
+
+TestLane takes the original scheduler's version sample before the bound SELECT of one non-deleted worker_kv value. Run the query through the same worker and pager, then pass the granted token to Scriptw's original KvRows, remember_kv and read_local_kv functions. Only the exact DD statement is eligible. The statement owns the BLOB through row consumption or finish, within a 4096-byte buffer and the stricter existing local record limit. The binary result must match an independent stock SELECT. A tombstone yields no row. No token may be granted on a failed lookup.
+
+| Required TestLane evidence | Contract |
+|---|---|
+| stock, local | Match empty and binary values. Deny wrong binding boundaries, suppress queued writes and preserve reads after rollback. Invalidate on external and local publication, TRUNCATE and owner replacement. |
+| capture | Race the pre-read sample with a stock commit. A stale or suppressed observation cannot authorize a hit. Reader contention forces a miss. |
+| payload | Compare a 3840-byte value, then tombstone it. Reject a stock overflow row with no partial output or cache grant. |
+| failed_release | Inject EIO at the auxiliary mark unlock. Disable cache hits until close, preserve primary reads and recover with a fresh owner. |
 
 ### Bound DD KV writes
 

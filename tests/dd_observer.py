@@ -38,7 +38,11 @@ class Observed(Fixture):
                 line = p.stdout.readline()
                 if not line:
                     self.fail((command,p.communicate(timeout=5)))
-                self.assertEqual(int(line),expected,command)
+                if isinstance(expected,bytes):
+                    self.assertEqual(int(line),len(expected),command)
+                    self.assertEqual(p.stdout.read(len(expected)),expected,command)
+                else:
+                    self.assertEqual(int(line),expected,command)
 
             try:
                 yield step,p
@@ -156,16 +160,20 @@ class TestObserver(Observed):
         with self.actor() as (one,_), self.actor() as (two,_):
             v = self.version()
             one("grant",v)
+            one("sibling",v)
             two("grant",v)
             one("queue")
             one("direct",-1)
+            one("sibling",v)
             two("sample",v)
             one("worker",12)
             one("sample",-1)
+            one("sibling",self.version())
             two("token",self.version())
             one("finish")
             one("sample",self.version())
             one("underflow")
+            one("sibling",self.version())
             one("token",-1)
             one("sample",-1)
             two("sample",self.version())
@@ -218,3 +226,123 @@ class TestObserver(Observed):
                 step("cancel")
             step("token",self.version())
             state(self.db)
+
+
+class TestLane(Observed):
+    def value(self,key="k"):
+        row = self.stock.execute("SELECT value FROM worker_kv WHERE worker=? AND binding=? AND key=? AND deleted=0",
+                                 ("w","b",key)).fetchone()
+        return -1 if row is None else row[0]
+
+    def test_stock(self):
+        with self.actor() as (step,_):
+            step("hit",-1)
+            step("fetch",self.value())
+            step("hit",self.value())
+            step("wrong-binding",-1)
+            step("hit73",-1)
+            self.db.executescript("BEGIN IMMEDIATE; UPDATE worker_kv SET value=x'FFFF';")
+            step("hit",self.value())
+            self.db.rollback()
+            step("hit",self.value())
+            self.db.execute("UPDATE worker_kv SET value=?",(b"new\x00blob\n\xff",))
+            step("hit",-1)
+            step("fetch",self.value())
+            step("hit",self.value())
+            self.db.execute("UPDATE worker_kv SET value=x''")
+            step("hit",-1)
+            step("fetch",b"")
+            step("hit",b"")
+            step("floor",4)
+            self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+            step("hit",-1)
+            step("fetch",b"")
+            step("close")
+            step("reopen")
+            step("hit",-1)
+            step("fetch",b"")
+            step("hit",b"")
+        state(self.db)
+
+    def test_local(self):
+        with self.actor() as (step,_):
+            step("fetch",self.value())
+            step("queue")
+            step("hit",-1)
+            step("stale",4)
+            step("hit",-1)
+            step("cancel")
+            step("hit",self.value())
+            step("queue")
+            step("worker",12)
+            step("hit",-1)
+            step("finish")
+            step("hit",-1)
+            step("fetch",self.value())
+            step("hit",-1)
+            step("fetch73",self.value("73"))
+            step("hit73",b"last\0")
+            self.db.execute("UPDATE worker_kv SET value=x'1234' WHERE key='73'")
+            step("hit73",-1)
+            step("fetch73",self.value("73"))
+            step("hit73",self.value("73"))
+        state(self.db)
+
+    def test_capture(self):
+        with self.actor() as (step,_):
+            step("capture")
+            self.db.execute("UPDATE worker_kv SET value=x'007f'")
+            step("fetch-late",self.value())
+            step("hit",-1)
+            step("fetch",self.value())
+            step("hit",self.value())
+            with self.hold(123,5):
+                step("hit",-1)
+            step("hit",self.value())
+            step("queue")
+            step("capture")
+            step("cancel")
+            self.db.execute("UPDATE worker_kv SET value=x'0111'")
+            step("fetch-late",self.value())
+            step("hit",-1)
+            step("fetch",self.value())
+            step("hit",self.value())
+
+    def test_payload(self):
+        with self.actor() as (step,_):
+            step("fetch",self.value())
+            self.db.execute("UPDATE worker_kv SET value=?",(bytes(range(256))*15,))
+            step("hit",-1)
+            step("fetch",self.value())
+            step("hit",self.value())
+            self.db.execute("UPDATE worker_kv SET deleted=1")
+            step("hit",-1)
+            step("fetch",self.value())
+            step("hit",-1)
+            # This stock row needs overflow storage outside the DD layout.
+            self.db.execute("UPDATE worker_kv SET value=zeroblob(4097), deleted=0")
+            self.assertEqual(len(self.value()),4097)
+            step("reject-read",-3)
+            step("hit",-1)
+        state(self.db)
+
+    def test_failed_release(self):
+        trace = self.ref.root/"observe.log"
+        prefix = ["strace","-qq","-o",trace,"-e","trace=fcntl"]
+        with self.actor(*prefix) as (step,_):
+            step("sample",self.version())
+        # Find the observer's reader-mark unlock, excluding the owner's
+        # initial WAL pragma. Do not depend on a fixed descriptor number.
+        unlocks = [i for i,line in enumerate(trace.read_text().splitlines(),1)
+                   if "F_UNLCK" in line and any(f"l_start={s}," in line for s in range(124,128))]
+        self.assertEqual(len(unlocks),2)
+        with self.actor(*prefix,"-e",f"inject=fcntl:error=EIO:when={unlocks[-1]}") as (step,_):
+            step("sample",-1)
+            step("direct",-1)
+            step("sample",-1)
+            step("floor",4)
+            step("close")
+            step("reopen")
+            step("sample",self.version())
+        self.assertIn("INJECTED",trace.read_text().splitlines()[unlocks[-1]-1])
+        self.assertEqual(state(self.db),self.old)

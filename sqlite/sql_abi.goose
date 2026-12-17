@@ -37,7 +37,7 @@ export fn owned_sql_bind_number(stmt: i64, index: i64, tag: i64, v: i64) -> i64 
     let i = parameter_slot(stmt,index);
     if i < 0 || (tag != 0 && tag != 1) { return -1; }
     var param = Parameter { tag: tag, number: v, .. };
-    if tag == 1 && pool[i].plan == Plan.MemoryVersion {
+    if tag == 1 && (pool[i].plan == Plan.MemoryVersion || pool[i].plan == Plan.KvValue) {
         var text: u8[>..] = [];
         format(text,v);
         for b,j in text { param.text[j] = b; }
@@ -62,7 +62,7 @@ export fn owned_sql_columns(stmt: i64) -> i64 {
     let i = borrower(stmt);
     if i < 0 { return -1; }
     let p = pool[i].plan;
-    return if p == Plan.Floor || p == Plan.MemoryVersion || p == Plan.Wal || p == Plan.Full || p == Plan.Foreign { 1 } else { 0 };
+    return if p == Plan.Floor || p == Plan.KvValue || p == Plan.MemoryVersion || p == Plan.Wal || p == Plan.Full || p == Plan.Foreign { 1 } else { 0 };
 }
 
 export fn owned_sql_next(stmt: i64) -> i64 {
@@ -74,18 +74,21 @@ export fn owned_sql_next(stmt: i64) -> i64 {
 export fn owned_sql_type(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
+    if pool[i].plan == Plan.KvValue { return 4; }
     return if pool[i].plan == Plan.Wal { 3 } else { 1 };
 }
 
 export fn owned_sql_number(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
+    if pool[i].plan == Plan.KvValue { return -1; }
     return pool[i].value;
 }
 
 export fn owned_sql_size(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
+    if pool[i].plan == Plan.KvValue { return pool[i].blob_len; }
     var buf: u8[20] = [0;20];
     return bytes(i,buf[..]);
 }
@@ -93,6 +96,11 @@ export fn owned_sql_size(stmt: i64, col: i64) -> i64 {
 export fn owned_sql_copy(stmt: i64, col: i64, ptr: i64, n: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
+    if pool[i].plan == Plan.KvValue {
+        if n != pool[i].blob_len { return -1; }
+        if n > 0 { copy_out(ptr,pool[i].blob[..n]); }
+        return 0;
+    }
     var buf: u8[20] = [0;20];
     if n != bytes(i,buf[..]) { return -1; }
     copy_out(ptr,buf[..n]);

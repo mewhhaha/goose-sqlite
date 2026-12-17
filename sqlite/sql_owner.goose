@@ -9,7 +9,7 @@ import linux.file;
 import sqlite.sql_write;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Begin, Reserve, Upsert, Commit, Rollback }
+enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, KvValue, Begin, Reserve, Upsert, Commit, Rollback }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -38,6 +38,8 @@ struct Connection {
     plan: Plan = Plan.Invalid,
     step: Step = Step.Ready,
     value: i64 = 0,
+    blob: u8[4096] = [0;4096],
+    blob_len: i64 = 0,
     foreign: bool = false,
     sync: i64 = 2,
 }
@@ -108,6 +110,9 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?" {
         return Plan.MemoryVersion;
     }
+    if sql == "SELECT value FROM worker_kv WHERE worker = ? AND binding = ? AND key = ? AND deleted = 0" {
+        return Plan.KvValue;
+    }
     if sql == "BEGIN IMMEDIATE" { return Plan.Begin; }
     if sql == "COMMIT" { return Plan.Commit; }
     if sql == "ROLLBACK" { return Plan.Rollback; }
@@ -145,6 +150,7 @@ fn finish_on(db: i64, stmt: i64) -> bool {
     pool[i].params = [Parameter {}; 7];
     pool[i].plan = Plan.Invalid;
     pool[i].value = 0;
+    pool[i].blob_len = 0;
     if !pool[i].active && !pager_linux::release_pin(pool[i].reader) {
         close(db);
         return false;
@@ -168,7 +174,7 @@ fn close(db: i64) {
 fn parameters(p: Plan) -> i64 {
     if p == Plan.Reserve { return 2; }
     if p == Plan.Upsert { return 7; }
-    return if p == Plan.MemoryVersion { 3 } else { 0 };
+    return if p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
 }
 
 fn parameter_slot(stmt: i64, index: i64) -> i64 {
@@ -204,6 +210,27 @@ fn memory_version(c: Connection&, db: sqlite::Database) -> i64 {
     }
 }
 
+// The DD scheduler requests one non-deleted value. Keep the BLOB owned
+// by the statement until the caller has finished copying its binary frame.
+fn kv_value(c: Connection&, db: sqlite::Database) -> i64 {
+    for i in 3 {
+        if c.params[i].length < 0 || c.params[i].tag == 4 { return 0; }
+    }
+    let key = sqlite::Key {
+        worker: c.params[0].text[..c.params[0].length],
+        binding: c.params[1].text[..c.params[1].length],
+        key: c.params[2].text[..c.params[2].length],
+    };
+    var data: u8[>..] = [];
+    var encoding: u8[>..] = [];
+    let rc = sqlite::get_kv(db,key,data,encoding);
+    if rc != 1 { return rc; }
+    if data.len > c.blob.len { return -1; }
+    c.blob_len = data.len;
+    copy_from(c.blob[..data.len],data[..]);
+    return 1;
+}
+
 fn read(c: Connection&) -> i64 {
     var wait = pager_linux::BusyWait {};
     var image: u8[>..] = [];
@@ -228,7 +255,9 @@ fn read(c: Connection&) -> i64 {
         if !pager_linux::busy_delay(wait) { return -2; }
     }
     let db, err = sqlite::parse_header(image[..],true);
-    if err.len != 0 || !sqlite::shard_layout(db) { return -1; }
+    if err.len != 0 { return -1; }
+    if c.plan == Plan.KvValue { return kv_value(c,db); }
+    if !sqlite::shard_layout(db) { return -1; }
     if c.plan == Plan.MemoryVersion { return memory_version(c,db); }
     if c.plan == Plan.Floor {
         c.value = sqlite::persisted_floor(db);
@@ -240,6 +269,7 @@ fn read(c: Connection&) -> i64 {
 fn advance(c: Connection&) -> i64 {
     if c.step == Step.Row {
         c.value = 0;
+        c.blob_len = 0;
         c.step = Step.Error;
         if !c.active && !pager_linux::release_pin(c.reader) { return -1; }
         c.step = Step.Done;
