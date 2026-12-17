@@ -1,6 +1,6 @@
 # Pager and recovery design
 
-**Next slice.** Add overflow allocation to the journaled KV growth path. Test reclaim and interrupted recovery before allowing page reuse. For WAL, exercise a sequence of routed splits and interleaved checkpoints against stock, including contention and retries. Integrate through DD's transaction owner before exposing the candidate to workers. Keep the actual DD WAL adoption gate separate.
+**Next slice.** Add overflow allocation to the journaled KV growth path. Test reclaim and interrupted recovery before allowing page reuse. For DD, bind the pinned memory64 open, prepared floor read, finish and close through one transaction owner. Compare lifetime, busy and error results against stock before exposing the candidate to workers. Keep the routed WAL split series through 36 pages as a regression gate. Keep the actual DD WAL adoption gate separate.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 

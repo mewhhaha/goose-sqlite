@@ -1,5 +1,6 @@
 """Grow an existing DD shard using the same direct-AOT pager as rollback mode."""
 from contextlib import closing
+import random
 import resource
 import signal
 import sqlite3
@@ -415,3 +416,64 @@ class TestGrowthPassive(Growth):
         reader.close()
         self.db.close()
         self.reopen()
+
+
+class TestGrowthSequence(Growth):
+    def put(self,key,payload,floor):
+        p = subprocess.run([*CMD,"disposable-put",self.path.name,str(floor),key],
+                           cwd=self.path.parent,input=payload,capture_output=True,timeout=5)
+        return p.returncode,p.stdout,p.stderr
+
+    def test_limit(self):
+        self.assertEqual(self.db.execute(TRUNCATE).fetchone(),(0,0,0))
+        self.cmd = [CMD[0].with_name("wal-read"),*CMD[1:],"disposable",self.path.name]
+        twin = self.ref.root/"series.db"
+        twin.write_bytes(raw(self.path))
+        stock = self.ref.connect(twin)
+        keys = [f"x{i}" for i in range(16000)]
+        keys = [k for k in keys if dd_oracle.route(b"w",b"b",k.encode())==self.ref.shard]
+        rng = random.Random(216)
+        sizes = {12}
+        for i,key in enumerate(keys[:260]):
+            payload = rng.randbytes(rng.randrange(350,485))
+            if i%16==0:
+                before = raw(self.path)
+                prior = state(self.db)
+                pinned = self.pin()
+                self.db.execute("BEGIN IMMEDIATE")
+                self.assertEqual(self.put(key,payload,4+i),(7,b"",b""))
+                self.db.rollback()
+                self.assertEqual(raw(self.wal),b"")
+            log = raw(self.wal)
+            result = self.put(key,payload,4+i)
+            if result[0]==3:
+                self.assertEqual(result,(3,b"",b""))
+                self.assertEqual(raw(self.wal),log)
+                self.assertEqual(max(sizes),36)
+                self.assertGreaterEqual(i,200)
+            else:
+                self.assertEqual(result,(0,b"committed\n",b""))
+                stock.execute("BEGIN IMMEDIATE")
+                stock.execute("UPDATE state_floor SET version=version+1")
+                stock.execute("INSERT INTO worker_kv VALUES('w','b',?,?,'binary',0,?)",(key,payload,i+5))
+                stock.commit()
+            self.assertEqual(state(self.db),state(stock))
+            pages = self.db.execute("PRAGMA page_count").fetchone()[0]
+            self.assertLessEqual(pages,36)
+            sizes.add(pages)
+            if i%16==15 or result[0]==3:
+                end = (self.wal.stat().st_size-32)//STEP
+                self.finish(self.start(mode="passive"),output=f"0 {end} 0\n".encode())
+                self.assertEqual(raw(self.path),before)
+                self.read(pinned,prior,"series-old.db")
+                self.finish(self.start(mode="passive"),output=f"0 {end} {end}\n".encode())
+                self.assertEqual(self.path.stat().st_size,pages*PAGE)
+                self.assertEqual(self.db.execute(TRUNCATE).fetchone(),(0,0,0))
+            if result[0]==3:
+                break
+        else:
+            self.fail("growth never reached the shard limit")
+        self.assertEqual(sizes,{12,*range(14,37)})
+        self.db.close()
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(state(db),state(stock))

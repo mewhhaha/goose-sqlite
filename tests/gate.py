@@ -8,6 +8,7 @@ REQUIRED = {
         "TestGrowthWrite": "table index first interrupt",
         "TestResize": "stock_table stock_index goose_table goose_index kill faults short missing",
         "TestGrowthPassive": "pinned zero race partial",
+        "TestGrowthSequence": "limit",
     }),
     "wal-regions": ("wal_regions", {
         "TestRegionRecovery": "rebuild space backfill",
