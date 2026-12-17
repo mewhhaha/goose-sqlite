@@ -15,7 +15,7 @@ from dd_write import apply, batch
 from contextlib import closing
 from dd_oracle import result
 from dd_sql import CMD
-from dd_storage import run, shard
+from dd_storage import SHARD, run, shard
 
 
 class TestWindow(unittest.TestCase):
@@ -94,6 +94,47 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(self.trace(self.state,"disposable-observe",self.state.name,stdin=b"fetch\n"),b"2\nxy")
         db.close()
         self.assertEqual(run(self.root,"init","x").split()[-1],b"2")
+
+    def test_shard_catalog(self):
+        # Stock creates all 11 entries, including implicit primary indexes.
+        self.state.unlink()
+        with closing(sqlite3.connect(self.state)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(),("wal",))
+            db.executescript("".join(SHARD))
+        db=self.seed(self.state,512,1800)
+        self.assertEqual(run(self.root,"init","x").split()[-1],b"2")
+        db.execute("CREATE TRIGGER allowed BEFORE INSERT ON memory_outbox "
+                   "WHEN NEW.kind='bad' BEGIN SELECT RAISE(ABORT,'rejected'); END")
+        self.assertEqual(run(self.root,"init","x").split()[-1],b"2")
+        db.execute("CREATE TRIGGER unexpected AFTER DELETE ON worker_kv BEGIN SELECT 1; END")
+        run(self.root,"init","x",rc=4)
+        db.execute("DROP TRIGGER unexpected")
+        db.execute("DROP TRIGGER allowed")
+        db.close()
+        # Before any sidecar exists, independently change the rowid and
+        # the final payload byte of every stock schema record.
+        original=self.state.read_bytes()
+        self.assertEqual(original[100],13)
+        self.assertEqual(struct.unpack_from(">H",original,103)[0],11)
+        for i in range(11):
+            start=struct.unpack_from(">H",original,108+2*i)[0]
+            rowid=start+(2 if original[start]&128 else 1)
+            self.assertEqual(original[rowid],i+1)
+            size=original[start] if rowid==start+1 else ((original[start]&127)<<7)+original[start+1]
+            for offset in (rowid,rowid+size):
+                damaged=bytearray(original)
+                damaged[offset]^=1
+                self.state.write_bytes(damaged)
+                run(self.root,"init","x",rc=4)
+                self.assertFalse(Path(str(self.state)+"-wal").exists())
+                self.assertEqual(self.state.read_bytes(),damaged)
+        self.state.write_bytes(original)
+        self.assertEqual(run(self.root,"init","x").split()[-1],b"2")
+        with closing(sqlite3.connect(self.state)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            db.execute("ALTER TABLE worker_kv ADD COLUMN extra INTEGER")
+            run(self.root,"init","x",rc=4)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
     def test_ceiling(self):
         # A sparse extension inconsistent with page one must still fail.

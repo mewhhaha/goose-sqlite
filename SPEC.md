@@ -1619,8 +1619,9 @@ slow first requests at one frame. Do not infer a worst-case bound.
 
 After acquiring the same reader and checkpoint guards, validate the
 whole committed prefix with the existing header, salt, checksum, page,
-commit and growth checks. Only an ordinary read with a successful WAL
-mapping (at least eight frames) uses the compact lookup. Short WALs
+commit and growth checks. Ordinary DD connections request the full
+stock directory. The separate compact lookup experiment requires a
+successful WAL mapping (at least eight frames). Short WALs
 and failed mapping attempts keep the original full region path. The
 [all-length experiment](LOOKUP_COSTS.md) did not establish short-WAL
 tail non-regression. A mapped ordinary read allocates just the first
@@ -1705,3 +1706,25 @@ shard for each catalog check took 2.80 ms across 64 admissions.
 Measure removing that private construction while still checking
 every current schema record, without caching database facts across
 statements. No timing threshold substitutes for the call counts.
+
+
+### Direct shard catalog comparison
+
+The window path reads the current page one and still parses geometry,
+encoding, extent and root constraints. On a schema miss, compare eleven
+ordered, fully decoded records from the actual leaf to the same encoder
+and root definitions used for fresh shard creation. Require matching
+rowids and every payload byte. Disallow overflow into another page.
+Validate every extra record with the existing restricted trigger parser.
+No database-specific facts are reused by this change. Keep the cache,
+control and general image readers separate. The mapped WAL lookup is
+only exercised by the explicit differential test and historical pins.
+
+In both profiles `dd-window.test_shard_catalog` starts with stock DD
+DDL, a stock-populated large shard and a valid current floor. Check
+an accepted assertion trigger, a rejected additional trigger, stock
+last-close and validation after trigger removal. Reject a changed rowid
+and changed payload in each of the eleven rows before creating any WAL.
+Check a successful reopen and stock integrity, then reject a stock-valid
+ALTER in an active WAL. Existing stock interleavings, real statement
+admission, corruption and recovery cases remain required.

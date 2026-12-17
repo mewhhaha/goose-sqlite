@@ -4,6 +4,7 @@
 namespace pager_linux;
 import sqlite.live_wal;
 import sqlite.catalog;
+import sqlite.leaf;
 import sqlite.shard_audit;
 import sqlite.wal_index;
 import linux.file;
@@ -331,12 +332,10 @@ fn verify_catalog<S>(w: Window&, target: sqlite::Target, proof: CatalogProof&, r
         if target != sqlite::Target.None && target != kind { continue; }
         let roots = sqlite::root_count(kind);
         if w.pages < roots { continue; }
-        var ref: u8[>..] = [];
-        let why = if kind == sqlite::Target.Cache { sqlite::create_cache(ref) } else { sqlite::create_shard(ref) };
-        let schema,issue = sqlite::open(ref[..]);
         var db = parsed;
         db.pages = roots;
-        if why.len == 0 && issue.len == 0 && sqlite::matches_schema(db,schema) {
+        let valid = if kind == sqlite::Target.Shard { sqlite::matches_shard_leaf(db) } else { matches_cache_leaf(db) };
+        if valid {
             copy_from(proof.leaf[..],head[100..]);
             proof.kind = kind;
             w.target = kind;
@@ -344,6 +343,13 @@ fn verify_catalog<S>(w: Window&, target: sqlite::Target, proof: CatalogProof&, r
         }
     }
     return false;
+}
+
+fn matches_cache_leaf(db: sqlite::Database) -> bool {
+    var ref: u8[>..] = [];
+    if sqlite::create_cache(ref).len != 0 { return false; }
+    let schema,issue = sqlite::open(ref[..]);
+    return issue.len == 0 && sqlite::matches_schema(db,schema);
 }
 
 fn pinned_window(w: Window&, r: const WalReader&, kind: sqlite::Target) -> bool {

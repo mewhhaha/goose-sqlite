@@ -143,9 +143,17 @@ fn add_root(image: u8[:], number: i64, table: const u8[:], ddl: const u8[:], suf
     let page = image[(number - 1) * PAGE_SIZE..number * PAGE_SIZE];
     init_leaf(page, 0);
     let index = ddl.len == 0;
+    if index { page[0] = 10; }
+    var record: u8[>..] = [];
+    root_record(record,number,table,ddl,suffix);
+    return insert_leaf(image[..PAGE_SIZE], 100, number - 1, record[..]);
+}
+
+// The same canonical payload is used for creation and read admission.
+fn root_record(record: u8[>..]&, number: i64, table: const u8[:], ddl: const u8[:], suffix: const u8[:] = "_1") {
+    let index = ddl.len == 0;
     var name: u8[>..] = [];
     if index {
-        page[0] = 10; // index leaf
         name.append("sqlite_autoindex_");
         name.append(table);
         name.append(suffix);
@@ -153,7 +161,9 @@ fn add_root(image: u8[:], number: i64, table: const u8[:], ddl: const u8[:], suf
         name.append(table);
     }
     // sqlite_schema(type, name, tbl_name, rootpage, sql)
-    var record: u8[>..] = [0, 23];
+    record.clear();
+    record.push(0);
+    record.push(23);
     write_varint(record, 13 + 2 * name.len);
     write_varint(record, 13 + 2 * table.len);
     record.push(1);
@@ -164,7 +174,6 @@ fn add_root(image: u8[:], number: i64, table: const u8[:], ddl: const u8[:], suf
     record.append(table);
     record.push(number as u8);
     record.append(ddl);
-    return insert_leaf(image[..PAGE_SIZE], 100, number - 1, record[..]);
 }
 
 // Every separator in a table interior page is the largest rowid of its

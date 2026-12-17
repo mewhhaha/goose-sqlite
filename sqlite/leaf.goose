@@ -185,6 +185,31 @@ fn matches_catalog(db: Database, reference: const u8[:], cache: bool = false) ->
     return matches_schema(db,expected);
 }
 
+// A window owns only the sqlite_schema leaf. Disallow overflow into
+// any root and compare each decoded row to the writer's canonical bytes.
+// No expected database, borrowed payload or validation survives this call.
+fn matches_shard_leaf(db: Database) -> bool {
+    if db.pages != 12 { return false; }
+    var source = Cursor { db: db, .. };
+    var row = Row {};
+    var record: u8[>..] = [];
+    if schema(source).len != 0 { return false; }
+    for i in 1..db.pages { source.seen[i] = 1; }
+    for number in 2..13 {
+        let more,err = next(source,row);
+        if err.len != 0 || !more || row.rowid != number-1 { return false; }
+        let def = shard_root(number);
+        root_record(record,number,def.name,def.sql);
+        if row.payload[..] != record[..] { return false; }
+    }
+    loop {
+        let more,err = next(source,row);
+        if err.len != 0 { return false; }
+        if !more { return true; }
+        if outbox_trigger(row,"") == TriggerResult.Unsupported { return false; }
+    }
+}
+
 fn matches_schema(db: Database, expected: Database) -> bool {
     var a = Cursor { db: db, .. };
     var b = Cursor { db: expected, .. };
