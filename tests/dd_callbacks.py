@@ -40,11 +40,14 @@ def proposals(p):
     return intents, saved
 
 
-def exchange(elf, path, cut, ref, db, before, snap):
-    with ExitStack() as stack, ev.adopt_orphans(), subprocess.Popen(
-            [elf, "--allow-files", ".", "--", "callback", "start"], cwd=path.parent, env={},
-            start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, bufsize=0) as p:
+def standalone(elf, path, mode, *values):
+    return subprocess.Popen([elf, "--allow-files", ".", "--", "callback", mode, *values],
+                            cwd=path.parent, env={}, start_new_session=True, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+
+
+def exchange(elf, path, cut, ref, db, before, snap, launch):
+    with ExitStack() as stack, ev.adopt_orphans(), launch(elf, path, "start") as p:
         try:
             port = int(line(p, b"port "))
             peers = [request(stack, port, name) for name in ("first", "second")]
@@ -93,13 +96,10 @@ def exchange(elf, path, cut, ref, db, before, snap):
         return after, saved
 
 
-def restart(elf, path, saved, expected):
+def restart(elf, path, saved, expected, launch):
     wal = path.with_suffix(".db-wal")
     old = (raw(path), raw(wal))
-    with ev.adopt_orphans(), subprocess.Popen(
-            [elf, "--allow-files", ".", "--", "callback", "restart", *saved],
-            cwd=path.parent, env={}, start_new_session=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+    with ev.adopt_orphans(), launch(elf, path, "restart", *saved) as p:
         try:
             out, err = p.communicate(timeout=15)
             assert (p.returncode, out, err) == (0, expected, b""), (p.returncode, out, err, expected)
@@ -109,7 +109,7 @@ def restart(elf, path, saved, expected):
     assert old == (raw(path), raw(wal))
 
 
-def legacy_replay(ref, path, saved):
+def legacy_replay(ref, path, saved, floor=6):
     # Stock DD is the first opener of this copy. Retain the stock control
     # and cache, replace only the disposable state image after closing it.
     for conn in ref.handles.values():
@@ -120,10 +120,44 @@ def legacy_replay(ref, path, saved):
     ref.path.with_suffix(".db-wal").write_bytes(raw(path.with_suffix(".db-wal")))
     ref.run_consumer("guest-replay")
     frames = [json.dumps({"replay": value}, separators=(",", ":")).encode() for value in saved]
-    assert ref.group == (6, 0, oracle.replies(*frames)), ref.group
+    assert ref.group == (floor, 0, oracle.replies(*frames)), ref.group
 
 
-def check(elf, cut, snapshot):
+def intermittent(elf, path, saved, after, snap, launch, ref):
+    # This copy has lost its writer and its supervisor after publication.
+    # Race an unrelated stock writer before the first recovery request.
+    target = path.parent/"external"/path.name
+    target.parent.mkdir()
+    target.write_bytes(raw(path))
+    target.with_suffix(".db-wal").write_bytes(raw(path.with_suffix(".db-wal")))
+    with closing(sqlite3.connect(target, isolation_level=None)) as stock:
+        assert snap(stock) == after
+        for rev in (7, 8):
+            stock.execute("BEGIN IMMEDIATE")
+            assert stock.execute("UPDATE state_floor SET version=? WHERE version=?", (rev, rev-1)).rowcount == 1
+            if rev == 7:
+                assert stock.execute("UPDATE worker_kv SET value=?,version=7 WHERE worker='w' AND key='k'",
+                                     (b"stock",)).rowcount == 1
+            else:
+                assert stock.execute("UPDATE memory_state SET value=?,version=8 WHERE binding='M' AND entity_key='73'",
+                                     (b"99",)).rowcount == 1
+                assert stock.execute("UPDATE memory_meta SET max_version=8 WHERE binding='M' AND entity_key='73'").rowcount == 1
+            restart(elf, target, saved, b"unavailable\n", launch)
+            stock.commit()
+            current = snap(stock)
+            for table in ("memory_outbox", "memory_commands"):
+                assert current[table] == after[table]
+            restart(elf, target, saved, REPLIES, launch)
+            assert snap(stock) == current
+        legacy_replay(ref, target, saved, floor=8)
+        assert snap(ref.db) == current
+        stock.execute("UPDATE memory_commands SET result_blob=x'30' WHERE idempotency_key='second'")
+        restart(elf, target, saved, b"diverged\n", launch)
+        assert snap(stock)["memory_outbox"] == after["memory_outbox"]
+    print("PASS intervening stock writers, retained replies and divergent evidence", flush=True)
+
+
+def check(elf, cut, snapshot, launch=standalone):
     ref = oracle.StockContract()
     try:
         ref.setUp()
@@ -147,7 +181,7 @@ def check(elf, cut, snapshot):
             with closing(sqlite3.connect(path, isolation_level=None)) as db:
                 db.executescript("BEGIN; UPDATE state_floor SET version=3; UPDATE state_floor SET version=4; COMMIT;")
                 prior = raw(wal)
-                after, saved = exchange(elf, path, cut, ref, db, before, snap)
+                after, saved = exchange(elf, path, cut, ref, db, before, snap, launch)
                 if cut == "writing":
                     assert raw(wal) == prior
                 live = before if cut in ("writing", "frame", "synced") else after
@@ -161,18 +195,20 @@ def check(elf, cut, snapshot):
                     dst.write_bytes(raw(path))
                     dst.with_suffix(".db-wal").write_bytes(raw(wal))
                 restart(elf, path, saved, b"unavailable\n" if cut in ("frame", "synced") else
-                        b"prior\n" if cut == "writing" else REPLIES)
+                        b"prior\n" if cut == "writing" else REPLIES, launch)
                 restart(elf, fresh, saved, b"unavailable\n" if cut == "frame" else
-                        b"prior\n" if cut == "writing" else REPLIES)
+                        b"prior\n" if cut == "writing" else REPLIES, launch)
                 if durable == after:
                     legacy_replay(ref, path, saved)
                     assert snap(ref.db) == after
                 for dst in (stock, fresh):
                     with closing(sqlite3.connect(dst)) as recovered:
                         assert snap(recovered) == durable
+                if cut == "published":
+                    intermittent(elf, path, saved, after, snap, launch, ref)
                 if cut == "disconnect":
-                    restart(elf, path, saved[::-1], b"diverged\n")
-                    restart(elf, path, saved, REPLIES)
+                    restart(elf, path, saved[::-1], b"diverged\n", launch)
+                    restart(elf, path, saved, REPLIES, launch)
                 assert snap(db) == live
             with closing(sqlite3.connect(path)) as reopened:
                 assert snap(reopened) == live
@@ -181,6 +217,6 @@ def check(elf, cut, snapshot):
     print("PASS compiled Scriptw Memory", cut, flush=True)
 
 
-def run(elf, snapshot):
+def run(elf, snapshot, launch=standalone):
     for cut in ("complete", "half-close", "disconnect", "both", "writing", "frame", "synced", "published"):
-        check(elf, cut, snapshot)
+        check(elf, cut, snapshot, launch)

@@ -55,7 +55,7 @@ fn compiled_memory(fd: i64, mode: const u8[:],first: const u8[:],second: const u
         ddsql::SavedCommand { sqlite::Key { "w","M","86" },"second",second }
     ];
     let evidence = ddsql::reconcile_group(db,4,group[..]);
-    if replay && evidence != ddsql::Evidence.Published {
+    if replay && evidence != ddsql::Evidence.Published && evidence != ddsql::Evidence.Retained {
         if evidence == ddsql::Evidence.Unavailable { print("unavailable"); }
         else if evidence == ddsql::Evidence.Prior { print("prior"); }
         else { print("diverged"); }
@@ -94,6 +94,9 @@ fn compiled_memory(fd: i64, mode: const u8[:],first: const u8[:],second: const u
         if replay {
             assert(expected == -1 && lanes::claim(box,stamp,false) == db);
             assert(lanes::finish(box,stamp,true) == lanes::Delivery.Reply);
+            var authorized: u8[>..] = [];
+            memory_replay(authorized,cmd.result);
+            assert(reply[..] == authorized[..] && sql_version(obs) == initial);
             callback_reply(fd,i,reply[..],-1);
             continue;
         }

@@ -22,8 +22,8 @@ fn group_published(token: i64) {
     assert(ack.token == token);
 }
 
-struct Cut {}
-fn phase(h: Cut&, label: const u8[:], i: i64) {
+struct MutationCut {}
+fn phase(h: MutationCut&, label: const u8[:], i: i64) {
     if label == "frame" && i == 0 { control("frame"); }
     if label == "synced" { control("synced"); }
 }
@@ -72,7 +72,7 @@ fn stage_group(work: GroupWork&, tx: sqlite::ChangeSet&, floor: i64) -> bool {
 fn run_group(job: const SqlJob&, memory: MemoryResult&, rows: u8[>..]&) -> bool {
     if !valid_group(job,12) { return false; }
     var work = GroupWork { job: copy(job), .. };
-    var hook = Cut {};
+    var hook = MutationCut {};
     if ddsql::memory_group(job.db,work,hook) != 0 { return false; }
     memory = work.result;
     rows.append(work.rows[..]);

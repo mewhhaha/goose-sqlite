@@ -335,7 +335,7 @@ Both handlers call `env.M.get(...).atomic`. Route entities 73 and 86 independent
 
 Keep a stock reader pinned at floor 4 across each barrier. Take independent disposable database and WAL copies without SHM before the last live connection closes. The outside test controller retains the original proposal results. A fresh process checks both expected command keys, ordered revisions and saved values under one evidence snapshot. Reversed evidence must diverge. Only after positive attribution may read-only guest requests resume from DD's saved results. Check their response bodies and require database and WAL bytes to stay unchanged. Independently reopen a cold copy with the pinned DD SQL caller and stock SQLite, verify the two replay frames and compare all tables again. Never feed a lost commit back into the queue.
 
-This is a staged single-shard probe with controlled admission and barriers. The HTTP routes, binding and prior floor are fixture inputs. The outside controller survives the child failures. General scheduling, loss of that controller, later intervening commits, mixed replay groups, external outbox delivery and exactly-once network delivery remain outside this gate. The next milestone is to keep command identity in a long-lived external supervisor, retire the entire failed generation and verify recovery with a concurrent stock writer advancing the floor. A conflicting result or an unresolved WAL tail must continue to block resubmission. General SQL, concurrent WAL reset, real device power loss and a production cutover rehearsal remain separate release requirements.
+This is a staged single-shard probe with controlled admission and barriers. The HTTP routes, binding and prior floor are fixture inputs. The outside controller survives the child failures. General scheduling, loss of that controller, later intervening commits, mixed replay groups, external outbox delivery and exactly-once network delivery remain outside this gate. The [admitted executable](#admitted-persistent-dd-executable) also exercises intervening stock writers and the external supervisor. A conflicting result or an unresolved WAL tail must continue to block resubmission. General SQL, concurrent WAL reset, real device power loss and a production cutover rehearsal remain separate release requirements.
 
 #### Local Linux x64 verification for this checkpoint
 
@@ -350,6 +350,23 @@ Use two clean source trees, one per profile. Set `GOOSEW_DAEMON=0` and point `XD
 | Registered cold build, seconds | 24.246 | 41.022 |
 
 These are single-run integration build times on Linux 6.18.64 x86-64 with glibc 2.41. Runs overlapped other test work. The strict server command stopped on the five missing crypto imports at the first profile with exit 1. The replacement command returned 2. No hosted CI or production readiness credit.
+
+### Admitted persistent DD executable
+
+Run after the direct build with local private histories containing [Linux L58](https://github.com/mewhhaha/goose-linux/tree/8b5e17f763f1023e53dd569e27cb7316a064d395), [codecs](https://github.com/mewhhaha/goose-codecs/tree/95ad733dc568297299f85fda188fe53e69a72ba6) and [HTTPS D33](https://github.com/mewhhaha/goose-https/tree/3042625254846eb3784cf3823b240fa482407457).
+
+```sh
+./scripts/dd-registered.sh /path/to/goose-linux --composed /path/to/goose-codecs --https /path/to/goose-https
+```
+
+The private command runs both profiles on Linux x86-64. Use the regular prerequisites, strace, OpenSSL CLI, Git, patch and read access to the pinned provider dependencies. The [selector](scripts/dd_composed.py) requires Linux's positive server link, static ELF and import audit. Keep the original --help and --persist --require-rollback tests. Run the [admitted callback suite](tests/dd_admitted.py) on that same native.elf, checking its device and inode via the live process. Linux uses goosew v2026.6-2 and wtime-aot v0.14.0. D33 builds its own admission and watchdog with verified goosew v2026.6-5 and wtime-aot v0.15.0. Both use wasm-direct and the x64 backend. The stock oracle is external.
+
+* Require the actual authorized /v1/deploy and /v1/admin/rollback paths. Start with empty control and cache files in a disposable directory, check public serving across generations, roll back to the first ID, verify the first response again after restart and run stock cold checks. Require 404 on a missing ID or another worker’s ID and 409 on an expired temporary deployment. Each rejection must leave the active version intact.
+* The [test-only storage entry](tests/dd/admitted.goose) uses D33's signed policy, admission receipt and live generation descriptor. Reject a truncated policy in the external supervisor. Revoke another watch after admission and require that no storage files appear. Only the harness obtains disposable write grants. Never ship this instrumented executable.
+* Require all eight Memory schedules above and six Linux socket schedules. The latter cover real Scriptw KV puts and gets, a parallel Memory point, reset before or after publication, loss of the writer or point worker and a new process reading the original or committed version. The outside controller verifies 43 admitted process starts including recovery. No command is reissued on receipt loss.
+* After losing a published Memory group, start stock SQLite on an independent copy. Let one write change an unrelated KV value at revision 7 and a second replace the entity count at revision 8. During each writer loan require unavailable evidence. Between writes require retained results of 11 and 21 even after the live count becomes 99. Compare both command rows, outbox, all six tables and integrity on stock DD reopen. A changed saved result must diverge. Neither the database nor WAL may change during a read-only retry.
+
+The server and controlled callback paths share the executable and storage owner. The controlled schedules select explicit routes and barrier positions. They do not certify arbitrary deployments, continuous watch enforcement while an operation is running, recovery from losing the external supervisor, outbox delivery, exactly-once HTTP delivery or device durability. Keep replacement blocked.
 
 ### Stock DD loopback restart
 

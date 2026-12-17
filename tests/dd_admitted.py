@@ -1,0 +1,152 @@
+"""Use D33's verified admission supervisor for one composed DD ELF."""
+from contextlib import contextmanager, ExitStack, closing
+from hashlib import sha256
+import os
+from pathlib import Path
+import sqlite3
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+import dd_callbacks
+from dd_mutations import snapshot
+import test_event as ev
+import test_shard_sockets as sockets
+from dd_lanes import expect
+
+from managed import RULE, issuer, sign
+from native import build as compile_worker
+from peer import listener
+from reference import certificates
+from restart import Policy, Supervisor, provision
+
+
+class Session:
+    def __init__(self, stack, binary, grant, key, floor, observed, guard, *, directory):
+        self.guard = guard
+        dns, origin = [stack.enter_context(listener()) for _ in range(2)]
+        fds = []
+        for _ in range(16):
+            fd = os.eventfd(0, os.EFD_CLOEXEC | os.EFD_NONBLOCK)
+            stack.callback(os.close, fd)
+            fds.append(fd)
+        fds.append(guard.stdout.fileno())
+        # Only disposable SQLite images are in the writable root. No
+        # policy store, issuer key, outbound credentials or source tree.
+        cmd = [binary, "--allow-files", ".", "--", grant, str(dns.getsockname()[1]),
+               key, str(origin.getsockname()[1]), "2500", str(observed),
+               "goose-managed", "dd-storage-v1", *map(str, fds)]
+        self.proc = stack.enter_context(subprocess.Popen(
+            cmd, env={}, cwd=directory, pass_fds=fds, stdin=subprocess.PIPE, bufsize=0,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True))
+        stack.callback(ev.drain_group, self.proc)
+
+    def advance(self, epoch, blob):
+        assert self.guard.poll() is None
+        self.proc.stdin.write(struct.pack("<q", epoch) + sha256(blob).digest())
+        expect(self.proc, b"admitted")
+
+    def stop(self):
+        assert self.proc.poll() is not None
+
+
+class Launch:
+    def __init__(self, stack, root, writer, binary):
+        certificates(root)
+        key, public = issuer(root, "sign.key")
+        self.policy = Policy(10, public, sign(key, (root/"ca.pem").read_bytes(), 10, table=[(7, RULE)]))
+        services = provision(stack, root, self.policy)
+        self.host = Supervisor(stack, root, writer, binary, services,
+                               controller=lambda *a, **kw: Session(*a, directory=self.directory, **kw))
+        self.calls = 0
+
+    def revoked(self, directory):
+        self.directory = directory
+        assert self.host.activate(self.policy)
+        guard = self.host.guard
+        p = self.host.running.proc
+        try:
+            guard.stdin.close()
+            assert guard.wait(timeout=5) == 0
+            out, err = p.communicate(input=b"start\n", timeout=5)
+            assert (p.returncode, out, err) == (0, b"", b"")
+            assert not list(directory.iterdir())
+        finally:
+            ev.drain_group(p)
+            self.host.drain()
+
+    @contextmanager
+    def open(self, elf, path, mode, *values):
+        assert elf == self.host.managed and self.host.running is None
+        self.directory = path.parent
+        assert self.host.activate(self.policy)
+        self.calls += 1
+        ctrl = self.host.running
+        p = ctrl.proc
+        try:
+            assert os.path.samefile(f"/proc/{p.pid}/exe", elf)
+            p.stdin.write(("\n".join([mode, *values])+"\n").encode())
+            yield p
+            assert ctrl.guard.poll() is None
+        finally:
+            try:
+                reaped = ev.drain_group(p)
+            finally:
+                self.host.drain()
+            assert reaped == 0
+
+    @contextmanager
+    def generation(self, elf, root, mode):
+        with ev.adopt_orphans(), self.open(elf, root/"shard-00.db", mode) as proc:
+            port = dd_callbacks.line(proc, b"")
+            assert port.strip().isdigit()
+            yield proc, int(port)
+
+
+def rollback_rejections(binary):
+    import live_registered as server
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = "export default {fetch(){return new Response('active');}}"
+        with server.launch(binary,root) as (port,post):
+            active = post("/v1/deploy", dict(name="fixture", source=source, assets=[], server_modules=[],
+                           config=dict(runtime="scriptw", public=True, bindings=[]), temporary=False))["deployment_id"]
+            assert ev.read(port, "ok") == b"active"
+        # Seed inactive, expired history with stock. Only DD ever changes
+        # the active pointer, including in the positive L58 rollback test.
+        with closing(sqlite3.connect(root/"control.db", isolation_level=None)) as db:
+            db.execute("""INSERT INTO deployments SELECT 'expired',worker_name,source,config_json,assets_json,
+                          server_modules_json,asset_headers,created_at_ms,1,1 FROM deployments""")
+        with server.launch(binary,root) as (port,post):
+            for key, worker in (("missing","fixture"), (active,"other")):
+                post("/v1/admin/rollback", dict(worker=worker, deployment_id=key),
+                     reject=(404,"deployment not found"))
+            post("/v1/admin/rollback", dict(worker="fixture", deployment_id="expired"),
+                 reject=(409,"expired temporary deployment cannot be rolled back"))
+            assert ev.read(port, "ok") == b"active"
+        server.stock(root, active, {active:source, "expired":source})
+        print("PASS missing, cross-worker and expired rollback rejected", flush=True)
+
+
+def exercise(binary, writer, src):
+    rollback_rejections(binary)
+    with TemporaryDirectory() as tmp, ExitStack() as stack:
+        launch = Launch(stack, Path(tmp), writer, binary)
+        assert not launch.host.confirm(launch.policy, candidate=launch.policy.blob[:-1])
+        print("PASS signed admission refuses truncated policy", flush=True)
+        with TemporaryDirectory() as denied:
+            launch.revoked(Path(denied))
+        print("PASS revoked generation refused before storage admission", flush=True)
+        dd_callbacks.run(binary, snapshot, launch.open)
+        for mode in ("normal", "before", "after", "lost", "lost-point", "lost-after"):
+            with TemporaryDirectory() as root:
+                sockets.scenario(binary, src, Path(root), mode, launch.generation)
+        assert launch.calls == 43, launch.calls
+        print("PASS admitted executable", sha256(binary.read_bytes()).hexdigest(), launch.calls, flush=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4 or not __debug__:
+        raise SystemExit("require server, profile, pinned server sources and assertions")
+    exercise(Path(sys.argv[1]), compile_worker(sys.argv[2],"admission"), Path(sys.argv[3]))
