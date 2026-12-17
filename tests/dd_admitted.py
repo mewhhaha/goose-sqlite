@@ -129,8 +129,82 @@ def rollback_rejections(binary):
         print("PASS missing, cross-worker and expired rollback rejected", flush=True)
 
 
+def deployed(binary):
+    """No barrier or alternate entry. Deploy through the authenticated server."""
+    import live_registered as server
+    from dd_oracle import route
+    import time
+
+    source = """export default { async fetch(req, env) {
+      if (req.url.endsWith('/put')) {
+        await env.KV.put('hello', 'written');
+        return new Response('put');
+      }
+      if (req.url.endsWith('/get')) return new Response(await env.KV.get('hello'));
+      const result = await env.M.get('20').atomic(tx => {
+        const n = (tx.get('count') || 10) + 1;
+        tx.put('count', n);
+        tx.emit('counter', n);
+        return n;
+      }, {idempotencyKey:'once'});
+      return new Response(String(result));
+    }}"""
+    bindings = [dict(type="kv",binding="KV"),dict(type="memory",binding="M")]
+    assert route(b"fixture",b"KV",b"hello") == 0 and route(b"fixture",b"M",b"20") == 1
+    result = b'{"$dd":1,"o":[],"r":11}'
+    changed = b'{"$dd":1,"o":[],"r":41}'
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        paths = [root/"state"/f"shard-{i:02d}.db" for i in range(2)]
+        with server.launch(binary,root) as (port,post):
+            key = post("/v1/deploy",dict(name="fixture",source=source,assets=[],server_modules=[],
+                       config=dict(runtime="scriptw",public=True,bindings=bindings),temporary=False))["deployment_id"]
+            assert ev.read(port,"put") == b"put"
+            assert ev.read(port,"get") == b"written"
+            start = time.time_ns()//1_000_000
+            assert ev.read(port,"counter") == b"11"
+            assert ev.read(port,"counter") == b"11"
+            assert set((root/"state").glob("*.db")) == set(paths)
+            assert not list(root.glob("shard-*.db"))
+            after = []
+            for i,path in enumerate(paths):
+                with closing(sqlite3.connect(path,isolation_level=None)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    first = snapshot(db,start)
+                    assert first["state_floor"] == [(1,1,1)]
+                    if i == 0:
+                        assert first["worker_kv"] == [(1,"fixture","KV","hello",b"written","text",0,1)]
+                        assert not any(rows for name,rows in first.items() if name.startswith("memory_"))
+                        db.execute("UPDATE worker_kv SET value=?,version=2",(b"external",))
+                    else:
+                        prefix = (1,"fixture","M","20")
+                        assert not first["worker_kv"]
+                        assert first["memory_state"] == [(*prefix,"count",result,"v1",0,1)]
+                        assert first["memory_meta"] == [(*prefix,1,1)]
+                        assert first["memory_commands"] == [(*prefix,"once",result,1)]
+                        effect, = first["memory_outbox"]
+                        assert effect[:-1] == (*prefix,"1:0",1,0,"counter",result,"pending",0)
+                        assert type(effect[-1]) is int and start <= effect[-1] <= time.time_ns()//1_000_000
+                        db.execute("UPDATE memory_state SET value=?,version=2",(changed,))
+                        db.execute("UPDATE memory_meta SET max_version=2")
+                    db.execute("UPDATE state_floor SET version=2")
+                    db.execute("COMMIT")
+                    after.append(snapshot(db,start))
+            assert ev.read(port,"get") == b"external"
+            assert ev.read(port,"counter") == b"11"
+        with server.launch(binary,root) as (port,_):
+            assert ev.read(port,"get") == b"external"
+            assert ev.read(port,"counter") == b"11"
+        for path,expected in zip(paths,after):
+            with closing(sqlite3.connect(path)) as db:
+                assert snapshot(db,start) == expected
+        server.stock(root,key,{key:source})
+        print("PASS deployed KV and Memory, external commits, restart and exact outbox replay protection",flush=True)
+
+
 def exercise(binary, writer, src):
     rollback_rejections(binary)
+    deployed(binary)
     with TemporaryDirectory() as tmp, ExitStack() as stack:
         launch = Launch(stack, Path(tmp), writer, binary)
         assert not launch.host.confirm(launch.policy, candidate=launch.policy.blob[:-1])

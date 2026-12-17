@@ -64,6 +64,35 @@ class TestStorage(unittest.TestCase):
         data.mkdir()
         return data
 
+    def test_attach(self):
+        data = self.root
+        path = shard(data,"x")
+        name = str(path.relative_to(data))
+        run(data,"attach",name,rc=7)
+        self.assertFalse(path.parent.exists())
+        run(data,"put","x")
+        self.assertEqual(run(data,"attach",name),b"1\n")
+        for bad in ("state/shard-32.db","state/../"+path.name,"state/shard-0a.db"):
+            run(data,"attach",bad,rc=7)
+        other = self.folder("other")
+        (other/"state").symlink_to(path.parent,target_is_directory=True)
+        run(other,"attach",name,rc=7)
+        alias = path.parent/("shard-31.db" if index("x")!=31 else "shard-00.db")
+        run(data,"attach",str(alias.relative_to(data)),rc=7)
+        self.assertFalse(alias.exists())
+        shutil.copyfile(path,alias)
+        run(data,"attach",str(alias.relative_to(data)),rc=7)
+        alias.unlink()
+        original = path.with_name("actual.db")
+        path.rename(original)
+        path.symlink_to(original)
+        run(data,"attach",name,rc=7)
+        path.unlink()
+        original.rename(path)
+        alias.symlink_to(path)
+        run(data,"attach",str(alias.relative_to(data)),rc=7)
+        self.assertEqual(verify(path,SHARD)["state_floor"],[(1,1,1)])
+
     def test_routes(self):
         data = self.root
         self.assertEqual(run(data,"init"),b"")

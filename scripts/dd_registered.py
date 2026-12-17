@@ -31,6 +31,8 @@ def build(work, checkout, src):
     entry = '    if argv.len >= 3 && argv[1] == "disposable-storage" { startup(argv[..]); return; }'
     if body.count(entry)!=1 or startup.count("ddsql::allow_")!=4 or body.count("ddsql::allow_")!=12:
         raise ValueError("review startup grants")
+    if startup.count("ddsql::executor_shard =")!=2 or body.count("ddsql::executor_shard")!=2:
+        raise ValueError("review executor scope")
     body = body.replace(startup,"").replace(entry,"")
     for grant,count in (("allow_writes = true;",4),("allow_checkpoints = true;",3),
                         ('allow_control_init = op == "init" || op == "start-save";',1)):

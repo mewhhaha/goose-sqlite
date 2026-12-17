@@ -163,6 +163,21 @@ fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u
 // Run the pinned DD initializer and lazy shard lookup in an isolated root.
 // The synchronous harness owns every handle. No async jobs are submitted.
 fn startup(argv: u8[:][:]) {
+    if argv[2] == "attach" {
+        assert(argv.len == 4);
+        ddsql::executor_shard = state_shard_index("worker","binding","x");
+        let db = dd_db_open(argv[3]);
+        ddsql::executor_shard = -1;
+        if db < 0 { exit(7); return; }
+        var params = SqlParams {};
+        var rows = SqlResult {};
+        sqlp_reset(params);
+        assert(sql_query(db,FLOOR,params,rows) && rows.row_count == 1);
+        print(sql_cell_i64(rows,0,0));
+        dd_db_close(db);
+        assert(dd_db_open(argv[3]) < 0);
+        return;
+    }
     ddsql::allow_writes = true;
     ddsql::allow_checkpoints = true;
     ddsql::allow_control_init = true;

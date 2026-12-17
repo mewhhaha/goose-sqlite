@@ -87,11 +87,11 @@ fn catalog_files(f: Files&, path: const u8[:], target: sqlite::Target) -> sqlite
 
 // The only permitted child of the granted data directory. O_NOFOLLOW
 // and O_DIRECTORY bind each shard and its sidecars to the opened directory.
-fn enter_state(dir: linux::Directory&) -> bool {
-    let _ = make_dir("state");
+fn enter_state(dir: linux::Directory&, create: bool = true) -> bool {
+    if create { let _ = make_dir("state"); }
     let fd = linux::open_at("state",dir.handle-1,0x30000);
     if fd < 0 { return false; }
-    let synced = linux::sync(dir) == 0;
+    let synced = !create || linux::sync(dir) == 0;
     let closed = linux::close(dir) == 0;
     dir.handle = fd+1;
     return synced && closed;

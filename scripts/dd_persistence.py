@@ -38,3 +38,24 @@ def install(tree, server):
         admitted_storage();
         return;
     }'''))
+
+    # Fork before any SQL connection or listener exists. Route only
+    # shard numbers over the DD queue, never a parent registry handle.
+    anchor = "    let initialized = rt_init(g_srv.data_dir[..],false,false);"
+    app.write_text(replace(app.read_text(),anchor,'''    assert(tcp::completion_fd() >= 3 && ddsql::pool.len == 0);
+    serving_deployment = true;
+    start_local_sql_pool();
+'''+anchor))
+    entry = dest/"dd_scheduler.goose"
+    text = replace(entry.read_text(),"SqlJob { db: db, token: shard,","SqlJob { db: shard+1, token: shard,")
+    entry.write_text(replace(text,"dd_db_submit(db, shard,","dd_db_submit(shard+1, shard,"))
+    store = dest/"dd_storage.goose"
+    anchor = "    let db = dd_db_open(path[..]);"
+    store.write_text("import sqlite.sql_abi;\n"+replace(store.read_text(),anchor,'''    if st.memory_mode || st.data_dir.len != 0 { return -1; }
+    ddsql::allow_storage_init = true;
+    ddsql::allow_writes = true;
+    ddsql::allow_checkpoints = true;
+    let db = dd_db_open(path[..]);
+    ddsql::allow_checkpoints = false;
+    ddsql::allow_writes = false;
+    ddsql::allow_storage_init = false;'''))

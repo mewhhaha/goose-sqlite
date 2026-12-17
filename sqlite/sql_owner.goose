@@ -101,21 +101,31 @@ fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const 
     }
 }
 
+// Forked DD executors can attach an existing state shard without
+// acquiring the authority to create or migrate a catalog.
+var executor_shard: i64 = -1;
+
+fn shard_path(path: const u8[:]) -> bool {
+    return path.len == 17 && path[..12] == "state/shard-" && path[14..] == ".db"
+        && path[12] >= '0' && path[12] <= '3' && path[13] >= '0' && path[13] <= '9'
+        && (path[12] != '3' || path[13] <= '1');
+}
+
 fn requested_catalog(path: const u8[:]) -> sqlite::Target {
     if !allow_writes || !allow_checkpoints { return sqlite::Target.None; }
     if allow_control_init && path == "control.db" { return sqlite::Target.Control; }
     if allow_storage_init {
         if path == "cache.db" { return sqlite::Target.Cache; }
-        if path.len == 17 && path[..12] == "state/shard-" && path[14..] == ".db"
-            && path[12] >= '0' && path[12] <= '3' && path[13] >= '0' && path[13] <= '9'
-            && (path[12] != '3' || path[13] <= '1') { return sqlite::Target.Shard; }
+        if shard_path(path) { return sqlite::Target.Shard; }
     }
     return sqlite::Target.None;
 }
 
 fn open(request: const u8[:]) -> i64 {
     let target = requested_catalog(request);
-    let path = if target == sqlite::Target.Shard { request[6..] } else { request };
+    let existing = target == sqlite::Target.None && executor_shard >= 0 && shard_path(request)
+        && executor_shard == (request[12]-'0') as i64 * 10 + (request[13]-'0') as i64;
+    let path = if existing || target == sqlite::Target.Shard { request[6..] } else { request };
     if path.len > 247 || !linux::leaf(path) { return -1; }
     // Start workers before the first open. Keep empty executors small,
     // then allocate the connection, write arena and projection together.
@@ -129,7 +139,8 @@ fn open(request: const u8[:]) -> i64 {
         let provision = target != sqlite::Target.None;
         pool[i] = Connection { slot: i, writable: allow_writes, target: target, .. };
         if linux::directory(".", pool[i].dir) != 0 { return -1; }
-        if (!provision || pager_linux::prepare_catalog(pool[i].dir,path,target))
+        if (!existing || pager_linux::enter_state(pool[i].dir,false))
+            && (!provision || pager_linux::prepare_catalog(pool[i].dir,path,target))
             && attach(pool[i].reader, pool[i].dir, path, pool[i].writable,target) {
             pool[i].reader.allow_blank = provision;
             pool[i].name_len = path.len;

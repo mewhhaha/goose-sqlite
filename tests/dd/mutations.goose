@@ -7,12 +7,15 @@ import base64;
 
 root struct GroupWork {
     job: SqlJob,
+    shard: i64 = 12,
     result: MemoryResult = MemoryResult {},
     rows: u8[>..] = [],
 }
 
-// With compiled guests only the supervisor consumes control input after
-// publication. The worker retains the actual receipt until the decision.
+// Only the L58 persistent server starts this pool without test barriers.
+var serving_deployment = false;
+// In the admitted fixture the worker retains the receipt until the
+// supervisor signals its decision.
 var socket_group = false;
 fn group_published(token: i64) {
     if !socket_group { control("published"); return; }
@@ -24,13 +27,14 @@ fn group_published(token: i64) {
 
 struct MutationCut {}
 fn phase(h: MutationCut&, label: const u8[:], i: i64) {
+    if serving_deployment { return; }
     if label == "frame" && i == 0 { control("frame"); }
     if label == "synced" { control("synced"); }
 }
 
-fn valid_group(job: const SqlJob&, shard: i64) -> bool {
+fn valid_group(job: const SqlJob&, shard: i64, minimum: i64 = 2) -> bool {
     let b = job.batch[..];
-    if job.group_count < 2 || job.group_count > 8 || b.len > 49152 { return false; }
+    if job.group_count < minimum || job.group_count > 8 || b.len > 49152 { return false; }
     var pos = 0;
     for _ in job.group_count {
         if b.len-pos < 24 { return false; }
@@ -55,27 +59,57 @@ fn stage_group(work: GroupWork&, tx: sqlite::ChangeSet&, floor: i64) -> bool {
     let ticket = work.job.token;
     // DD indexes its shard arrays by token. The transport's serial stays
     // outside the selected command decoder and is restored for SqlDone.
-    work.job.token = 12;
+    work.job.token = work.shard;
     work.job.floor = floor;
     let ok = apply_staged_group(tx,work.job,work.result,work.rows);
     work.job.token = ticket;
     if !ok || work.rows.len > 49152 { return false; }
+    if (work.result.committed == 0) != (tx.numbers.len == 0) { return false; }
+    // A rejected single command has the grouped failure sentinel.
+    // Validate framing before the transaction can publish.
+    if work.job.group_count == 1 && (work.rows.len < 4
+        || get_u32_le(work.rows,0) as i64 != work.rows.len-4) { return false; }
+    if serving_deployment { return true; }
     // Exercise a rejected outer transaction after all item savepoints.
     // Only the test callback consumes this barrier. No queue format changes.
     print("writing");
     var line: u8[>..] = [];
     assert(read_line(line) && (line[..] == "go" || line[..] == "abort"));
-    if line[..] == "abort" { return false; }
-    return (work.result.committed == 0) == (tx.numbers.len == 0);
+    return line[..] != "abort";
 }
 
-fn run_group(job: const SqlJob&, memory: MemoryResult&, rows: u8[>..]&) -> bool {
-    if !valid_group(job,12) { return false; }
-    var work = GroupWork { job: copy(job), .. };
+fn run_group(job: const SqlJob&, shard: i64, memory: MemoryResult&, rows: u8[>..]&) -> bool {
+    if !valid_group(job,shard,if serving_deployment { 1 } else { 2 }) { return false; }
+    var work = GroupWork { job: copy(job), shard: shard, .. };
     var hook = MutationCut {};
     if ddsql::memory_group(job.db,work,hook) != 0 { return false; }
     memory = work.result;
-    rows.append(work.rows[..]);
+    if job.group_count == 1 {
+        // DD expects a bare result for a sole commit. The grouped pager
+        // still owns its savepoint, conflict decision and durable effects.
+        rows.append(work.rows[4..]);
+    } else { rows.append(work.rows[..]); }
+    return true;
+}
+
+// DD leaves an isolated Memory commit in a point envelope. Normalize
+// only that operation. Never send arbitrary worker Memory SQL to the pager.
+fn classify_memory(job: SqlJob&, shard: i64) -> bool {
+    if job.write || job.group_count != 0 || job.name_len <= 0 || job.name_len >= job.batch.len
+        || job.binding_len <= 0 || job.binding_len > job.key_end || job.key_end >= job.batch.len-job.name_len {
+        return false;
+    }
+    let name = job.batch[..job.name_len];
+    let data = job.batch[job.name_len..];
+    if state_shard_index(name,data[..job.binding_len],data[job.binding_len..job.key_end]) != shard { return false; }
+    if data[job.key_end] != 'c' { return true; }
+    if job.expected < 0 { return false; }
+    var batch: u8[>..] = [];
+    add_memory_commit(batch,name,data,job.binding_len,job.key_end,job.expected);
+    job.batch = copy(batch);
+    job.memory = false;
+    job.write = true;
+    job.group_count = 1;
     return true;
 }
 

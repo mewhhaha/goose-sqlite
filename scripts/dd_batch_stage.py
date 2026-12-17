@@ -20,34 +20,52 @@ def dispatch(source,src,sockets=None):
     # statement, observer or lane object is inherited by the four workers.
     worker = worker.replace("let job = qget","var job = qget")
     body = section(worker,"        if job.memory {","        } else if !job.write")
-    worker = worker.replace(body,'''        let grouped = job.group_count > 1;
-        assert((grouped && job.db == 13 && job.write && !job.memory)
-            || (!grouped && job.db >= 1 && job.db <= 4 && job.group_count == 0));
+    # DD sends the shard as the token. Barrier tests use a separate
+    # serial, so recover the shard from the logical queue address.
+    single = body[body.index("            var st ="):]
+    single = single.replace("job.token", "shard")
+    worker = worker.replace(body,'''        let shard = job.db-1;
+        assert(shard >= 0 && shard < 32 && (!serving_deployment || job.token == shard));
+        if job.memory && !classify_memory(job,shard) {
+            assert(qput(SqlDone { -2-job.token, memory, copy(rows) }));
+            dd_notify();
+            continue;
+        }
+        let grouped = job.group_count > 0;
+        assert(!grouped || (job.write && !job.memory));
+        var path: u8[>..] = [];
+        if serving_deployment { path.append("state/"); }
+        path.append("shard-");
+        if shard < 10 { path.push('0'); }
+        format_int(path,shard);
+        path.append(".db");
         ddsql::allow_writes = job.write;
-        let files = ["shard-00.db","shard-01.db","shard-02.db","shard-03.db"];
-        job.db = dd_db_open(if grouped { "shard-12.db" } else { files[job.db-1] });
+        ddsql::executor_shard = if serving_deployment { shard } else { -1 };
+        job.db = dd_db_open(path[..]);
+        ddsql::executor_shard = -1;
         ddsql::allow_writes = false;
-        assert(job.db > 0);
+        if job.db <= 0 {
+            assert(qput(SqlDone { -2-job.token, memory, copy(rows) }));
+            dd_notify();
+            continue;
+        }
         if grouped {
-            ok = run_group(job,memory,rows);
+            ok = run_group(job,shard,memory,rows);
         } else if job.memory {
-            assert(!job.write && job.expected < 0);
-            let data = job.batch[job.name_len..];
-            assert(data[job.key_end] == 'p');
-            ok = memory_point(job.db,true,job.batch[..job.name_len],data[..job.binding_len],
-                data[job.binding_len..job.key_end],data[job.key_end+1..],memory.expected,rows);
-            barrier(job.token,false);
+'''+single+'''            if !serving_deployment { barrier(job.token,false); }
 ''')
     group = "            if job.group_count > 1 { ok = apply_memory_group(job,memory,rows); }\n            else { ok = db_batch(job.db, job.write, job.batch[..], rows); }"
     if worker.count(group)!=1:
         raise ValueError("DD KV dispatch changed")
     worker = worker.replace(group,'''            ok = db_batch(job.db, job.write, job.batch[..], rows);
-            if job.write { barrier(job.token); } else { assert(qput(Paused { job.token })); let _ = qget<Proceed>(); }''')
+            if !serving_deployment {
+                if job.write { barrier(job.token); } else { assert(qput(Paused { job.token })); let _ = qget<Proceed>(); }
+            }''')
     worker = worker.replace("        if !ok { rows.clear(); }",'''        // A failed commit that retired the owner has an unknown outcome.
         // Fail the pool before publishing an ordinary rollback.
         if !ok { assert(ddsql::owner(job.db) >= 0); rows.clear(); }
-        if grouped && ok { group_published(job.token); }
-        else if job.write && ok { barrier(-job.token); }
+        if grouped && ok && !serving_deployment { group_published(job.token); }
+        else if job.write && ok && !serving_deployment { barrier(-job.token); }
         dd_db_close(job.db);''')
     # The registered L55 host imports DD storage. Share its queues,
     # submit/poll/drain and connection helpers. Only choose the worker
