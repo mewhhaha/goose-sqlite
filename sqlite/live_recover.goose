@@ -20,7 +20,7 @@ fn lock_status(rc: i64) -> sqlite::Outcome {
     return if linux::lock_busy(rc) { sqlite::Outcome.Busy } else { sqlite::Outcome.Failed };
 }
 
-fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], writable: bool) -> sqlite::Outcome {
+fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], writable: bool, reset: bool = false) -> sqlite::Outcome {
     if name.len > 247 || !linux::leaf(name) { return sqlite::Outcome.Rejected; }
     let opened = if writable { linux::open_file(dir,name,r.db) } else { linux::open_readonly(dir,name,r.db) };
     if opened != 0 { return sqlite::Outcome.Failed; }
@@ -33,7 +33,9 @@ fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], w
     var path: u8[>..] = [];
     path.append(name);
     path.append("-wal");
-    if linux::open_readonly(dir,path[..],r.log) != 0 || !separate_files(r.db,r.log) {
+    let opened_log = if reset { linux::open_file(dir,path[..],r.log) }
+        else { linux::open_readonly(dir,path[..],r.log) };
+    if opened_log != 0 || !separate_files(r.db,r.log) {
         return sqlite::Outcome.Rejected;
     }
     path.clear();
@@ -56,9 +58,10 @@ fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], w
     return sqlite::Outcome.Recovered;
 }
 
-fn read_extent(file: const linux::File&, limit: i64, out: u8[>..]&) -> bool {
+fn read_extent(file: const linux::File&, limit: i64, out: u8[>..]&, allow_empty: bool = false) -> bool {
     var info = linux::FileStat {};
-    if linux::stat(file,info) != 0 || info.size < 1 || info.size > limit { return false; }
+    if linux::stat(file,info) != 0 || info.size < 0 || info.size > limit { return false; }
+    if info.size == 0 { return allow_empty; }
     out.resize(info.size,0);
     let n,rc = linux::read_at(file,0,out[..]);
     return n == info.size && rc == 0;
@@ -86,7 +89,10 @@ fn rebuild_region<S>(r: WalReader&, region: const u8[:], observer: S&) -> bool {
     if !publish_header(r,region[..48],48,observer) || !publish_header(r,region[..48],0,observer) {
         return false;
     }
-    if !index_header(r.region,r.header[..]) || r.header[..] != region[..48] { return false; }
+    return index_header(r.region,r.header[..]) && r.header[..] == region[..48];
+}
+
+fn share_owner(r: const WalReader&) -> bool {
     if linux::unlock(r.shm,WAL_READ+1,4) != 0 || linux::unlock(r.shm,WAL_WRITE,3) != 0 {
         return false;
     }
@@ -106,10 +112,10 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         var log: u8[>..] = [];
         var image: u8[>..] = [];
         var region: u8[>..] = [];
-        if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::REGION_WAL_LIMIT,log)
+        if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::REGION_WAL_LIMIT,log,true)
             || sqlite::recover_index(base[..],log[..],image,region).len != 0 {
             result = sqlite::Outcome.Rejected;
-        } else if !recovery_extent(r) || !rebuild_region(r,region[..],observer) {
+        } else if !recovery_extent(r) || !rebuild_region(r,region[..],observer) || !share_owner(r) {
             result = sqlite::Outcome.Failed;
         } else {
             r.may_backfill = writable;

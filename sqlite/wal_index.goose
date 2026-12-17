@@ -52,6 +52,20 @@ fn index_entry(buf: u8[:], frame: i64, page: i64) -> i64 {
 fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
                  region: u8[>..]&) -> const u8[:] {
     if region.len != 0 || log.len > REGION_WAL_LIMIT { return "expected one WAL region"; }
+    // After a completed TRUNCATE, stock first-open recovery initializes
+    // an empty native index with no encoded page geometry and no marks.
+    if log.len == 0 {
+        let db,err = parse_header(base,true);
+        if err.len != 0 || db.page_size != 4096 || image.len != 0 { return "invalid empty WAL base"; }
+        region.resize(REGION_BYTES,0);
+        native32(region[..],0,3007000);
+        region[12] = 1;
+        seal_header(region[..48]);
+        copy_from(region[48..96],region[..48]);
+        for i in 1..5 { native32(region[..],100+i*4,0xffffffff); }
+        image.append(base);
+        return "";
+    }
     var end = WalBoundary {};
     let issue = wal_snapshot(base,log,image,end,true);
     if issue.len != 0 { return issue; }

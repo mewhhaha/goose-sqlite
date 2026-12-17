@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "wal-reset": ("wal_reset", {"TestReset": "stock refuse cuts failures rollover passive_handoff"}),
     "wal-passive": ("wal_passive", {"TestPassive": "pins zero competing writer racing_commit cuts errors"}),
     "wal-checkpoint": ("wal_checkpoint", {"TestCheckpoint": "full reset busy reject cuts faults"}),
     "wal-recover": ("wal_recover", {"TestScan": "boundaries malformed reject", "TestRebuild": "lease tails ownership interrupt writer_crash"}),
@@ -46,7 +47,7 @@ def flatten(suite):
 
 def main(gate):
     if gate == "replacement":
-        print("BLOCKED B1–B7 · bounded WAL recovery, backfill and rollback fixtures only. General WAL, reset, workers and full cutover missing.")
+        print("BLOCKED B1–B7 · bounded WAL recovery, PASSIVE, sole-owner reset and rollback fixtures only. General WAL, workers and full cutover missing.")
         return 2
     module, groups = REQUIRED[gate]
     required = {f"{module}.{group}.test_{name}" for group, names in groups.items()
