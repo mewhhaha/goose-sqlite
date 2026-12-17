@@ -91,6 +91,31 @@ class TestOwner(Fixture):
         finally:
             sys.path.pop(0)
 
+    def test_memory_open(self):
+        page = "SELECT NULL AS item_key,COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0) UNION ALL SELECT item_key,CASE WHEN length(value)<=4096 THEN value END FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND deleted=0 ORDER BY item_key LIMIT 6"
+        command = "SELECT result_blob FROM memory_commands WHERE worker = ? AND binding = ? AND entity_key = ? AND idempotency_key = ?"
+        def verify():
+            expected = bytearray()
+            for entity in ("k","missing"):
+                for sql,values,width in ((page,("w","b",entity),2),(command,("w","b",entity,"id"),1)):
+                    frame = dd_oracle.result(self.db.execute(sql,values).fetchall(),width)
+                    expected.extend(struct.pack("<I",len(frame))+frame)
+            before = raw(self.wal)
+            self.run_guest("memory-open",bytes(expected))
+            self.assertEqual(before,raw(self.wal))
+        verify()
+        self.db.execute("UPDATE memory_commands SET result_blob=x'0061ff'")
+        for key in ("é","z","e","b","a","a\0b","", "A"):
+            self.db.execute("INSERT INTO memory_state VALUES('w','b','k',?,?,'v1',0,4)",
+                            (key,key.encode()+b"\0"))
+        self.db.execute("UPDATE memory_state SET deleted=1 WHERE item_key='a'")
+        self.db.execute("INSERT INTO memory_state VALUES('w','other','k','',x'77','v1',0,4)")
+        verify()
+        self.db.execute("DELETE FROM memory_state")
+        self.db.execute("UPDATE memory_commands SET result_blob=x''")
+        verify()
+        state(self.db)
+
     def test_frames(self):
         self.db.execute("PRAGMA foreign_keys=ON")
         for v in [0,1,127,128,2**32+7,2**63-1]:

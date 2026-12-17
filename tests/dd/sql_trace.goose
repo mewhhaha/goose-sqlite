@@ -242,6 +242,7 @@ fn main() {
         print(read_floor(fresh));
         dd_db_close(fresh);
     }
+    else if mode == "memory-open" { open_callback(db); }
     else if mode == "batch" { batch_read(db); }
     else if mode == "contended" {
         pause();
@@ -694,4 +695,18 @@ fn inspect_commands(db: i64) {
     else { print("unavailable"); }
     dd_db_close(db);
     assert(ddsql::reconcile_group(db,4,group[..]) == ddsql::Evidence.Unavailable);
+}
+
+fn open_callback(db: i64) {
+    var batch: u8[>..] = [];
+    var out: u8[>..] = [];
+    var params = SqlParams {};
+    for entity in ["k","missing"] {
+        kv_params(params,"w","b",entity);
+        sql_batch_add(batch,"SELECT NULL AS item_key,COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0) UNION ALL SELECT item_key,CASE WHEN length(value)<=4096 THEN value END FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND deleted=0 ORDER BY item_key LIMIT 6",params);
+        sqlp_text(params,"id");
+        sql_batch_add(batch,"SELECT result_blob FROM memory_commands WHERE worker = ? AND binding = ? AND entity_key = ? AND idempotency_key = ?",params);
+    }
+    assert(db_batch(db,false,batch[..],out));
+    write_stdout(out[..]);
 }

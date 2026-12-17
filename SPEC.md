@@ -286,6 +286,12 @@ Default `dd-write` requires TestBound.test_reconcile in both profiles. Check mis
 
 The host retires the entire generation on detected child failure. The harness controls process restart. Per-worker replacement, durable intent ownership, hung-worker policy, arbitrary bindings, full HTTP dispatch, general SQL, unrestricted WAL reset and device power loss are unverified. Keep Gate B blocked.
 
+### Opening an idempotent Memory callback
+
+The memory64 owner accepts DD's exact saved-result lookup and the opening `memory_items` UNION ALL query. Return the saved result as a BLOB, including zero-length values. On a miss, read the revision and items from a single pinned snapshot. Return NULL and the revision first, falling back to zero for absent metadata. Sort live item keys by SQLite BINARY order. Return up to five pairs, preserving DD's fifth-item continuation sentinel and the NULL value for data over 4096 bytes. The mutable layout requires one leaf for each Memory table. General range scans and callback list pagination are outside this gate.
+
+Both profiles require TestOwner.test_memory_open in `dd-sql`. Compare the complete binary row frames against stock, including missing entities, deleted items, binding isolation, unsorted insertion, Unicode, empty and embedded-NUL keys, truncation and binary command results. The WAL must remain byte-identical. This read gate alone does not exercise guest dispatch or delivery.
+
 ### Grouped Memory writes on native workers
 
 Run the [registered diagnostic](#registered-native-dd-storage) after `./scripts/check.sh fast` or `./scripts/check.sh release`. The command rebuilds a separate [stock DD consumer](scripts/dd_stock.sh) at each optimization level. The [test](tests/dd_mutations.py) feeds SQL from the pinned DD `apply_memory_group` and `memory_step` to stock SQLite, including its BEGIN IMMEDIATE, SAVEPOINT, ROLLBACK TO, RELEASE and COMMIT statements. Use the same six-table state and [five-command trace](tests/dd/group_trace.goose) for the Goose worker.

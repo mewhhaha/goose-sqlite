@@ -8,6 +8,7 @@ import sqlite.live_recover;
 import sqlite.live_bootstrap;
 import sqlite.linux_store;
 import sqlite.memory;
+import sqlite.index;
 import sqlite.leaf;
 import linux.file;
 import linux.lock;
@@ -16,7 +17,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -150,6 +151,8 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "PRAGMA synchronous" { return Plan.Full; }
     if sql == "PRAGMA foreign_keys" { return Plan.Foreign; }
     if sql == "SELECT version FROM state_floor WHERE singleton = 1" { return Plan.Floor; }
+    if sql == "SELECT result_blob FROM memory_commands WHERE worker = ? AND binding = ? AND entity_key = ? AND idempotency_key = ?" { return Plan.Saved; }
+    if sql == "SELECT NULL AS item_key,COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0) UNION ALL SELECT item_key,CASE WHEN length(value)<=4096 THEN value END FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND deleted=0 ORDER BY item_key LIMIT 6" { return Plan.Items; }
     if sql == "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?" {
         return Plan.MemoryVersion;
     }
@@ -255,7 +258,7 @@ fn close(db: i64) {
 }
 
 fn parameters(p: Plan) -> i64 {
-    if p == Plan.Point || p == Plan.Get { return 4; }
+    if p == Plan.Saved || p == Plan.Point || p == Plan.Get { return 4; }
     if p == Plan.Reserve || p == Plan.Match { return 2; }
     if p == Plan.CacheRead || p == Plan.CacheDelete { return 2; }
     if p == Plan.CachePut { return 8; }
@@ -264,7 +267,7 @@ fn parameters(p: Plan) -> i64 {
     if p == Plan.History { return 10; }
     if p == Plan.Activate { return 3; }
     if p == Plan.Detail { return 1; }
-    return if p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
+    return if p == Plan.Items || p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
 }
 
 fn parameter_slot(stmt: i64, index: i64) -> i64 {
@@ -297,6 +300,62 @@ fn memory_version(c: Connection&, db: sqlite::Database) -> i64 {
             found = 1;
             c.value = record.values[3].integer;
         }
+    }
+}
+
+// DD opens an optimistic callback with a NULL-key version row followed
+// by at most five items in BINARY order. The fifth is a continuation
+// sentinel. Sort owned field descriptors, never slices of the scan cursor.
+fn project_memory(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
+    out.offset = 0;
+    out.used = 0;
+    out.count = 0;
+    for i in parameters(c.plan) { if c.params[i].tag != 3 { return -1; } }
+    let key = sqlite::Key { c.params[0].text[..c.params[0].length],
+        c.params[1].text[..c.params[1].length], c.params[2].text[..c.params[2].length] };
+    var row = sqlite::Row {};
+    if c.plan == Plan.Saved {
+        let hit = sqlite::memory_lookup(db,9,key,c.params[3].text[..c.params[3].length],row);
+        if hit != 1 { return hit; }
+        return if project(out,row,4) { 1 } else { -1 };
+    }
+    if sqlite::page(db,5)[0] != 13 || memory_version(c,db) < 0 { return -1; }
+    out.fields[0] = Field {};
+    out.fields[1] = Field { tag: 1,number: c.value, .. };
+    out.count = 2;
+    var cur = sqlite::Cursor { db: db, .. };
+    if sqlite::start(cur,5).len != 0 { return -1; }
+    loop {
+        let more,err = sqlite::next(cur,row);
+        if err.len != 0 { return -1; }
+        if !more { return 1; }
+        let v = row.values[..];
+        if !sqlite::valid_record(5,v,9223372036854775807,false) { return -1; }
+        if v[6].integer != 0 || sqlite::bytes(row,v[0]) != key.worker
+            || sqlite::bytes(row,v[1]) != key.binding || sqlite::bytes(row,v[2]) != key.key { continue; }
+        let item = sqlite::bytes(row,v[3]);
+        var pos = 2;
+        while pos < out.count {
+            let f = out.fields[pos];
+            let prior = out.data[f.start..f.start+f.length];
+            if item == prior { return -1; }
+            if sqlite::byte_less(item,prior) { break; }
+            pos += 2;
+        }
+        if pos >= 12 { continue; }
+        let value = if sqlite::bytes(row,v[4]).len > 4096 { -1 } else { 4 };
+        if !project(out,row,3) || !project(out,row,value) { return -1; }
+        let k = out.fields[out.count-2];
+        let data = out.fields[out.count-1];
+        out.count = min(out.count,12);
+        var dst = out.count-2;
+        while dst > pos {
+            out.fields[dst] = out.fields[dst-2];
+            out.fields[dst+1] = out.fields[dst-1];
+            dst -= 2;
+        }
+        out.fields[pos] = k;
+        out.fields[pos+1] = data;
     }
 }
 
@@ -506,6 +565,10 @@ fn read(c: Connection&) -> i64 {
         }
         if ddl || c.plan == Plan.Seed { c.changes = 0; return 0; }
         if c.target == sqlite::Target.Cache { return project_cache(c,db,results[c.slot]); }
+    }
+    if c.plan == Plan.Items || c.plan == Plan.Saved {
+        if !sqlite::shard_layout(db) { return -1; }
+        return project_memory(c,db,results[c.slot]);
     }
     if sqlite::control_layout(db) {
         if c.plan == Plan.Wal { return 1; }
