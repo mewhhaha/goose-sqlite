@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# L74 with the current committed SQLite provider. No consumer checkout edits.
+# L78 with the current committed SQLite provider. No consumer checkout edits.
 set -euo pipefail
 umask 077
-if [[ $# != 4 && $# != 5 && ( $# != 6 || ${6:-} != --stage-replies ) ]]; then
-    echo 'usage: scripts/dd-ordinary.sh fast|release linux-checkout codecs-checkout https-checkout [pinned-stock-dd [--stage-replies]]' >&2
+if [[ $# != 4 && $# != 5 ]]; then
+    echo 'usage: scripts/dd-ordinary.sh fast|release linux-checkout codecs-checkout https-checkout [pinned-stock-dd]' >&2
     exit 2
 fi
 case "$1" in fast) export GOOSE_OPT=-O0;; release) export GOOSE_OPT=-O2;; *) exit 2;; esac
@@ -16,7 +16,7 @@ if [[ $# -ge 5 ]]; then stock=$(realpath "$5"); fi
 cd "$(dirname "$0")/.."
 root=$PWD
 rev=$(git rev-parse HEAD)
-host=eeba2e26d88519ec04821547729024b3ff10095a
+host=1cc64ed18c13c74a5979fbb6746ffff483a03dd6
 codec=eda743b860182a4c4433940cc51680aa1b00bca0
 web=5e8e85621f8328757f691698e4cc4079d33e3c1e
 git -C "$linux" cat-file -e "$host^{commit}"
@@ -41,4 +41,6 @@ for h in 836c4efae609a4bff5a58fbf4290801073ee5f4162d8fee6ea07c93d68f19892 f87b98
     if [[ -f toolchain/$h ]]; then cp "toolchain/$h" "$stage/build/$h.tar.gz"; fi
 done
 cd "$stage"
-PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$rev" "$codecs" "$https" "$stock" "${6:-}"
+# Adapt only the pinned Linux test probe to the executor-token handoff.
+patch --batch --fuzz=0 -p1 <"$root/tests/dd/linux-scope-v1.patch"
+PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$rev" "$codecs" "$https" "$stock"

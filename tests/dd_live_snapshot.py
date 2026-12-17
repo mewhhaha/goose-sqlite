@@ -1,4 +1,4 @@
-"""Linux L74 signed server and stock DD's actual default JS + Scriptw fixtures."""
+"""Linux L78 signed server and stock DD's actual default JS + Scriptw fixtures."""
 from contextlib import ExitStack, closing
 from hashlib import sha256
 import json
@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import full_dd_native
+import live_registered
+import read_freshness
 import memory_contract as contract
 from memory_contract import io
 
@@ -74,24 +76,40 @@ def check(stock,server):
 if __name__=="__main__":
     if not __debug__ or sqlite3.sqlite_version!="3.46.1":
         raise SystemExit("requires assertions and pinned stock SQLite")
-    root,revision,codecs,https,stock,option=sys.argv[1:]
+    root,revision,codecs,https,stock=sys.argv[1:]
     args=SimpleNamespace(checkout=Path(root),codecs=Path(codecs),https=Path(https),
                          sockets=False,callbacks=False,exercise_js=False,deployment=True,persist=True)
     work=Path.cwd()
     print("NOT RUN Linux historical read-cost comparison or extended transport")
     assert revision != full_dd_native.INDEXED
-    if option:
-        assert option=="--stage-replies" and stock
-        import dd_reply_transport
-        import live_registered
-        register=live_registered.watch_sql
-        def staged(tree):
-            register(tree)
-            dd_reply_transport.install(tree)
-        live_registered.watch_sql=staged
-        print("STAGED bounded JS answer transport in disposable DD, separate from ordinary host")
+    # Use the host's normal L78 registrations with the current SQLite
+    # commit. Keep its historical comparison pins and tests separate.
+    register=live_registered.install
+    def install(tree):
+        register(tree)
+        live_registered.install_snapshot(tree)
+        io.install_scope(tree)
+    live_registered.install=install
     full_dd_native.check(args,revision,work)
     if stock:
-        check(Path(stock),work/revision)
+        oracle,server=Path(stock),work/revision
+        check(oracle,server)
+        contract.snapshot_limits(oracle,server)
+        read_freshness.verify(oracle,server)
+        with TemporaryDirectory() as tmp:
+            data=Path(tmp)
+            files=io.prepare(data,oracle,"list",100000)
+            for frames in (1,33):
+                for label in ("stock","ordinary","scoped"):
+                    reference=label=="stock"
+                    scoped=label=="scoped"
+                    exe=oracle if reference else server
+                    status,counts,first=io.run(data,exe,reference,"list",100000,files,frames,True,4,scoped)
+                    assert status==200
+                    if not reference:
+                        assert counts[1]==4*224*4096
+                        scans=32 if scoped else 42
+                        assert counts[3]==4*(scans*(32+4120*frames)+(42-scans)*32)
+                    print("PASS v1",label,"HTTP",status,frames,"frames, 4 reads, base and WAL calls/bytes",counts,"first",first)
     else:
-        print("NOT RUN paired Memory contract. Supply the pinned stock DD executable.")
+        print("NOT RUN Memory, scope and freshness contracts. Supply the pinned stock DD executable.")
