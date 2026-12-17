@@ -82,3 +82,18 @@ The next integration gate should cut a bound deployment inside commit, after syn
 Use the [composed gate with --stock-dd](SPEC.md#oversized-deployment-differential) when re-pinning. Keep the same 22 SQL bindings. The memory64 owner copies the history source before returning from bind. The requester may release the buffer immediately. No new host import or file sidecar is needed. The 5610-byte HTTPS source reaches the ordinary authenticated deploy and rollback endpoints. A 12289-byte source fails persistence and leaves the active version intact.
 
 For these interruption schedules only, the staged test process reads a private startup barrier from stdin before forking. Normal tests supply EOF. No request parameter exposes the selector. Kill and reap the process group, compare a stock copy without SHM and restart the native image on the original files. The ordinary host must still supervise process loss and reconcile uncertain requests. A surviving WAL record alone cannot prove HTTP delivery or device durability.
+
+### Matched read handoff
+
+Use SQLite `0b59d9ec11bb390b5074ac09f254c8b7a99b222d` and the
+[paired commands, exact pins and counters](PERFORMANCE.md).
+Keep the 22 bindings and v1 scope unchanged. Linux should count
+successful read-only WAL mapping spans separately from preads when
+re-pinning the read-cost gate. Preserve the same pinned stock reader,
+fixture size, ordinary policy and checksums. An ordinary list and a
+scoped list have different validation counts.
+
+The next cross-provider measurement should split default JS snapshot
+delivery into SQL materialization, DD encoding, descriptor transfer
+and guest decode on the same 1,000-field fixture. Preserve cancellation
+at reply transfer and generation checks during worker replacement.

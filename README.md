@@ -10,6 +10,29 @@ See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification 
 
 A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DD’s open pragmas, prepared version floor and Memory metadata lookup on disposable WAL shards. Its [bound KV write gate](SPEC.md#bound-dd-kv-writes) exercises the synchronous DD worker branch through stock-compatible WAL commit and rollback. The [persistent DD observer](SPEC.md#dd-observer-and-invalidation) invalidates Scriptw’s KV cache after local or external commits and suppresses hits during pending writes. The serialized executor covers all 22 host imports. Memory point pins and ordered wakeups run on one executor. An opt-in [reader-aware TRUNCATE](SPEC.md#dd-owner-checkpoint) uses the existing pager. Opt-in [first open](SPEC.md#dd-control-provisioning) creates the control catalog or finishes an exact stock schema prefix. The [storage gate](SPEC.md#dd-cache-and-shard-provisioning) runs DD’s initializer, provisions cache and opens all 32 shards lazily under one disposable data root. The [cache gate](SPEC.md#prepared-dd-cache-operations) runs DD’s cache lookup, expiry, put and delete on a bounded WAL cache. An expired lookup can delete a racing refresh under the pinned DD caller. The [control transaction](SPEC.md#dd-control-publication-and-restart) atomically publishes deployment history and active pointers in a DD control WAL with eight fixed roots and up to 128 total pages. The [stock DD restart gate](SPEC.md#stock-dd-loopback-restart) checks HTTP KV routing, cache rebuild and public responses across deployment and rollback. The same command activates committed frames in Linux’s isolated native DD event loop and checks guest reset and request isolation. The [registered Linux guest probe](SPEC.md#registered-native-dd-storage) exercises native reset and suspended KV reads. [Native KV write tests](SPEC.md#suspended-native-kv-writes) cover generation turnover, cancellation, teardown and lost acknowledgements on one serialized shard. The [four-worker dispatcher](SPEC.md#four-worker-sql-dispatcher) exercises ordered writes, Memory point cancellation, automatic worker-loss detection and [snapshot reconciliation](SPEC.md#reconciliation-on-restart) in disposable shards. The [grouped Memory gate](SPEC.md#grouped-memory-writes-on-native-workers) compares staged DD callbacks, command replay and atomic outbox rows with stock SQLite across worker loss. The [compiled Memory gate](SPEC.md#compiled-scriptw-memory-callbacks) runs two actual Scriptw atomic updates through the shared worker queue and checks HTTP resets, worker loss and saved results on cold reopen. The [L59 composed gate](SPEC.md#admitted-persistent-dd-executable) binds all providers and tests authenticated warm deployment and rollback, public KV and Memory requests, external stock writes, restart and signed callback admission in the same native executable. The [oversized deployment differential](SPEC.md#oversized-deployment-differential) checks the 5610-byte JS fixture, pinned stock readers, 17 interrupted publication and checkpoint schedules per profile, rollback and stock DD takeover. Deployment sources are capped at 12288 UTF-8 bytes with a 16384-byte encoded history limit. History growth is append-only. L55 remains a separate negative control. See [Linux handoff v1](LINUX_ABI.md). Production restart supervision, general WAL reset and full transactional SQL remain blocked.
 
+## DD read measurements
+
+The [matched DD server comparison](PERFORMANCE.md) runs the same
+requests on stock DD and two registered Goose builds. The [readiness
+matrix](READINESS.md) covers the exact 56 of 62 runtime SQL shapes,
+including prefix continuation and [raw Memory transactions](SPEC.md#dd-raw-memory-transactions).
+Six deploy-token statements remain unsupported. Replacement stays blocked.
+
+Release p50 in ms, two trials with a stock reader holding 33 WAL frames
+per shard. The list uses ordinary requests with the optional scope off.
+
+| HTTP request | SQLite 1ec79bb | SQLite 0b59d9e | Stock DD |
+|---|---:|---:|---:|
+| Ten KV results after a late cursor | 23.47 / 23.37 | 12.03 / 12.72 | 8.81 / 9.60 |
+| Default JS, 1,000-field Memory snapshot | 13.08 / 12.95 | 12.61 / 10.76 | 4.20 / 4.06 |
+| Scriptw Memory point | 1.59 / 1.56 | 1.35 / 1.37 | 7.83 / 8.66 |
+
+The late list still validates the same 5,711,664 WAL bytes. Bounded
+read-only transfers reduce syscall overhead. The snapshot gap remains
+large. The point path also uses a different guest runtime from stock.
+See [all trials](DD_READS.tsv) for first response, p50 and p95, including
+the one-frame control and opt-in scope. Tail latency varied across runs.
+
 ## Try it
 
 On Linux x86-64, use Bash, curl, tar, sha256sum and a recent glibc (tested on Debian 13). The script fetches and verifies the pinned releases of [goosew v2026.6-2](https://github.com/mewhhaha/goose-to-wasm/releases/tag/v2026.6-2) and [wtime-aot v0.14.0](https://github.com/mewhhaha/wtime/releases/tag/v0.14.0). Set `GOOSEW` and `WTIME_AOT` to local executables to skip downloads. Stock `sqlite3` and Python 3 are for fixture generation and verification.

@@ -1,0 +1,119 @@
+# Matched DD read costs
+
+The [Linux L80 comparison](https://github.com/mewhhaha/goose-linux/blob/e177d27417be170d6c86bb04757c4f31502a9fa3/README.md)
+identified a late list and a default JS Memory snapshot as slow paths.
+To measure this SQLite change, hold the DD guest, registered host, flags
+and scope policy fixed. Compare [1ec79bb](https://github.com/mewhhaha/goose-sqlite/commit/1ec79bb56eccd326f0fd57bc6206bdc3ad8aeb26)
+with [0b59d9e](https://github.com/mewhhaha/goose-sqlite/commit/0b59d9ec11bb390b5074ac09f254c8b7a99b222d).
+Run the separate stock server alongside them. Its Scriptw guest runs
+with `DD_SCRIPTW_NATIVE=0`. Cross-server differences include the runtime
+and scheduler as well as database work.
+
+## Reproduce
+
+Use the [ordinary native gate](SPEC.md#ordinary-native-dd-gate) prerequisites
+and full private provider histories. The working tree must contain the
+measured SQLite commit and the local checkout must have both revisions.
+The helper uses the pinned siblings from its script. It never updates
+their checkouts. In a clean checkout at 0b59d9e run
+
+```bash
+DD_MATCHED_READS=1 ./scripts/dd-ordinary.sh release "$linux" "$codecs" "$https" "$stock_dd"
+DD_MATCHED_READS=1 ./scripts/dd-ordinary.sh fast "$linux" "$codecs" "$https" "$stock_dd"
+```
+
+The [paired driver](tests/dd_matched.py) uses the Linux
+[read_cost.py fixture](https://github.com/mewhhaha/goose-linux/blob/1d0d203a643abe5cec465d19d623fd67ed24c137/integration/read_cost.py).
+It copies the same stock-generated dataset per run, pins stock readers,
+checks HTTP status and content, checks both reader revisions, then runs
+stock integrity_check. Each trial warms both routes and measures 31
+requests without tracing. Trial two reverses execution order. Stock DD
+runs once per trial per fixture. Only the registered list has a separate
+opt-in scoped variant. Use the same scope on both SQLite revisions.
+
+## Warm HTTP latency
+
+Each cell gives **p50/p95 in milliseconds** for trial one and trial two.
+The [raw table](DD_READS.tsv) also records first requests. The one-frame
+control keeps a reader pinned. The 33-frame case has 32 additional stock
+floor updates per shard. Neither measures a database without a WAL.
+The runs used separate retained builds of the same pinned executables,
+after compilation finished. Shared-host timing varies.
+
+| Profile | Request | Frames | Baseline | Candidate | Stock DD |
+|---|---|---:|---:|---:|---:|
+| release | KV list | 1 | 11.11/13.06 · 10.97/12.04 | 6.33/7.54 · 6.04/7.53 | 8.68/9.36 · 8.97/9.71 |
+| release | KV list | 33 | 23.47/48.82 · 23.37/37.02 | 12.03/13.20 · 12.72/30.72 | 8.81/13.29 · 9.60/14.70 |
+| release | KV list scoped | 1 | 11.38/12.53 · 12.05/15.36 | 6.96/9.03 · 6.76/7.12 | — |
+| release | KV list scoped | 33 | 20.20/23.89 · 23.04/25.14 | 12.13/32.74 · 12.43/15.31 | — |
+| release | JS snapshot | 1 | 11.79/15.39 · 11.89/15.60 | 12.53/26.88 · 11.44/15.62 | 4.41/5.52 · 4.37/5.71 |
+| release | JS snapshot | 33 | 13.08/15.68 · 12.95/29.82 | 12.61/14.46 · 10.76/14.41 | 4.20/6.02 · 4.06/4.72 |
+| release | Scriptw point | 1 | 1.15/1.37 · 1.19/1.31 | 1.12/1.82 · 1.06/1.21 | 7.61/13.81 · 7.42/27.85 |
+| release | Scriptw point | 33 | 1.59/2.22 · 1.56/1.72 | 1.35/2.60 · 1.37/1.70 | 7.83/14.10 · 8.66/14.72 |
+| fast | KV list | 1 | 12.05/14.65 · 13.61/15.88 | 6.58/7.54 · 7.17/17.66 | 9.31/11.24 · 9.37/12.24 |
+| fast | KV list | 33 | 24.42/25.63 · 26.06/29.20 | 14.47/40.86 · 14.76/20.48 | 8.94/11.01 · 8.71/9.11 |
+| fast | KV list scoped | 1 | 12.83/15.49 · 12.83/14.54 | 8.00/21.46 · 7.69/8.73 | — |
+| fast | KV list scoped | 33 | 23.17/24.69 · 25.53/61.20 | 16.46/46.42 · 15.28/22.63 | — |
+| fast | JS snapshot | 1 | 17.71/36.78 · 16.91/25.14 | 17.86/28.42 · 12.98/18.76 | 5.22/8.46 · 4.28/5.70 |
+| fast | JS snapshot | 33 | 17.74/28.41 · 14.17/19.79 | 14.28/18.03 · 12.74/18.76 | 4.08/4.86 · 4.49/15.54 |
+| fast | Scriptw point | 1 | 1.34/1.88 · 1.21/1.48 | 1.26/1.72 · 1.26/1.62 | 7.59/9.98 · 7.20/13.71 |
+| fast | Scriptw point | 33 | 1.50/2.17 · 1.56/2.07 | 1.26/1.58 · 1.37/1.72 | 7.72/11.41 · 7.34/7.82 |
+
+## Remaining costs
+
+In release, ordinary list medians improved in both trials at both WAL
+lengths. With 33 frames, first responses still took 124–126 ms against
+36–58 ms on stock. Candidate list p95 varied from 13.2 to 30.7 ms.
+The scoped variant did not consistently improve the tail. Keep scope
+opt-in. The one-frame default snapshot regressed in one trial, including
+p95 of 26.88 ms against 15.39 ms on the baseline. Neither profile
+establishes a general speed guarantee. In fast mode, for example, the
+ordinary 33-frame list p95 increased in trial one from 25.63 to 40.86 ms
+and decreased in trial two from 29.20 to 20.48 ms.
+
+A separate instrumented release run timed the original DD storage calls,
+excluding HTTP and the JS executor. With 33 frames the list window median
+fell from 26.14 to 9.80 ms, including a prefix-scan median of 20.79 to
+6.40 ms. For default JS the storage call including JSON formatting took
+4.62 ms on the candidate, including 2.57 ms in the window and 2.38 ms
+for row lookup and projection inside that window. The probe ran during
+other verification. Do not subtract these samples from HTTP measurements.
+
+Keep validation on each fresh mark. Next measure DD snapshot serialization,
+transfer and guest decoding separately from SQLite projection. A point
+lookup alone cannot satisfy the default JS snapshot contract.
+
+## Linux integration and byte accounting
+
+The list returns ten live values after `k090000` among 100,000 keys
+across 32 shards. Memory alternates the last two keys in a 1,000-field
+entity. Default JS loads a complete snapshot. Scriptw uses a point read.
+The cursor reuses only validated slots of a shared path inside a single
+statement. A reverse rowid jump starts over. Buffer initialization copies
+immutable zeros. It retains no page contents from a prior query.
+
+For **0b59d9ec11bb390b5074ac09f254c8b7a99b222d** use Linux
+`1d0d203a643abe5cec465d19d623fd67ed24c137`, codecs
+`eda743b860182a4c4433940cc51680aa1b00bca0` and HTTPS
+`5e8e85621f8328757f691698e4cc4079d33e3c1e`. The DD pin is
+`ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae`. Stock server SHA-256
+is `38ab9ebcaff9c8696d4026b0a59167ed4518f2dcd498faa689808e5cb3a86179`.
+Both candidates use goosew direct memory64 followed by wtime-aot x64.
+
+Linux's original pread-only accounting misses committed WAL ranges served
+through read-only mappings. Include `mmap` in the independent trace and
+report the count and extent of successful WAL mappings separately.
+[trace_reads](tests/dd_matched.py) verifies both the pread and mapping
+totals. For the ordinary 33-frame list each of 42 statements reads 4,920
+WAL bytes via pread and maps 131,072 bytes starting at file offset 4,096.
+The two ranges do not overlap. In total the pager makes 126 WAL preads
+and 42 mappings instead of 1,554 WAL preads. Both paths still verify
+5,711,664 WAL bytes. The scoped list validates 4,352,064 bytes in both
+builds. Each list reads 917,504 base bytes. These numbers describe logical
+traffic in these fixtures. They do not measure physical device reads.
+
+A held reader mark and shared checkpoint guard protect each mapping.
+On allocation failure use ordinary reads, preserving salt, checksum,
+generation and extent validation. [dd-ranges](tests/dd_ranges.py) covers
+mapped corruption and ENOMEM. Uncoordinated truncation or device faults
+can cause a mapped access to fault. [Replacement is blocked](READINESS.md).
