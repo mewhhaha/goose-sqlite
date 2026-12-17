@@ -185,6 +185,16 @@ The submission owner must call each release once. The ABI names a connection, so
 
 ### DD owner checkpoint
 
+The checkpoint-enabled DD owner may race a stock first opener before SHM
+initialization. If cold recovery returns Busy, drop partial leases and retry
+attachment within one 500 ms delay budget. Preserve rejection, I/O error
+and uncertain outcomes. An exhausted budget returns an open failure.
+Require `dd-checkpoint` cases `attach_busy` (observe two exclusive DMS
+conflicts before release, read the stock revision, checkpoint and reopen),
+`attach_timeout` (sustained contention, unchanged files, successful new
+owner) and `first_open` (48 overlapping stock and DD starts on fresh copies).
+Keep the original seeded mixed reset sequence as a separate required test.
+
 Run `source scripts/reference.sh && /usr/bin/python3 -B tests/gate.py dd-checkpoint` after either profile. [The original DD checkpoint caller](scripts/dd_observer.py) and direct handle calls use [the same owner](sqlite/sql_checkpoint.goose). DD maps success to 0, BUSY and LOCKED to −2, and other checkpoint failures to −1. The disposable checkpoint and control modes opt into writable base handles on top of the existing write capability. A database opened without these permissions stays ineligible.
 
 Keep the primary and auxiliary shared DMS leases. Acquire WRITE, CKPT and RECOVER together, then all WAL-dependent slots. Exclude slot zero only while changing the base. On conflict drop every acquired lock before waiting, with a 500 ms budget. Unlike stock, a BUSY result does not backfill partially. Verify names, schema, frame checksums, exact physical length, index and durable base. [Live publication](sqlite/live_reset.goose) keeps lookup entries and iChange, rotates salts and publishes copy two, reset counters, then copy one under barriers. Truncate and sync before success. A checkpoint-enabled writer encountering a fully backfilled nonempty WAL releases its loan, rechecks the end under reset locks, resets the verified generation and acquires a fresh snapshot.

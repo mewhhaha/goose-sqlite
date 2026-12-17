@@ -108,7 +108,13 @@ fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const 
         var hook = Recovery {};
         let status = pager_linux::recover_live(r,dir,path,hook,backfill,writable,target);
         if status == sqlite::Outcome.Recovered { return true; }
-        if target == sqlite::Target.None || status != sqlite::Outcome.Busy || !pager_linux::busy_delay(wait) { return false; }
+        // A stock first opener can create SHM or take DMS between attach
+        // and recovery. After recover_live drops every partial lease,
+        // retry attachment to its newly published index, within the
+        // same bounded wait budget as provisioning. Never retry damage,
+        // failed I/O or uncertain publication.
+        if (!backfill && target == sqlite::Target.None) || status != sqlite::Outcome.Busy
+            || !pager_linux::busy_delay(wait) { return false; }
     }
 }
 

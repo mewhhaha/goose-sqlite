@@ -233,6 +233,64 @@ class TestCheckpoint(Observed):
             next_state = state(db)
         self.reopen(next_state)
 
+    def test_attach_busy(self):
+        # Reproduce a first opener holding the SQLite dead-man switch.
+        # Require a second exclusive attempt before releasing it. Keep
+        # the blocked owner from opening a detached index prematurely.
+        self.shm.touch()
+        trace = self.ref.root/"attach.log"
+        with closing(sqlite3.connect(self.path,isolation_level=None,timeout=2)) as stock:
+            from contextlib import ExitStack
+            with ExitStack() as held:
+                held.enter_context(self.hold(128,1))
+                with self.owner("strace","-qq","-e","trace=fcntl","-o",trace) as (goose,p):
+                    deadline = time.monotonic()+4
+                    while True:
+                        lines = trace.read_text().splitlines() if trace.exists() else []
+                        conflicts = [line for line in lines if "l_start=128," in line
+                                     and "F_WRLCK" in line and "EAGAIN" in line]
+                        if len(conflicts)>=2:
+                            break
+                        self.assertIsNone(p.poll(),lines[-5:])
+                        self.assertLess(time.monotonic(),deadline,lines[-5:])
+                        time.sleep(.002)
+                    self.assertEqual((raw(self.path),raw(self.wal)),(self.base,self.prefix))
+                    held.close()
+                    self.assertEqual(state(stock),self.old)
+                    goose("floor",6)
+                    stock.execute("UPDATE state_floor SET version=7")
+                    goose("floor",7)
+                    goose("checkpoint")
+                    expected = state(stock)
+        self.reopen(expected)
+
+    def test_attach_timeout(self):
+        self.shm.touch()
+        with self.hold(128,1):
+            start = time.monotonic()
+            p = subprocess.run([*CMD,"disposable-checkpoint",self.path.name],cwd=self.path.parent,
+                               input=b"floor\n",capture_output=True,timeout=5)
+            self.assertGreaterEqual(time.monotonic()-start,.45)
+            self.assertEqual((p.returncode,p.stdout),(1,b""))
+            self.assertIn(b"open observer shard",p.stderr)
+            self.assertEqual((raw(self.path),raw(self.wal),raw(self.shm)),(self.base,self.prefix,b""))
+        with self.owner() as (goose,_):
+            goose("floor",6)
+        self.reopen(self.old)
+
+    def test_first_open(self):
+        # Independent stock first access races the actual DD owner from
+        # separate cold copies. Neither side may change persistent data.
+        for i in range(48):
+            self.copy(f"cold{i}")
+            with self.owner() as (goose,_), closing(sqlite3.connect(self.path,timeout=2)) as stock:
+                time.sleep((i%16)*.00005)
+                self.assertEqual(state(stock),self.old)
+                goose("floor",6)
+                self.assertEqual(stock.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+                self.assertEqual((raw(self.path),raw(self.wal)),(self.base,self.prefix))
+        self.reopen(self.old)
+
     def test_reset_sequence(self):
         import random
         rng = random.Random(8801)

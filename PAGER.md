@@ -330,3 +330,13 @@ the byte-per-page space check with a bounded chunked ownership proof and make
 the split-tree audit stream its leaf directory. Preserve cross-tree alias
 detection before increasing those budgets. A larger base does not justify a
 larger WAL or write set.
+
+### Stock first opener and DD attachment
+
+A missing SHM file at first inspection can already belong to another process
+by the time recovery takes DMS. Return to ordinary attachment on Busy after
+closing every descriptor acquired during cold recovery. Share one bounded
+wait budget across attempts. Never resume a failed rebuild or republish a
+transaction from the open loop. Preserve the distinction between cold
+recovery and live repair under other owners' leases. A future scheduler
+must also honor cancellation between attempts without retaining any lease.
