@@ -103,3 +103,21 @@ export fn owned_sql_changes(stmt: i64) -> i64 {
     let i = borrower(stmt);
     return if i < 0 { -1 } else { pool[i].changes };
 }
+
+export fn owned_sql_observer(db: i64) -> i64 {
+    let i = owner(db);
+    if i < 0 { return -1; }
+    let ok = observe(pool[i].observer,pool[i].reader,pool[i].dir,pool[i].name[..pool[i].name_len]);
+    return if ok { db } else { -1 };
+}
+
+export fn owned_sql_pending_write(db: i64, delta: i64) {
+    let i = owner(db);
+    if i >= 0 { register_write(pool[i].observer,delta); }
+}
+
+export fn owned_sql_version(observer: i64) -> i64 {
+    let i = owner(observer);
+    if i < 0 { return -1; }
+    return sample(pool[i].observer);
+}

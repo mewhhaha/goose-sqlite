@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"vendor/dd-abi"))
 from sql_abi import CATALOG, imports, unsigned, vector
 
-FLOOR = set("""sql_open dd_db_close sql_prepare sql_parameters sql_columns sql_next
+BOUND = set("""sql_open dd_db_close sql_prepare sql_parameters sql_columns sql_next
                sql_type sql_number sql_size sql_copy sql_changes sql_finish
-               sql_bind_number sql_bind_bytes""".split())
+               sql_bind_number sql_bind_bytes sql_observer sql_pending_write sql_version""".split())
 
 
 def uleb(n):
@@ -67,7 +67,7 @@ def check(source, expected):
 
     stream = section(2)
     count = unsigned(stream)
-    for name in FLOOR:
+    for name in BOUND:
         index = exports["owned_"+name]
         if index < count or signatures[index-count] != CATALOG_TYPES[name]:
             raise ValueError(f"provider type mismatch {name}")
@@ -83,7 +83,7 @@ for row in CATALOG.read_text().splitlines()[1:]:
 def bind_guest(raw, host):
     # The final compiler must see both sides of each call to budget live
     # data regions. Change declarations only, after verifying raw imports.
-    check(raw,{name: CATALOG_TYPES[name] for name in FLOOR})
+    check(raw,{name: CATALOG_TYPES[name] for name in BOUND})
     original = host.read_text()
     declared = re.findall(r'^extern fn \w+\(.*?\).*? = "(.*?)";$', original, re.M)
     if len(CATALOG_TYPES) != 22 or sorted(declared) != sorted(CATALOG_TYPES):
@@ -91,7 +91,7 @@ def bind_guest(raw, host):
 
     def forward(match):
         name, params, result, symbol = match.groups("")
-        if name != symbol or symbol not in FLOOR:
+        if name != symbol or symbol not in BOUND:
             return match[0]
         args = []
         for parameter in params.split(", "):
@@ -148,7 +148,7 @@ def intrinsics(source, target):
     changed = {2: uleb(len(keep))+b"".join(keep), 3: prepend(3,new_types), 10: prepend(10,bodies)}
     target.write_bytes(b"\0asm\1\0\0\0" + b"".join(k+blob(changed.get(k[0],v)) for k,v in sections))
     check(target,{})
-    print(f"Bound {len(FLOOR)} DD SQL imports, {len(CATALOG_TYPES)-len(FLOOR)} outside floor scope")
+    print(f"Bound {len(BOUND)} DD SQL imports, {len(CATALOG_TYPES)-len(BOUND)} outside this build")
 
 
 def load(name, path):
@@ -167,6 +167,8 @@ def guest(src, app):
     (app/"platform").mkdir()
     shutil.copy2(src/"platform/ascii.goose",app/"platform")
     shutil.copy2(ROOT/"tests/dd/sql_trace.goose",app)
+    from dd_observer import stage_observer
+    stage_observer(src,app)
     storage = (src/"dd_storage.goose").read_text()
     codec = storage[storage.index("// --- Parameterized SQL encoding ---"):storage.index("// --- Storage root state ---")]
     floor = storage[storage.index("    var floor_v: i64 = 0;"):]

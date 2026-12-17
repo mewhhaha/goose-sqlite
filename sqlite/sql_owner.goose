@@ -7,6 +7,7 @@ import sqlite.linux_store;
 import sqlite.leaf;
 import linux.file;
 import sqlite.sql_write;
+import sqlite.sql_observer;
 
 enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Begin, Reserve, Upsert, Commit, Rollback }
 enum Step { Ready, Row, Done, Error }
@@ -22,6 +23,9 @@ struct Parameter {
 
 struct Connection {
     params: Parameter[7] = [Parameter {}; 7],
+    observer: Observer = Observer {},
+    name: u8[247] = [0;247],
+    name_len: i64 = 0,
     dir: linux::Directory = linux::Directory {},
     writable: bool = false,
     active: bool = false,
@@ -82,6 +86,8 @@ fn open(path: const u8[:]) -> i64 {
         pool[i] = Connection { slot: i, writable: allow_writes, .. };
         if linux::directory(".", pool[i].dir) != 0 { return -1; }
         if attach(pool[i].reader, pool[i].dir, path, pool[i].writable) {
+            pool[i].name_len = path.len;
+            copy_from(pool[i].name[..path.len],path);
             let id = issue();
             if id > 0 { pool[i].db = id; return id; }
         }
@@ -153,6 +159,7 @@ fn close(db: i64) {
     pool[i].db = 0;
     // Close also cancels an active loan. No WAL bytes precede COMMIT.
     if pool[i].active { discard(writes[i]); }
+    let _ = pager_linux::end_read(pool[i].observer.reader);
     let _ = pager_linux::end_read(pool[i].reader);
     let _ = linux::close(pool[i].dir);
     pool[i] = Connection {};

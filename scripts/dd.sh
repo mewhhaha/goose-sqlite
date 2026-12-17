@@ -65,6 +65,7 @@ timeout 60 /usr/bin/python3 -B tests/gate.py reference
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-candidate
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-sql
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-write
+timeout 60 /usr/bin/python3 -B tests/gate.py dd-observer
 timeout 60 /usr/bin/python3 -B tests/gate.py wal-copy
 if [[ -n "${2:-}" ]]; then
     /usr/bin/python3 -B tests/state_metrics.py "$kv/state_candidate.goose" "$2"

@@ -6,6 +6,7 @@ import sqlite.sql_owner;
 import sqlite.sql_abi;
 import sqlite.host;
 import dd_floor;
+import dd_observer;
 
 const FLOOR = "SELECT version FROM state_floor WHERE singleton = 1";
 
@@ -118,6 +119,7 @@ fn main() {
     if argv.len != 3 { exit(2); return; }
     let mode = argv[1];
     let path = argv[2];
+    if mode == "disposable-observe" { observer_trace(path); return; }
     if mode == "capacity" { capacity(path); return; }
     let db = dd_db_open(path);
     if db <= 0 { exit(3); return; }
@@ -286,4 +288,81 @@ fn write_batch(path: const u8[:], mode: const u8[:]) {
         return;
     }
     write_stdout(rows[..]);
+}
+
+// Each input line resumes one deterministic owner action. Database operations
+// always use the real DD host declarations, including on the worker path.
+fn observer_trace(path: const u8[:]) {
+    ddsql::allow_writes = true;
+    let shard = 12;
+    var db = dd_db_open(path);
+    if db <= 0 { abort("open observer shard"); }
+    g_storage.shard_dbs[shard] = db;
+    for _ in SCRIPTW_SLOTS { g_fetch.jobs.push(FetchJob {}); }
+    var line: u8[>..] = [];
+    var stmt: i64 = -1;
+    var token = StorageToken {};
+    loop {
+        line.clear();
+        if !read_line(line) { break; }
+        let op = line[..];
+        var rc: i64 = 0;
+        if op == "sample" { rc = memo_version(shard); }
+        else if op == "direct" { rc = sql_version(db); }
+        else if op == "grant" {
+            g_fetch.jobs[2] = FetchJob { external_version: memo_version(shard), shard: shard, op: 1, .. };
+            token = before_submit(2,0,0);
+            if token.observer != db { abort("observer identity"); }
+            rc = token.version;
+        }
+        else if op == "token" { rc = sql_version(token.observer); }
+        else if op == "queue" { register_job(0,2,shard); }
+        else if op == "delete" { register_job(1,3,shard); }
+        else if op == "cancel" { let _ = before_submit(0,0,-3); }
+        else if op == "finish" { let _ = before_submit(0,0,0); }
+        else if op == "release" { let _ = before_submit(1,0,0); }
+        else if op == "underflow" { sql_pending_write(db,-1); }
+        else if op == "begin" { rc = dd_db_exec(db,"BEGIN IMMEDIATE",""); }
+        else if op == "stage" {
+            var batch: u8[>..] = [];
+            var rows: u8[>..] = [];
+            example_batch(batch);
+            if !db_batch(db,true,batch[..],rows) { abort("stage"); }
+            rc = read_floor(db);
+        }
+        else if op == "commit" { if dd_db_exec(db,"COMMIT","") < 0 { abort("commit"); } }
+        else if op == "rollback" { if dd_db_exec(db,"ROLLBACK","") < 0 { abort("rollback"); } }
+        else if op == "worker" || op == "stale" {
+            var batch: u8[>..] = [];
+            var rows: u8[>..] = [];
+            if op == "worker" { example_batch(batch); }
+            else { stale_batch(batch,7); }
+            let ok = run_job(BatchJob { db: db, write: true, batch: batch[..] },rows);
+            if ok != (op == "worker") || (!ok && rows.len > 0) { abort("worker result"); }
+            rc = read_floor(db);
+        }
+        else if op == "pin" {
+            stmt = sql_prepare(db,FLOOR);
+            if sql_next(stmt) != 1 { abort("pin"); }
+            rc = sql_number(stmt,0);
+        }
+        else if op == "pinned" { rc = sql_number(stmt,0); }
+        else if op == "unpin" { sql_finish(stmt); }
+        else if op == "floor" { rc = read_floor(db); }
+        else if op == "close" {
+            dd_db_close(db);
+            g_storage.shard_dbs[shard] = -1;
+            if sql_observer(db) != -1 || sql_version(db) != -1 { abort("closed owner"); }
+        }
+        else if op == "reopen" {
+            let old = db;
+            db = dd_db_open(path);
+            if db <= 0 || db == old { abort("reopen"); }
+            g_storage.shard_dbs[shard] = db;
+        }
+        else { abort("unexpected schedule operation"); }
+        print(rc);
+        flush_stdout();
+    }
+    dd_db_close(db);
 }
