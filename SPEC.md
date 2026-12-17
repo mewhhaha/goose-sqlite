@@ -1066,3 +1066,23 @@ nonempty mapping series bounded to 1 MiB per mapping and zero shard DB
 mappings on subsequent list requests. Preserve checkpoint, writer freshness
 and complete WAL validation. The 134,000-key comparison remains a diagnostic
 for elapsed time, with no absolute latency threshold.
+
+### Cold public list attribution
+
+Prefix the ordinary release command (including its pinned stock server)
+with `DD_COLD_PHASES=1` for a separate, instrumented build in an isolated
+Linux archive. The probe requires three fresh processes and clones of
+the same 134,000-key fixture, 32 first shard opens per list and all ten
+expected values. It fails if any pinned timing site or event is missing.
+Keep the ordinary build for end-to-end samples.
+
+`COLD` reports nanoseconds. The host request starts after health. Subtract
+the synchronous list callback to bound everything else in the request,
+including dispatch, guest execution and response delivery. The guest
+interval measures reservation through JS_READY and can precede the
+request. Do not add it to request time. Timeline endpoints are host
+monotonic samples, inner four stamps are process-relative DD samples.
+Open includes path construction, connection setup and journal pragmas.
+Schema covers shard initialization. Floor and each MAX include materializing
+and finishing that statement. Shard 16 is a subset of KV. List remainder
+includes merge and lookup. These diagnostics have no elapsed-time cutoff.

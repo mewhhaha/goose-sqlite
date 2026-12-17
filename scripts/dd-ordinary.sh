@@ -44,5 +44,6 @@ if [[ -f toolchain/$dd ]]; then cp toolchain/$dd "$stage/build/dd.tar.gz"; fi
 for h in 836c4efae609a4bff5a58fbf4290801073ee5f4162d8fee6ea07c93d68f19892 f87b98eaee971505eb8068b0c09de28feec996050d3394bff3360b1635346512; do
     if [[ -f toolchain/$h ]]; then cp "toolchain/$h" "$stage/build/$h.tar.gz"; fi
 done
+if [[ ${DD_COLD_PHASES:-0} == 1 ]]; then /usr/bin/python3 -B tests/dd_cold.py "$stage"; fi
 cd "$stage"
 PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$rev" "$codecs" "$https" "$stock"

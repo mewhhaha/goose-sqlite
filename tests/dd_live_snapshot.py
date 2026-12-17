@@ -2,6 +2,8 @@
 from contextlib import ExitStack, closing
 from hashlib import sha256
 import json
+import os
+import dd_cold
 import re
 from pathlib import Path
 import shutil
@@ -214,6 +216,9 @@ def populated_list(oracle,server):
         expected = [dict(key=f"k{i:06d}",value=io.value(i%1000).decode())
                     for i in range(90001,90020) if i%101!=99][:10]
         assert expected[0]["key"]==first
+        if os.getenv("DD_COLD_PHASES")=="1":
+            expected[0]["value"]="A"*3072
+            dd_cold.phases(io,root,server,expected)
         for label,exe in (("stock",oracle),("registered",server)):
             data = root/label
             shutil.copytree(root/"data",data)
@@ -268,6 +273,7 @@ if __name__=="__main__":
         register(tree)
         live_registered.install_snapshot(tree)
         io.install_scope(tree)
+        if os.getenv('DD_COLD_PHASES')=='1': dd_cold.install(tree)
     live_registered.install=install
     full_dd_native.check(args,revision,work)
     if stock:
