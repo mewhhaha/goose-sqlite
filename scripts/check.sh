@@ -30,5 +30,5 @@ timeout 90 /usr/bin/python3 -B tests/gate.py wal-reset
 timeout 90 /usr/bin/python3 -B tests/gate.py wal-generation
 timeout 120 /usr/bin/python3 -B tests/gate.py wal-regions
 timeout 120 /usr/bin/python3 -B tests/gate.py wal-growth
-echo 'PARTIAL · DD rollback KV, Memory, cache and memory64 owner reads tested. Gate B replacement remains BLOCKED'
+echo 'PARTIAL · DD rollback KV, Memory, cache and memory64 owner reads and KV writes tested. Gate B replacement remains BLOCKED'
 /usr/bin/python3 -B tests/metrics.py "${1:-release}"

@@ -1,24 +1,33 @@
 // One serialized DD executor. A slot owns its pager handles through close,
-// and its snapshot only through DONE or finish. Never recycle public IDs.
+// and its snapshot through DONE, finish or transaction end. Never recycle public IDs.
 namespace ddsql;
 import std;
 import sqlite.live_recover;
 import sqlite.linux_store;
 import sqlite.leaf;
 import linux.file;
+import sqlite.sql_write;
 
-enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion }
+enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Begin, Reserve, Upsert, Commit, Rollback }
 enum Step { Ready, Row, Done, Error }
 
-// For the three BINARY, TEXT-affinity key comparisons. Unbound, NULL
-// and blob operands never match a valid text key.
+// Arguments are copied before returning through the ABI. A negative length
+// distinguishes an unbound or numeric parameter from an empty byte string.
 struct Parameter {
-    text: u8[256] = [0;256],
+    tag: i64 = -1,
+    number: i64 = 0,
+    text: u8[4096] = [0;4096],
     length: i64 = -1,
 }
 
 struct Connection {
-    params: Parameter[3] = [Parameter {}; 3],
+    params: Parameter[7] = [Parameter {}; 7],
+    dir: linux::Directory = linux::Directory {},
+    writable: bool = false,
+    active: bool = false,
+    failed: bool = false,
+    changes: i64 = 0,
+    slot: i64 = 0,
     reader: pager_linux::WalReader = pager_linux::WalReader {},
     db: i64 = 0,
     stmt: i64 = 0,
@@ -32,6 +41,8 @@ struct Connection {
 const LIMIT: i64 = 34;
 var pool: Connection[34] = [Connection {}; 34];
 var serial: i64 = 0;
+// Explicit embedding policy for future opens. Read-only by default.
+var allow_writes: bool = false;
 
 fn issue() -> i64 {
     if serial == 9223372036854775807 { return -1; }
@@ -54,29 +65,28 @@ fn borrower(id: i64) -> i64 {
 struct Recovery {}
 fn phase(h: Recovery&, label: const u8[:], n: i64) {}
 
-fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:]) -> bool {
-    if pager_linux::attach_live(r, dir, path, true, false, false) {
+fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:], writable: bool) -> bool {
+    if pager_linux::attach_live(r, dir, path, true, writable, false) {
         return pager_linux::journal_absent(dir,path) && pager_linux::separate_files(r.db,r.log)
             && pager_linux::separate_files(r.db,r.shm) && pager_linux::separate_files(r.log,r.shm);
     }
     if !pager_linux::end_read(r) { return false; }
     var hook = Recovery {};
-    return pager_linux::recover_live(r,dir,path,hook) == sqlite::Outcome.Recovered;
+    return pager_linux::recover_live(r,dir,path,hook,false,writable) == sqlite::Outcome.Recovered;
 }
 
 fn open(path: const u8[:]) -> i64 {
     if path.len > 247 || !linux::leaf(path) { return -1; }
     for i in LIMIT {
         if pool[i].db != 0 { continue; }
-        var dir = linux::Directory {};
-        if linux::directory(".", dir) != 0 { return -1; }
-        pool[i] = Connection {};
-        let ok = attach(pool[i].reader, dir, path);
-        if linux::close(dir) == 0 && ok {
+        pool[i] = Connection { slot: i, writable: allow_writes, .. };
+        if linux::directory(".", pool[i].dir) != 0 { return -1; }
+        if attach(pool[i].reader, pool[i].dir, path, pool[i].writable) {
             let id = issue();
             if id > 0 { pool[i].db = id; return id; }
         }
         let _ = pager_linux::end_read(pool[i].reader);
+        let _ = linux::close(pool[i].dir);
         return -1;
     }
     return -1;
@@ -92,6 +102,11 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?" {
         return Plan.MemoryVersion;
     }
+    if sql == "BEGIN IMMEDIATE" { return Plan.Begin; }
+    if sql == "COMMIT" { return Plan.Commit; }
+    if sql == "ROLLBACK" { return Plan.Rollback; }
+    if sql == "UPDATE state_floor SET version = MAX(version, ?) + ? WHERE singleton = 1" { return Plan.Reserve; }
+    if sql == "INSERT INTO worker_kv (worker, binding, key, value, encoding, deleted, version) VALUES (?, ?, ?, ?, ?, ?, (SELECT version FROM state_floor WHERE singleton = 1) - ?) ON CONFLICT(worker, binding, key) DO UPDATE SET value = excluded.value, encoding = excluded.encoding, deleted = excluded.deleted, version = excluded.version WHERE excluded.version > worker_kv.version" { return Plan.Upsert; }
     return Plan.Invalid;
 }
 
@@ -100,6 +115,13 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     if i < 0 || pool[i].stmt != 0 { return -1; }
     let p = plan(sql);
     if p == Plan.Invalid { return -1; }
+    if pool[i].active {
+        if p != Plan.Reserve && p != Plan.Upsert && p != Plan.Floor && p != Plan.Commit && p != Plan.Rollback { return -1; }
+        if pool[i].failed && p != Plan.Rollback { return -1; }
+    } else {
+        if p == Plan.Begin && !pool[i].writable { return -1; }
+        if p == Plan.Reserve || p == Plan.Upsert || p == Plan.Commit || p == Plan.Rollback { return -1; }
+    }
     let token = issue();
     if token < 0 { return -1; }
     pool[i].stmt = token;
@@ -112,10 +134,12 @@ fn finish_on(db: i64, stmt: i64) -> bool {
     let i = owner(db);
     if i < 0 || stmt <= 0 || pool[i].stmt != stmt { return false; }
     pool[i].stmt = 0;
-    pool[i].params = [Parameter {}; 3];
+    if pool[i].active && (pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert)
+        && pool[i].step != Step.Done { pool[i].failed = true; }
+    pool[i].params = [Parameter {}; 7];
     pool[i].plan = Plan.Invalid;
     pool[i].value = 0;
-    if !pager_linux::release_pin(pool[i].reader) {
+    if !pool[i].active && !pager_linux::release_pin(pool[i].reader) {
         close(db);
         return false;
     }
@@ -127,14 +151,23 @@ fn close(db: i64) {
     if i < 0 { return; }
     pool[i].stmt = 0;
     pool[i].db = 0;
+    // Close also cancels an active loan. No WAL bytes precede COMMIT.
+    if pool[i].active { discard(writes[i]); }
     let _ = pager_linux::end_read(pool[i].reader);
+    let _ = linux::close(pool[i].dir);
     pool[i] = Connection {};
+}
+
+fn parameters(p: Plan) -> i64 {
+    if p == Plan.Reserve { return 2; }
+    if p == Plan.Upsert { return 7; }
+    return if p == Plan.MemoryVersion { 3 } else { 0 };
 }
 
 fn parameter_slot(stmt: i64, index: i64) -> i64 {
     let i = borrower(stmt);
-    if i < 0 || pool[i].plan != Plan.MemoryVersion || pool[i].step != Step.Ready
-        || index < 1 || index > 3 { return -1; }
+    if i < 0 || pool[i].step != Step.Ready
+        || index < 1 || index > parameters(pool[i].plan) { return -1; }
     return i;
 }
 
@@ -151,7 +184,7 @@ fn memory_version(c: Connection&, db: sqlite::Database) -> i64 {
         var same = true;
         for j in 3 {
             let n = c.params[j].length;
-            if n < 0 || sqlite::bytes(record,record.values[j]) != c.params[j].text[..n] {
+            if c.params[j].tag == 4 || n < 0 || sqlite::bytes(record,record.values[j]) != c.params[j].text[..n] {
                 same = false;
                 break;
             }
@@ -201,12 +234,18 @@ fn advance(c: Connection&) -> i64 {
     if c.step == Step.Row {
         c.value = 0;
         c.step = Step.Error;
-        if !pager_linux::release_pin(c.reader) { return -1; }
+        if !c.active && !pager_linux::release_pin(c.reader) { return -1; }
         c.step = Step.Done;
         return 0;
     }
     if c.step != Step.Ready { return -1; }
     c.step = Step.Error;
+    if c.active || c.plan == Plan.Begin {
+        let status = execute(c,writes[c.slot]);
+        if status == 0 { c.step = Step.Done; }
+        if status == 1 { c.step = Step.Row; }
+        return status;
+    }
     if c.plan == Plan.SetFull { c.sync = 2; c.step = Step.Done; return 0; }
     if c.plan == Plan.SetForeign { c.foreign = true; c.step = Step.Done; return 0; }
     if c.plan == Plan.Full { c.value = c.sync; }
@@ -215,7 +254,7 @@ fn advance(c: Connection&) -> i64 {
         let status = read(c);
         if status < 0 { return status; }
         if status == 0 {
-            if !pager_linux::release_pin(c.reader) { return -1; }
+            if !c.active && !pager_linux::release_pin(c.reader) { return -1; }
             c.step = Step.Done;
             return 0;
         }

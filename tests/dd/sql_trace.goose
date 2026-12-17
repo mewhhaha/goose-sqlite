@@ -110,6 +110,11 @@ fn capacity(path: const u8[:]) {
 
 fn main() {
     var argv = args();
+    if argv.len == 4 && argv[1] == "disposable-write" {
+        ddsql::allow_writes = true;
+        write_batch(argv[2],argv[3]);
+        return;
+    }
     if argv.len != 3 { exit(2); return; }
     let mode = argv[1];
     let path = argv[2];
@@ -217,4 +222,63 @@ fn batch_read(db: i64) {
     out.clear();
     if !db_batch(db,false,batch[..],out) { abort("failed batch left loan"); }
     write_stdout(out[..]);
+}
+
+fn add_kv(batch: u8[>..]&, key: const u8[:], value: const u8[:], deleted: bool, remaining: i64) {
+    var p = SqlParams {};
+    kv_params(p,"w","b",key);
+    kv_write_params(p,value,if deleted { "json" } else { "text" },deleted,remaining);
+    sql_batch_add(batch,KV_UPSERT_SQL,p);
+}
+
+fn example_batch(batch: u8[>..]&) {
+    kv_batch_begin(batch,7,5);
+    add_kv(batch,"73","a\0b",false,3);
+    add_kv(batch,"k","",true,2);
+    add_kv(batch,"73","last\0",false,0);
+    kv_batch_end(batch);
+}
+
+fn write_batch(path: const u8[:], mode: const u8[:]) {
+    let db = dd_db_open(path);
+    if db <= 0 { exit(3); return; }
+    var batch: u8[>..] = [];
+    var rows: u8[>..] = [];
+    if mode == "stale" { stale_batch(batch,7); }
+    else if mode == "raw" {
+        while batch.len <= 262144 && read_stdin(batch,262145) {}
+        if batch.len > 262144 { exit(2); return; }
+    }
+    else { example_batch(batch); }
+    var ok = false;
+    if mode == "hold" || mode == "rollback" || mode == "cancel" {
+        let other = dd_db_open(path);
+        if other <= 0 || dd_db_exec(db,"BEGIN IMMEDIATE","") < 0
+            || !db_batch(db,true,batch[..],rows) { abort("stage batch"); }
+        let old = read_floor(other);
+        if read_floor(db) != max(old,7)+5 || dd_db_exec(other,"COMMIT","") != -1
+            || dd_db_exec(other,"ROLLBACK","") != -1 { abort("writer ownership"); }
+        pause();
+        if mode == "hold" { ok = dd_db_exec(db,"COMMIT","") >= 0; }
+        else if mode == "rollback" {
+            if dd_db_exec(db,"ROLLBACK","") < 0 || read_floor(db) != old { abort("rollback"); }
+        } else {
+            let stmt = sql_prepare(db,FLOOR);
+            if sql_next(stmt) != 1 { abort("borrow"); }
+            dd_db_close(db);
+            stale(stmt);
+            if sql_prepare(db,FLOOR) != -1 || read_floor(other) != old { abort("cancel"); }
+        }
+        if !ok { rows.clear(); }
+        dd_db_close(other);
+    } else {
+        ok = run_job(BatchJob { db: db, write: true, batch: batch[..] },rows);
+    }
+    dd_db_close(db);
+    if !ok {
+        if rows.len != 0 { abort("uncommitted rows"); }
+        exit(7);
+        return;
+    }
+    write_stdout(rows[..]);
 }

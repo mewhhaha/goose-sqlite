@@ -6,7 +6,7 @@ The CLI remains offline. A separate Linux test driver performs in-place rollback
 
 See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification harness. Run `./scripts/check.sh fast` or `./scripts/check.sh release` on Debian 13 x86-64. Both require binutils and strace for the Linux fault tests and include a separate stock DD reference, differential rollback KV, Memory and cache traces and benchmarks. The DD replacement gate is blocked.
 
-A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DD’s open pragmas, prepared version floor and Memory metadata lookup on disposable WAL shards. It covers 14 of 22 host imports in one serialized executor. Worker handoff, observer updates and transactional SQL remain blocked.
+A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DD’s open pragmas, prepared version floor and Memory metadata lookup on disposable WAL shards. Its [bound KV write gate](SPEC.md#bound-dd-kv-writes) exercises the synchronous DD worker branch through stock-compatible WAL commit and rollback. It covers 14 of 22 host imports in one serialized executor. Worker handoff, observer updates and general transactional SQL remain blocked.
 
 ## Try it
 

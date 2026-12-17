@@ -13,7 +13,7 @@ fn lock_status(rc: i64) -> sqlite::Outcome {
     return if linux::lock_busy(rc) { sqlite::Outcome.Busy } else { sqlite::Outcome.Failed };
 }
 
-fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], writable: bool, reset: bool = false) -> sqlite::Outcome {
+fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], writable: bool, write_log: bool = false) -> sqlite::Outcome {
     if name.len > 247 || !linux::leaf(name) { return sqlite::Outcome.Rejected; }
     let opened = if writable { linux::open_file(dir,name,r.db) } else { linux::open_readonly(dir,name,r.db) };
     if opened != 0 { return sqlite::Outcome.Failed; }
@@ -26,7 +26,7 @@ fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], w
     var path: u8[>..] = [];
     path.append(name);
     path.append("-wal");
-    let opened_log = if reset { linux::open_file(dir,path[..],r.log) }
+    let opened_log = if write_log { linux::open_file(dir,path[..],r.log) }
         else { linux::open_readonly(dir,path[..],r.log) };
     if opened_log != 0 || !separate_files(r.db,r.log) {
         return sqlite::Outcome.Rejected;
@@ -91,9 +91,9 @@ fn share_owner(r: const WalReader&) -> bool {
 // On success the caller owns a live DMS lease, released with end_read.
 // It must acquire a fresh reader pin before performing any new reads.
 fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:],
-                   observer: S&, writable: bool = false) -> sqlite::Outcome {
+                   observer: S&, writable: bool = false, write_log: bool = false) -> sqlite::Outcome {
     if r.db.handle != 0 || r.region.token != 0 { return sqlite::Outcome.Rejected; }
-    var result = first_owner(r,dir,name,writable);
+    var result = first_owner(r,dir,name,writable,write_log);
     if result == sqlite::Outcome.Recovered {
         observer.phase("exclusive",0);
         var base: u8[>..] = [];

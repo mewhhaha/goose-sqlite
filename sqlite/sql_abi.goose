@@ -16,8 +16,8 @@ export fn owned_sql_open(ptr: i64, n: i64) -> i64 {
 export fn owned_dd_db_close(db: i64) { close(db); }
 
 export fn owned_sql_prepare(db: i64, ptr: i64, n: i64) -> i64 {
-    if n < 1 || n > 128 { return -1; }
-    var buf: u8[128] = [0;128];
+    if n < 1 || n > 512 { return -1; }
+    var buf: u8[512] = [0;512];
     copy_in(buf[..n],ptr);
     return prepare(db,buf[..n]);
 }
@@ -30,14 +30,14 @@ export fn owned_sql_finish(stmt: i64) {
 export fn owned_sql_parameters(stmt: i64) -> i64 {
     let i = borrower(stmt);
     if i < 0 { return -1; }
-    return if pool[i].plan == Plan.MemoryVersion { 3 } else { 0 };
+    return parameters(pool[i].plan);
 }
 
 export fn owned_sql_bind_number(stmt: i64, index: i64, tag: i64, v: i64) -> i64 {
     let i = parameter_slot(stmt,index);
     if i < 0 || (tag != 0 && tag != 1) { return -1; }
-    var param = Parameter {};
-    if tag == 1 {
+    var param = Parameter { tag: tag, number: v, .. };
+    if tag == 1 && pool[i].plan == Plan.MemoryVersion {
         var text: u8[>..] = [];
         format(text,v);
         for b,j in text { param.text[j] = b; }
@@ -49,13 +49,11 @@ export fn owned_sql_bind_number(stmt: i64, index: i64, tag: i64, v: i64) -> i64 
 
 export fn owned_sql_bind_bytes(stmt: i64, index: i64, tag: i64, ptr: i64, n: i64) -> i64 {
     let i = parameter_slot(stmt,index);
-    if i < 0 || (tag != 3 && tag != 4) || n < 0 || n > 256 { return -1; }
-    var param = Parameter {};
-    if tag == 3 {
-        if n > 0 { copy_in(param.text[..n],ptr); }
-        if !sqlite::valid_utf8(param.text[..n]) { return -1; }
-        param.length = n;
-    }
+    if i < 0 || (tag != 3 && tag != 4) || n < 0 || n > 4096 { return -1; }
+    if n > 256 && pool[i].plan == Plan.MemoryVersion { return -1; }
+    var param = Parameter { tag: tag, length: n, .. };
+    if n > 0 { copy_in(param.text[..n],ptr); }
+    if tag == 3 && !sqlite::valid_utf8(param.text[..n]) { return -1; }
     pool[i].params[index-1] = param;
     return 0;
 }
@@ -64,7 +62,7 @@ export fn owned_sql_columns(stmt: i64) -> i64 {
     let i = borrower(stmt);
     if i < 0 { return -1; }
     let p = pool[i].plan;
-    return if p == Plan.SetFull || p == Plan.SetForeign { 0 } else { 1 };
+    return if p == Plan.Floor || p == Plan.MemoryVersion || p == Plan.Wal || p == Plan.Full || p == Plan.Foreign { 1 } else { 0 };
 }
 
 export fn owned_sql_next(stmt: i64) -> i64 {
@@ -102,5 +100,6 @@ export fn owned_sql_copy(stmt: i64, col: i64, ptr: i64, n: i64) -> i64 {
 }
 
 export fn owned_sql_changes(stmt: i64) -> i64 {
-    return if borrower(stmt) < 0 { -1 } else { 0 };
+    let i = borrower(stmt);
+    return if i < 0 { -1 } else { pool[i].changes };
 }

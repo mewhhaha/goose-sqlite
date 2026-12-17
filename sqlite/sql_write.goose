@@ -1,0 +1,183 @@
+// The DD executor loans a connection to one batch until COMMIT or ROLLBACK.
+// Keep only owned bytes and offsets across calls. Construct borrowed Mutation
+// views at commit, while the pinned generation and both locks are still held.
+namespace ddsql;
+import std;
+import binary;
+import linux.lock;
+import sqlite.live_write;
+import sqlite.sql_owner;
+
+struct Item {
+    start: i64 = 0,
+    ends: i64[5] = [0;5],
+    deleted: bool = false,
+}
+
+struct Pending {
+    initial: i64 = 0,
+    floor: i64 = 0,
+    hint: i64 = 0,
+    count: i64 = 0,
+    positions: i64[256] = [0;256],
+    items: Item[256] = [Item {};256],
+    size: i64 = 0,
+    used: i64 = 0,
+    data: u8[65536] = [0;65536],
+}
+
+var writes: Pending[34] = [Pending {};34];
+
+fn discard(tx: Pending&) {
+    for i in tx.used { tx.data[i] = 0; }
+    tx.size = 0;
+    tx.used = 0;
+    tx.count = 0;
+}
+
+fn release_writer(c: Connection&) -> bool {
+    // A failed unlock leaves the descriptor unfit for reuse.
+    let ckpt = linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1);
+    let write = linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,1);
+    let released = pager_linux::release_pin(c.reader);
+    if ckpt != 0 || write != 0 || !released { close(c.db); return false; }
+    c.active = false;
+    c.failed = false;
+    return true;
+}
+
+fn acquire(c: Connection&) -> i64 {
+    let write = linux::lock_exclusive(c.reader.shm,pager_linux::WAL_WRITE,1);
+    if write != 0 { return if linux::lock_busy(write) { -2 } else { -1 }; }
+    let ckpt = linux::lock_shared(c.reader.shm,pager_linux::WAL_CKPT,1);
+    if ckpt != 0 {
+        if linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,1) != 0 { close(c.db); return -1; }
+        return if linux::lock_busy(ckpt) { -2 } else { -1 };
+    }
+    if pager_linux::index_header(c.reader.region,c.reader.header[..]) {
+        let pin = pager_linux::pin_slot(c.reader,true);
+        if pin == pager_linux::Pin.Pinned {
+            c.reader.pinned = true;
+            c.active = true;
+            return 0;
+        }
+        if !release_writer(c) { return -1; }
+        return if pin == pager_linux::Pin.Busy { -2 } else { -1 };
+    }
+    let _ = release_writer(c);
+    return -1;
+}
+
+fn begin(c: Connection&, tx: Pending&) -> i64 {
+    var wait = pager_linux::BusyWait {};
+    loop {
+        let rc = acquire(c);
+        if rc == 0 { break; }
+        if rc != -2 || !pager_linux::busy_delay(wait) { return rc; }
+    }
+    discard(tx);
+    var image: u8[>..] = [];
+    var log: u8[>..] = [];
+    let mx: i64 = binary::u32le(c.reader.header[..],16);
+    let valid = if mx == 0 { c.reader.slot == 0 && pager_linux::empty_extent(c.reader) }
+        else { c.reader.slot > 0 && pager_linux::exact_length(c.reader,mx) };
+    if valid && pager_linux::read_pinned(c.reader,image,log,true) {
+        let db, err = sqlite::parse_header(image[..],true);
+        if err.len == 0 && sqlite::shard_layout(db) {
+            tx.initial = sqlite::persisted_floor(db);
+            tx.floor = tx.initial;
+            if tx.floor >= 0 { return 0; }
+        }
+    }
+    let _ = release_writer(c);
+    return -1;
+}
+
+fn reserve(c: Connection&, tx: Pending&) -> i64 {
+    let count = c.params[1].number;
+    let hint = c.params[0].number;
+    if tx.count != 0 || c.params[0].tag != 1 || c.params[1].tag != 1
+        || hint < 0 || count < 1 || count > 256 { return -1; }
+    let base = max(tx.initial,hint);
+    if base > 9223372036854775807-count { return -1; }
+    tx.count = count;
+    tx.hint = hint;
+    tx.floor = base + count;
+    c.changes = 1;
+    return 0;
+}
+
+fn put(c: Connection&, tx: Pending&) -> i64 {
+    if tx.count == 0 || c.params[5].tag != 1 || c.params[6].tag != 1 { return -1; }
+    let deleted = c.params[5].number;
+    let remaining = c.params[6].number;
+    if remaining < 0 || remaining >= tx.count || deleted < 0 || deleted > 1 { return -1; }
+    let position = tx.count-remaining;
+    if tx.size > 0 && position <= tx.positions[tx.size-1] {
+        // DD checks exactly one changed row. A repeated revision for the
+        // same key is a conditional UPSERT miss. Reject other bad ordering.
+        let last = tx.items[tx.size-1];
+        var start = last.start;
+        for i in 3 {
+            let n = c.params[i].length;
+            if c.params[i].tag != 3 || tx.data[start..last.ends[i]] != c.params[i].text[..n] { return -1; }
+            start = last.ends[i];
+        }
+        c.changes = 0;
+        c.failed = true;
+        return 0;
+    }
+    var item = Item { start: tx.used, deleted: deleted == 1, .. };
+    for i in 5 {
+        if c.params[i].tag == 0 { return -3; }
+        let tag = if i == 3 { 4 } else { 3 };
+        let n = c.params[i].length;
+        if c.params[i].tag != tag || n < 0 || n > tx.data.len-tx.used { return -1; }
+        copy_from(tx.data[tx.used..tx.used+n],c.params[i].text[..n]);
+        tx.used += n;
+        item.ends[i] = tx.used;
+    }
+    tx.items[tx.size] = item;
+    tx.positions[tx.size] = position;
+    tx.size += 1;
+    c.changes = 1;
+    return 0;
+}
+
+fn publish(c: Connection&, tx: const Pending&) -> sqlite::Outcome {
+    var ops: sqlite::Mutation[>..] = [];
+    for i in tx.size {
+        let it = tx.items[i];
+        let key = sqlite::Key { worker: tx.data[it.start..it.ends[0]],
+            binding: tx.data[it.ends[0]..it.ends[1]], key: tx.data[it.ends[1]..it.ends[2]] };
+        ops.push(sqlite::Mutation { identity: key, value: tx.data[it.ends[2]..it.ends[3]],
+            encoding: tx.data[it.ends[3]..it.ends[4]], deleted: it.deleted });
+    }
+    let batch = sqlite::Batch { ops: ops[..], floor: tx.hint, positions: tx.positions[..tx.size], .. };
+    var hook = Recovery {};
+    return pager_linux::append_locked(c.reader,c.dir,batch,hook);
+}
+
+fn execute(c: Connection&, tx: Pending&) -> i64 {
+    if c.plan == Plan.Begin { return begin(c,tx); }
+    if c.plan == Plan.Rollback {
+        discard(tx);
+        return if release_writer(c) { 0 } else { -1 };
+    }
+    if c.failed { return -1; }
+    if c.plan == Plan.Floor { c.value = tx.floor; return 1; }
+    if c.plan == Plan.Reserve { return reserve(c,tx); }
+    if c.plan == Plan.Upsert { return put(c,tx); }
+    if c.plan != Plan.Commit || tx.size == 0 || tx.positions[tx.size-1] != tx.count { return -1; }
+    let result = publish(c,tx);
+    if result == sqlite::Outcome.Committed {
+        discard(tx);
+        return if release_writer(c) { 0 } else { -1 };
+    }
+    // Only Busy precedes writes and can safely be retried by DD. A torn
+    // tail or uncertain publication must be reconciled by recovery.
+    if result == sqlite::Outcome.Busy { return -2; }
+    if result == sqlite::Outcome.Rejected { c.failed = true; return -1; }
+    close(c.db);
+    return -1;
+}
