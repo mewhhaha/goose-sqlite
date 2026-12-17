@@ -120,6 +120,22 @@ class TestDeployment(unittest.TestCase):
         self.assertEqual(final["active_deployments"][0][:3],(1,"fixture","one"))
         self.assertEqual(final["active_deployments"][1],actual["active_deployments"][1])
 
+    def test_rollback_source(self):
+        query = """SELECT worker_name,deployment_id,source,config_json,assets_json,
+                          server_modules_json,asset_headers,temporary,expires_at_ms
+                   FROM deployments WHERE deployment_id=?"""
+        self.db.executemany("INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)", [
+            ("old","fixture","café\0v1",CONFIG,"[1]","[2]",None,100,0,None),
+            ("OLD","other","v2",CONFIG,"[3]","[4]","",101,1,1),
+            ("current","fixture","",CONFIG,"[]","[]","etag",102,1,4102444800000)])
+        self.db.execute("INSERT INTO active_deployments VALUES ('fixture','current',103)")
+        before = raw(self.path),raw(self.wal)
+        for key in ("old", "OLD", "current", "absent", "Old"):
+            rows = self.db.execute(query,(key,)).fetchall()
+            self.assertEqual(self.invoke("lookup",key),result(rows,9))
+        self.assertEqual((raw(self.path),raw(self.wal)),before)
+        self.check()
+
     def test_restore(self):
         self.db.executescript("""
             INSERT INTO deployments VALUES('old','w','stock','{}','[]','[]','',12,0,NULL);

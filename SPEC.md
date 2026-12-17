@@ -72,6 +72,7 @@ Both profiles run `source scripts/reference.sh && /usr/bin/python3 -B tests/gate
 |---|---|
 | settings | Compare WAL, FULL and foreign_keys with stock, reject unsupported toggles, mismatched DDL, shard reads, missing WAL and DELETE headers. Preserve database and WAL bytes. |
 | publish | All ten history bindings, nullable expiry and headers, UTF-8 and empty source. Compare stock rows, rowids, indexed scans, timestamps, detail JSON and active pointers. Wrong worker and unknown ID must not roll back. Preserve unrelated tokens. |
+| rollback_source | Compare rt_rollback’s exact deployment-ID lookup with stock. Require all nine fields in order for inactive, current and expired temporary deployments, nullable headers and expiry, UTF-8, embedded NUL and case-sensitive worker and deployment identities. A missing ID returns no rows. Require unchanged database and WAL bytes. |
 | restore | Compare all nine typed columns, including missing and mismatched history, across external commits, TRUNCATE, new generation and Goose first-owner restart. |
 | failure | Duplicate key, oversized bind, record overflow and lack of leaf space preserve both files byte for byte. Refuse a trigger in the control catalog. |
 | contention | Preserve a pinned stock reader. Return busy on blocked TRUNCATE, refuse a save under a competing stock writer and roll back a deployment after stock FULL. |

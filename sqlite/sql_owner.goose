@@ -17,7 +17,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -191,6 +191,7 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "CREATE TABLE IF NOT EXISTS active_deployments (worker_name TEXT PRIMARY KEY, deployment_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)" { return Plan.CheckCatalog; }
     if sql == "CREATE TABLE IF NOT EXISTS deploy_tokens (id TEXT PRIMARY KEY, name TEXT, token_hash TEXT NOT NULL UNIQUE, created_at_unix INTEGER NOT NULL, expires_at_unix INTEGER, max_uses INTEGER, uses INTEGER NOT NULL DEFAULT 0, last_used_at_unix INTEGER, capabilities_json TEXT NOT NULL)" { return Plan.CheckCatalog; }
     if sql == "SELECT d.worker_name, d.deployment_id, d.created_at_ms, CASE WHEN a.deployment_id = d.deployment_id THEN 1 ELSE 0 END, d.temporary, d.expires_at_ms, d.source, d.config_json, d.assets_json, d.server_modules_json, d.asset_headers FROM deployments d LEFT JOIN active_deployments a ON a.worker_name = d.worker_name WHERE d.deployment_id = ?" { return Plan.Detail; }
+    if sql == "SELECT worker_name, deployment_id, source, config_json, assets_json, server_modules_json, asset_headers, temporary, expires_at_ms FROM deployments WHERE deployment_id = ?" { return Plan.RollbackSource; }
     if sql == "SELECT deployment_id FROM deployments WHERE deployment_id = ? AND worker_name = ?" { return Plan.Match; }
     if sql == "SELECT a.worker_name, d.deployment_id, d.source, d.config_json, d.assets_json, d.server_modules_json, d.asset_headers, d.temporary, d.expires_at_ms FROM active_deployments a LEFT JOIN deployments d ON a.deployment_id = d.deployment_id AND a.worker_name = d.worker_name" { return Plan.Restore; }
     return Plan.Invalid;
@@ -266,7 +267,7 @@ fn parameters(p: Plan) -> i64 {
     if p == Plan.Upsert { return 7; }
     if p == Plan.History { return 10; }
     if p == Plan.Activate { return 3; }
-    if p == Plan.Detail { return 1; }
+    if p == Plan.Detail || p == Plan.RollbackSource { return 1; }
     return if p == Plan.Items || p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
 }
 

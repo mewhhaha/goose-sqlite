@@ -147,6 +147,13 @@ fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u
         var out: u8[>..] = [];
         if ctrl_get_deployment_json(g_storage,id,out) < 0 { abort("detail"); }
         write_stdout(out[..]);
+    } else if op == "lookup" {
+        var params = SqlParams {};
+        var rows = SqlResult {};
+        sqlp_reset(params);
+        sqlp_text(params,id);
+        if !sql_query(db,"SELECT worker_name, deployment_id, source, config_json, assets_json, server_modules_json, asset_headers, temporary, expires_at_ms FROM deployments WHERE deployment_id = ?",params,rows) { abort("rollback source"); }
+        write_stdout(rows.raw[..]);
     } else if op == "rollback" { print(ctrl_rollback(g_storage,name,id)); }
     else if op == "checkpoint" { print(dd_db_checkpoint(db)); }
     else { abort("unknown deployment command"); }

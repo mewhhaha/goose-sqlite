@@ -58,7 +58,7 @@ fn projection_width(p: Plan) -> i64 {
     if p == Plan.Items { return 2; }
     if p == Plan.Saved { return 1; }
     if p == Plan.CacheRead { return 5; }
-    if p == Plan.Restore { return 9; }
+    if p == Plan.Restore || p == Plan.RollbackSource { return 9; }
     if p == Plan.Match { return 1; }
     if p == Plan.Detail { return 11; }
     return 0;
@@ -99,11 +99,20 @@ fn joined(db: sqlite::Database, row: const sqlite::Row&, other: sqlite::Row&, de
     }
 }
 
+// The restore join and rt_rollback use the same eight columns after
+// worker_name. Only restore projects a dangling active pointer as NULL.
+fn deployment_fields(out: Projection&, row: const sqlite::Row&, present: bool) -> bool {
+    for col in [0,2,3,4,5,6,8,9] {
+        if !project(out,row,if present { col } else { -1 }) { return false; }
+    }
+    return true;
+}
+
 fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
     out.used = 0;
     out.offset = 0;
     out.count = 0;
-    let detail = c.plan == Plan.Detail || c.plan == Plan.Match;
+    let detail = c.plan == Plan.Detail || c.plan == Plan.Match || c.plan == Plan.RollbackSource;
     if c.plan == Plan.Match && c.params[1].tag != 3 { return -1; }
     if detail && c.params[0].tag != 3 { return -1; }
     let root = if detail { 2 } else { 4 };
@@ -123,6 +132,10 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
                 && !project(out,row,0) { return -1; }
             continue;
         }
+        if c.plan == Plan.RollbackSource {
+            if !project(out,row,1) || !deployment_fields(out,row,true) { return -1; }
+            continue;
+        }
         let hit = joined(db,row,other,detail);
         if hit < 0 { return -1; }
         if detail {
@@ -131,10 +144,7 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
             out.count += 1;
             for col in [8,9,2,3,4,5,6] { if !project(out,row,col) { return -1; } }
         } else {
-            if !project(out,row,0) { return -1; }
-            for col in [0,2,3,4,5,6,8,9] {
-                if !project(out,other,if hit == 1 { col } else { -1 }) { return -1; }
-            }
+            if !project(out,row,0) || !deployment_fields(out,other,hit == 1) { return -1; }
         }
     }
 }
