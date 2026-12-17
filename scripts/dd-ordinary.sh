@@ -102,12 +102,10 @@ if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$stock" "$stage/$baseline" "$stage/$prior" "$stage/$rev"
         exit 0
     fi
-    if [[ $DD_MATCHED_READS == lookup ]]; then
-        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" --lookup "$stock" "$stage/$baseline" "$stage/$rev"
-        exit 0
-    fi
-    if [[ $DD_MATCHED_READS == open || $DD_MATCHED_READS == words ]]; then
-        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" --open "$stock" "$stage/$baseline" "$stage/$rev"
+    if [[ $DD_MATCHED_READS == lookup || $DD_MATCHED_READS == open || $DD_MATCHED_READS == words ]]; then
+        comparison=--open
+        if [[ $DD_MATCHED_READS == lookup ]]; then comparison=--lookup; fi
+        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$comparison" "$stock" "$stage/$baseline" "$stage/$rev"
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_short_wal.py" "$stock" "$stage/$baseline" "$stage/$rev"
         exit 0
     fi

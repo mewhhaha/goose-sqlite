@@ -12,6 +12,16 @@ A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DDâ
 
 ## DD read measurements
 
+The [ordinary read lookup comparison](LOOKUP_COSTS.md) at `ac15047`
+found less index work with identical WAL checks and read counts. In
+release at 33 retained frames per shard, first p50 / p95 improved
+from 73.56 / 84.11 to **70.82 / 76.23 ms**. Stock DD took
+40.84 / 77.07 ms. Warm p50 / p95 was **7.66 / 10.70 ms** versus
+stock's 9.50 / 13.28 ms. Stock remains faster cold. Short-WAL tails
+were mixed, including a one-frame first p95 increase in release.
+
+### Earlier experiments
+
 The [ordinary shard-open results](SHARD_WORDS.md) at `b93fcd4`
 show a faster first list, with **stock DD still ahead cold**.
 On 100,000 keys and 33 retained frames per shard, release cold
@@ -20,8 +30,6 @@ Stock took 36.01 / 71.96 ms. Warm p50 / p95 was **6.96 / 8.78 ms**
 against stockâ€™s 8.79 / 11.37 ms. At one frame the 20-pair release
 retest improved both medians, but cold p95 rose from 66.68 to
 83.62 ms. All validation and reader lifetimes remain in place.
-
-### Earlier experiments
 
 The [first-shard metadata comparison](SHARD_IDENTITY.md) reduced
 a 33-frame release cold list from 85.23 to 73.38 ms against the

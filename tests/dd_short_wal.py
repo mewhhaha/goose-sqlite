@@ -6,9 +6,14 @@ from statistics import median
 import sys
 from tempfile import TemporaryDirectory
 
-from dd_boot_report import OPEN, quantiles, times
+from dd_boot_report import OPEN, LOOKUP, quantiles, times
 
 STOCK="38ab9ebcaff9c8696d4026b0a59167ed4518f2dcd498faa689808e5cb3a86179"
+
+
+def verified_pair(profile,control,candidate):
+    return ((control,candidate)==LOOKUP[profile] or
+            (control==OPEN[profile][0] and candidate in OPEN[profile][1:]))
 
 
 def schedule():
@@ -23,7 +28,7 @@ def measure(stock,baseline,candidate):
     import dd_matched
     import read_cost as io
     pins=[sha256(p.read_bytes()).hexdigest() for p in (stock,baseline,candidate)]
-    assert pins[0]==io.STOCK==STOCK and any(pins[1]==old and pins[2] in new for old,*new in OPEN.values())
+    assert pins[0]==io.STOCK==STOCK and any(verified_pair(p,*pins[1:]) for p in OPEN)
     assert sqlite3.sqlite_version=="3.46.1"
     print("SHORT",*pins,flush=True)
     executables={"baseline":baseline,"open":candidate}
@@ -44,8 +49,8 @@ def measure(stock,baseline,candidate):
 def report(path):
     head,*rows=path.read_text().splitlines()
     profile=path.stem.split("-")[-1]
-    assert head.split()[:3]==["SHORT",STOCK,OPEN[profile][0]]
-    assert len(head.split())==4 and head.split()[3] in OPEN[profile][1:]
+    marker,stock,control,candidate=head.split()
+    assert marker=="SHORT" and stock==STOCK and verified_pair(profile,control,candidate)
     samples={}
     for (f,t,tag),line in zip(schedule(),rows,strict=True):
         marker,frames,trial,provider,*wall=line.split()
