@@ -91,7 +91,8 @@ fn insert_index(data: u8[:], keys: const IndexKey[:], item: IndexKey, lo: i64) -
 
 // Sibling page numbers are independent of key order. A single ownership
 // map covers table and index children, including stock interleaved layouts.
-fn children(db: Database, root_number: i64, seen: u8[:], leaves: i64[>..]&) -> bool {
+fn children(db: Database, root_number: i64, seen: u8[:], leaves: i64[>..]&,
+            roots: i64 = 12, payload_limit: i64 = PAGE_SIZE-35) -> bool {
     let root_page = page(db, root_number);
     let index = root_number == 4;
     let kind: u8 = if index { 10 } else { 13 };
@@ -99,7 +100,7 @@ fn children(db: Database, root_number: i64, seen: u8[:], leaves: i64[>..]&) -> b
     let branch: u8 = if index { 2 } else { 5 };
     let count: i64 = binary::u16be(root_page, 3);
     let first: i64 = binary::u16be(root_page, 5);
-    if root_page[0] != branch || count == 0 || count+1 > db.pages-12 || first < 12+count*2 || first > PAGE_SIZE {
+    if root_page[0] != branch || count == 0 || count+1 > db.pages-roots || first < 12+count*2 || first > PAGE_SIZE {
         return false;
     }
     var previous = 0;
@@ -116,7 +117,7 @@ fn children(db: Database, root_number: i64, seen: u8[:], leaves: i64[>..]&) -> b
             if index && (key < 1 || key > 1002 || key > PAGE_SIZE-offset) { return false; }
             divider = key;
         }
-        if n <= 12 || n > db.pages || seen[n-1] != 0 { return false; }
+        if n <= roots || n > db.pages || seen[n-1] != 0 { return false; }
         seen[n-1] = 1;
         leaves.push(n);
         let leaf = page(db, n);
@@ -132,8 +133,9 @@ fn children(db: Database, root_number: i64, seen: u8[:], leaves: i64[>..]&) -> b
                 continue;
             }
             let id, good = read_varint(leaf, pos);
-            if !complete || !good || size < 1 || size > PAGE_SIZE-35 || size > PAGE_SIZE-pos
-                || id <= previous { return false; }
+            if !complete || !good || size < 1 || size > payload_limit || id <= previous { return false; }
+            let local = local_size(PAGE_SIZE,size);
+            if local + (if size > local { 4 } else { 0 }) > PAGE_SIZE-pos { return false; }
             previous = id;
         }
         if !index && i < count && divider != previous { return false; }

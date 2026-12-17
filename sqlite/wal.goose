@@ -89,7 +89,7 @@ fn wal_snapshot(base: const u8[:], log: const u8[:], out: u8[>..]&, end: WalBoun
     // Only live readers or first-owner recovery may ignore that fragment.
     // Every byte of every missing page must come from the committed WAL.
     let partial = base.len % width != 0;
-    if partial && (!live_base || width != 4096 || base.len < width || (base.len < 12*width && end.pages != 8 && (!allow_blank || (end.pages != 3 && end.pages != 12))) || end.commit == 0) {
+    if partial && (!live_base || width != 4096 || base.len < width || (base.len < 8*width && end.pages != 8 && (!allow_blank || (end.pages != 3 && end.pages != 12))) || end.commit == 0) {
         return "WAL geometry mismatch";
     }
     let original = base.len / width;

@@ -35,18 +35,90 @@ fn cache_layout(db: Database) -> bool {
     return db.pages == 3 && fixed_layout(db);
 }
 
+const MAX_SOURCE: i64 = 12288;
+const MAX_HISTORY_RECORD: i64 = 16384;
+const CONTROL_ROOTS: i64 = 8;
+
+// Keep the fixed catalog separate from the extent. History may grow
+// past the size of a shard, so a page count cannot identify the schema.
+fn history_leaves(db: Database, leaves: i64[>..]&) -> bool {
+    var seen: u8[MAX_SHARD_PAGES] = [0; MAX_SHARD_PAGES];
+    return children(db,2,seen[..],leaves,CONTROL_ROOTS,MAX_HISTORY_RECORD);
+}
+
+fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
+    var cursor = Cursor { db: db, .. };
+    var row = Row {};
+    var keys: IndexKey[>..] = [];
+    var arena: u8[>..] = [];
+    if start(cursor,number).len != 0 { return false; }
+    // Only the completed history tree may own additional pages.
+    let history = control && number == 2 && db.pages >= CONTROL_ROOTS;
+    if control {
+        for i in 1..db.pages {
+            if !history || i < CONTROL_ROOTS { cursor.seen[i] = 1; }
+        }
+    }
+    loop {
+        let more, err = next(cursor,row);
+        if err.len != 0 { return false; }
+        if !more { break; }
+        if row.rowid <= 0 || !valid_edit(control,number,row.values[..],9223372036854775807,false) { return false; }
+        if history && (row.payload.len > MAX_HISTORY_RECORD
+            || bytes(row,row.values[2]).len > MAX_SOURCE) { return false; }
+        let pos = arena.len;
+        arena.append(row.payload[..]);
+        keys.push(pk(arena[pos..],row.values[..],number,row.rowid,keys.len,control));
+    }
+    if history {
+        for visited in cursor.seen { if visited == 0 { return false; } }
+    }
+    sort(keys[..]) { a,b => index_less(a,b) };
+    var layout = KvLayout {};
+    if number == 3 && db.pages > 12 && !kv_children(db,layout) { return false; }
+    return check_index(db,number+1,layout.indexes[..],keys[..]);
+}
+
+// Token tables and their two indexes are opaque to the writer. Require
+// local cells so a history allocation cannot alias their overflow pages.
+fn local_cells(data: const u8[:]) -> bool {
+    let count: i64 = binary::u16be(data,3);
+    let first: i64 = binary::u16be(data,5);
+    if first < 8+count*2 || first > PAGE_SIZE { return false; }
+    let table = data[0] == 13;
+    for i in count {
+        var pos: i64 = binary::u16be(data,8+2*i);
+        if pos < first { return false; }
+        let size,ok = read_varint(data,pos);
+        if !ok || size <= 0 || size > (if table { PAGE_SIZE-35 } else { 1002 }) { return false; }
+        if table {
+            let _,good = read_varint(data,pos);
+            if !good { return false; }
+        }
+        if size > PAGE_SIZE-pos { return false; }
+    }
+    return true;
+}
+
 fn control_layout(db: Database) -> bool {
-    return db.pages == 8 && fixed_layout(db);
+    if db.pages < CONTROL_ROOTS || db.pages > MAX_SHARD_PAGES
+        || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE || page(db,3)[0] != 10 { return false; }
+    let first = page(db,1);
+    for i in [32,36,52,64] { if binary::u32be(first,i) != 0 { return false; } }
+    var ref: u8[>..] = [];
+    var leaves: i64[>..] = [];
+    if control_catalog(ref).len != 0 || !matches_catalog(db,ref[..]) || !history_leaves(db,leaves) { return false; }
+    for i in 6..9 { if !local_cells(page(db,i)) { return false; } }
+    return prefix_index(db,2) && prefix_index(db,4);
 }
 
 fn fixed_layout(db: Database) -> bool {
-    if (!state_size(db.pages) && db.pages != 3 && db.pages != 8) || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
+    if (!state_size(db.pages) && db.pages != 3) || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
         || binary::u32be(page(db, 1), 32) != 0 || binary::u32be(page(db, 1), 36) != 0 || binary::u32be(page(db, 1), 52) != 0 {
         return false;
     }
     var reference: u8[>..] = [];
-    let why = if db.pages >= 12 { create_shard(reference) }
-        else if db.pages == 8 { control_catalog(reference) } else { create_cache(reference) };
+    let why = if db.pages >= 12 { create_shard(reference) } else { create_cache(reference) };
     if why.len != 0 { return false; }
     return matches_catalog(db,reference[..]);
 }
@@ -54,12 +126,13 @@ fn fixed_layout(db: Database) -> bool {
 fn matches_catalog(db: Database, reference: const u8[:]) -> bool {
     let expected, err = open(reference);
     if err.len != 0 { return false; }
-    if db.pages > 12 {
+    if expected.pages == 12 && db.pages > 12 {
         var layout = KvLayout {};
         if !kv_children(db, layout) { return false; }
     }
     for i in 1..(expected.pages+1) {
-        if db.pages > 12 && (i == 3 || i == 4) { continue; }
+        if expected.pages == 12 && db.pages > 12 && (i == 3 || i == 4) { continue; }
+        if expected.pages == CONTROL_ROOTS && i == 2 { continue; }
         let h = if i == 1 { 100 } else { 0 };
         if page(db, i)[h] != page(expected, i)[h] { return false; }
     }
@@ -68,6 +141,7 @@ fn matches_catalog(db: Database, reference: const u8[:]) -> bool {
     var left = Row {};
     var right = Row {};
     if schema(a).len != 0 || schema(b).len != 0 { return false; }
+    for i in 1..db.pages { a.seen[i] = 1; }
     loop {
         let x, xe = next(a, left);
         let y, ye = next(b, right);
@@ -217,9 +291,9 @@ fn pk(payload: const u8[:], v: const Value[:], root_page: i64, id: i64, slot: i6
 // rowids on upsert. Deleting the highest rowid permits SQLite-style reuse.
 fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i64) -> const u8[:] {
     if changes.entries.len == 0 { return ""; }
-    let control = tx.db.pages == 8;
+    let control = (number == 4 || (number == 2 && tx.db.pages != 3));
     if control {
-        if (number != 2 && number != 4) || !control_layout(tx.db) { return "invalid control root"; }
+        if !control_layout(tx.db) || (number == 2 && tx.db.pages != CONTROL_ROOTS) { return "invalid control root"; }
     } else if (number == 2 && tx.db.pages != 3)
         || (number != 2 && (!state_size(tx.db.pages) || number < 3 || number > 11 || number % 2 == 0)) {
         return "invalid table root";

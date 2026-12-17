@@ -154,6 +154,47 @@ class TestDeployment(unittest.TestCase):
         self.assertEqual(self.invoke("restore",path=path),result(self.db.execute(RESTORE).fetchall(),9))
         self.assertEqual(self.check(path),expected)
 
+    def test_stock_overflow(self):
+        history = {}
+        for i,size in enumerate((1510,5610,12288,5100,5200)):
+            key = f"id-{i}"
+            source = "雪"*(size//3)+"x"*(size%3)
+            history[key] = source
+            self.db.execute("INSERT INTO deployments VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (key,"fixture",source,CONFIG,"[]","[]",None,101+i,0,None))
+            self.db.execute("INSERT INTO active_deployments VALUES('fixture',?,?) ON CONFLICT(worker_name) "
+                            "DO UPDATE SET deployment_id=excluded.deployment_id,updated_at_ms=excluded.updated_at_ms",
+                            (key,101+i))
+            self.check()
+            self.assertEqual(json.loads(self.invoke("get",key))["deployment"]["source"],source)
+        self.assertGreater(self.db.execute("PRAGMA page_count").fetchone()[0],12)
+        self.assertEqual(self.db.execute("SELECT pagetype FROM dbstat WHERE pageno=2").fetchone(),("internal",))
+        self.assertEqual(self.invoke("rollback","id-1"),b"1\n")
+        self.assertEqual(self.invoke("checkpoint"),b"0\n")
+        self.assertEqual({r[1]:r[3] for r in self.check()["deployments"]},history)
+        self.assertEqual(raw(self.wal),b"")
+
+    def test_bad_chain(self):
+        self.db.execute("INSERT INTO deployments VALUES('old','fixture',?,'{}','[]','[]',NULL,1,0,NULL)",
+                        ("s"*10500,))
+        self.db.execute("INSERT INTO active_deployments VALUES('fixture','old',1)")
+        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.check()
+        base = raw(self.path)
+        self.assertEqual(len(base),10*4096)
+        for tag,offset,value in (("short",8*4096,0),("cycle",8*4096,9),("root",8*4096,4),
+                ("long",9*4096,9),("past",8*4096,11),("orphan",28,11)):
+            with self.subTest(tag=tag):
+                damaged = bytearray(base)
+                damaged[offset:offset+4] = value.to_bytes(4,"big")
+                if tag=="orphan":
+                    damaged.extend(bytes(4096))
+                path = self.root/(tag+".db")
+                pair(path,damaged,b"")
+                self.invoke("save","bad",path=path,rc=3)
+                self.assertEqual(raw(path),damaged)
+                self.assertEqual(raw(path.with_suffix(".db-wal")),b"")
+
     def test_failure(self):
         self.assertEqual(self.invoke("save","one"),b"1\n")
         before = self.check(),raw(self.path),raw(self.wal)

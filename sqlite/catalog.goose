@@ -9,29 +9,8 @@ import binary;
 
 enum Target { None, Control, Cache, Shard }
 
-fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
-    var cursor = Cursor { db: db, .. };
-    var row = Row {};
-    var keys: IndexKey[>..] = [];
-    var arena: u8[>..] = [];
-    if start(cursor,number).len != 0 { return false; }
-    loop {
-        let more, err = next(cursor,row);
-        if err.len != 0 { return false; }
-        if !more { break; }
-        if row.rowid <= 0 || !valid_edit(control,number,row.values[..],9223372036854775807,false) { return false; }
-        let pos = arena.len;
-        arena.append(row.payload[..]);
-        keys.push(pk(arena[pos..],row.values[..],number,row.rowid,keys.len,control));
-    }
-    sort(keys[..]) { a,b => index_less(a,b) };
-    var layout = KvLayout {};
-    if number == 3 && db.pages > 12 && !kv_children(db,layout) { return false; }
-    return check_index(db,number+1,layout.indexes[..],keys[..]);
-}
-
 fn control_prefix(db: Database) -> bool {
-    if db.pages == 8 { return control_layout(db); }
+    if db.pages >= 8 { return control_layout(db); }
     if db.pages != 1 && db.pages != 3 && db.pages != 5 { return false; }
     if db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE || binary::u32be(db.image,32) != 0
         || binary::u32be(db.image,36) != 0 || binary::u32be(db.image,52) != 0

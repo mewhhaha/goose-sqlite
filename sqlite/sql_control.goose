@@ -49,7 +49,7 @@ struct Projection {
     count: i64 = 0,
     used: i64 = 0,
     fields: Field[2048] = [Field {};2048],
-    data: u8[8192] = [0;8192],
+    data: u8[sqlite::MAX_SHARD_PAGES * sqlite::PAGE_SIZE] = [0;sqlite::MAX_SHARD_PAGES * sqlite::PAGE_SIZE],
 }
 
 var results: Projection[>..] = [];
