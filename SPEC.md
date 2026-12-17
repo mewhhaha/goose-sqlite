@@ -877,7 +877,9 @@ Both direct profiles require the following cases in `dd-window`.
   require both integrity checks, then recheck the DD startup floor.
 * The direct `writer_limits.goose` probe checks logical change sets right at
   the pending byte and at 0xfffffffe, including a hole and an out-of-range
-  page. Physical growth to those exact boundaries is unverified.
+  page. Exercise the actual 4120-byte stride, exact 64-frame maximum,
+  excess count and one-byte-short rejection. Physical growth to those
+  exact page boundaries is unverified.
 * `high_offset` relocates a stock leaf to page 1,048,593, builds a sparse
   stock freelist, and requires stock integrity before and after mixed writes.
   Check exact high-offset pread and checkpoint pwrite, page and freelist
