@@ -11,8 +11,6 @@ import binary;
 import std;
 import os;
 
-const WAL_WRITE: i64 = 120;
-
 fn clean_index(r: const WalReader&, log: const u8[:], buf: u8[:]) -> bool {
     let count: i64 = binary::u32le(r.header[..],16);
     if count < 1 || count > sqlite::LIVE_FRAMES { return false; }

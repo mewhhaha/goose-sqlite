@@ -10,6 +10,7 @@ import linux.shared;
 import binary;
 import std;
 
+const WAL_WRITE: i64 = 120;
 const WAL_DMS: i64 = 128;
 const WAL_READ: i64 = 123;
 const WAL_CKPT: i64 = 121;
