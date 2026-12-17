@@ -11,6 +11,17 @@ root struct GroupWork {
     rows: u8[>..] = [],
 }
 
+// With compiled guests only the supervisor consumes control input after
+// publication. The worker retains the actual receipt until the decision.
+var socket_group = false;
+fn group_published(token: i64) {
+    if !socket_group { control("published"); return; }
+    assert(qput(Paused { token }));
+    dd_notify();
+    let ack = qget<Proceed>();
+    assert(ack.token == token);
+}
+
 struct Cut {}
 fn phase(h: Cut&, label: const u8[:], i: i64) {
     if label == "frame" && i == 0 { control("frame"); }

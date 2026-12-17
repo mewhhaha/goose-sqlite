@@ -224,7 +224,7 @@ A changed failure or a linked executable requires reassessment. These controls g
 
 ### Registered native DD storage
 
-After the regular direct build, use private checkouts containing [Linux L54](https://github.com/mewhhaha/goose-linux/tree/56fa4ca7fc57bcd7b8226e2c9e8ae9b0895f99e3), [goose-https f9ab9f5](https://github.com/mewhhaha/goose-https/tree/f9ab9f535a07d5db67a6a62ceaa2c7eb476a925d) and [goose-codecs eebb064](https://github.com/mewhhaha/goose-codecs/tree/eebb064cd85299176fb1c410e9edee93063731c3). Run the diagnostic and the strict server check separately.
+After the regular direct build, use private checkouts containing [Linux L55](https://github.com/mewhhaha/goose-linux/tree/45dcc259855d6fc68da6fc31ab369690bdf74000), [goose-https a8d46e9](https://github.com/mewhhaha/goose-https/tree/a8d46e9d831c6124d798c6377eb02ffaaefc8994) and [goose-codecs eebb064](https://github.com/mewhhaha/goose-codecs/tree/eebb064cd85299176fb1c410e9edee93063731c3). Run the diagnostic and the strict server check separately.
 
 ```sh
 ./scripts/dd-registered.sh /path/to/goose-linux --check-blocker /path/to/goose-codecs --https /path/to/goose-https
@@ -235,7 +235,7 @@ After the regular direct build, use private checkouts containing [Linux L54](htt
 
 Require fragmented gzip encoding and trailer validation, 32 real Scriptw replies on two native lanes with a shared core and clean reset, rejection of a late module, real KV suspension, expiry, cancellation reply and lane reuse after an independent stock commit. Check typed SQL results, strict observer transition, stale observer refusal, child joins, TRUNCATE and stock integrity. The core receives neither an observer nor a database handle. Require the single-owner and four-worker tests below.
 
-The strict command fails because the full server still lacks `evp_digest`, `evp_hmac`, `evp_gcm`, `evp_pbkdf2` and `evp_hkdf`. The diagnostic requires exactly those missing signatures and no full server executable. HTTPS registration is unarmed. No outbound request is exercised. Omitting HTTPS adds six unresolved HTTP functions. Omitting both paths in diagnostic mode runs a negative control with three additional unresolved encoder imports and explicitly skips encoder coverage. The earlier dd-launch control omits guest reset. None establishes full server readiness.
+The strict command at these pins fails because the server lacks `evp_digest`, `evp_hmac`, `evp_gcm`, `evp_pbkdf2` and `evp_hkdf`. The diagnostic requires exactly those missing signatures and no full server executable. HTTPS registration is unarmed. No outbound request is exercised. Omitting HTTPS adds six unresolved HTTP functions. Omitting both paths in diagnostic mode runs a negative control with three additional unresolved encoder imports and explicitly skips encoder coverage. The earlier dd-launch control omits guest reset. [The independent D33 link](LINUX_ABI.md#separately-pinned-launcher-and-persistence-checks) selects newer WebCrypto registrations. Neither gate establishes full server readiness.
 
 ### Serialized batch ownership
 
@@ -316,20 +316,39 @@ Each interruption kills the actual worker via pidfd. Require automatic pool reti
 
 The owner takes a shared WAL writer-byte lock while checking a single reader snapshot against the physical end of the WAL. A busy writer, extra frame, unsupported layout or invalid owner returns `Unavailable`. For commands require a known prior floor and an ordered set of fresh, distinct keys with exact BLOB results and consecutive revisions. Never replay the original group to resolve ambiguity. Default `dd-write` requires TestBound.test_commands for prior, busy, published, conflicting and missing command evidence. TestBound.test_grouped also checks rejection of mixed KV and Memory admissions.
 
-This scope starts with prepared DD callback inputs. It does not exercise arbitrary Scriptw mutation callbacks, HTTP disconnect handling, external effect delivery or automatic service restart. The next milestone is to carry guest-generated commits and stamped cancellation from the native scheduler through the same owner, including supervisor-owned intent across generation loss. Keep general SQL, concurrent reset, physical power-cut testing and full cutover independent.
+### Compiled Scriptw Memory callbacks
+
+With codecs enabled, both registered profiles also run [eight HTTP schedules](tests/dd_callbacks.py) through [two real JS fetch handlers](tests/dd/callbacks.goose). Use the [Linux L55 host adapter](https://github.com/mewhhaha/goose-linux/blob/45dcc259855d6fc68da6fc31ab369690bdf74000/integration/shard_sockets.goose) unchanged for request parsing, socket readiness, cancellation and compressed delivery. Start the Scriptw core, four SQL workers and two encoders before listening. Only the supervisor owns the accepted loopback connections. Without codecs, explicitly skip these eight schedules. The codec-free run cannot satisfy this requirement.
+
+Both handlers call `env.M.get(...).atomic`. Route entities 73 and 86 independently to shard 12, read counts 10 and 20 through DD's Memory begin path, suspend on the resulting commits and group them in order. Check each generated put, idempotency key, serialized result and counter effect before proceeding. Supply those exact guest bytes to the separate [stock DD consumer](tests/dd/consumer.goose). Require its SQL transaction and the Goose page transaction to agree on all six tables, including rowids, typed BLOBs, effect IDs and ordering. Bound new effect timestamps by the observed run interval. Require stock `PRAGMA integrity_check` to return `ok` on live snapshots, independent cold images and reopen.
+
+| Schedule | Required result |
+| --- | --- |
+| complete | HTTP 200, gzip chunks and trailer for each of 11 and 21. One group advances floor 4 to 6, with two commands and two effects added. |
+| half-close | FIN after publication ends the request side. Deliver both complete replies. |
+| disconnect, both | Reset one or both peers after publication. Observe cancellation before allowing SqlDone. Exclude pins and suppress observer hits until the receipt drains. Retire each reset guest, respond only to surviving peers and retain both committed effects. |
+| writing | Kill the worker before WAL writes. No replies, unchanged bytes and prior evidence. |
+| frame | Kill after the first frame. Refuse attribution on a trailing frame. Stock independently recovers the prior state. |
+| synced | Kill after sync before publication. The surviving index exposes floor 4. Report unavailable there. Independent first owners recover floor 6. |
+| published | Reset the first connection and kill the actual worker before completion. The pool exits, neither lane delivers and both saved results survive. |
+
+Keep a stock reader pinned at floor 4 across each barrier. Take independent disposable database and WAL copies without SHM before the last live connection closes. The outside test controller retains the original proposal results. A fresh process checks both expected command keys, ordered revisions and saved values under one evidence snapshot. Reversed evidence must diverge. Only after positive attribution may read-only guest requests resume from DD's saved results. Check their response bodies and require database and WAL bytes to stay unchanged. Independently reopen a cold copy with the pinned DD SQL caller and stock SQLite, verify the two replay frames and compare all tables again. Never feed a lost commit back into the queue.
+
+This is a staged single-shard probe with controlled admission and barriers. The HTTP routes, binding and prior floor are fixture inputs. The outside controller survives the child failures. General scheduling, loss of that controller, later intervening commits, mixed replay groups, external outbox delivery and exactly-once network delivery remain outside this gate. The next milestone is to keep command identity in a long-lived external supervisor, retire the entire failed generation and verify recovery with a concurrent stock writer advancing the floor. A conflicting result or an unresolved WAL tail must continue to block resubmission. General SQL, concurrent WAL reset, real device power loss and a production cutover rehearsal remain separate release requirements.
 
 #### Local Linux x64 verification for this checkpoint
 
-Use two clean source trees, one per profile. Set `GOOSEW_DAEMON=0` and point `XDG_CACHE_HOME` at a fresh directory for each. Only verified source and tool archives were reused. The registered diagnostic ran separately with both provider archives.
+Use two clean source trees, one per profile. Set `GOOSEW_DAEMON=0` and point `XDG_CACHE_HOME` at a fresh directory for each. Only verified source and tool archives were reused. The registered diagnostic ran separately with the Linux, codec and HTTPS pins.
 
 | Local check | Fast | Release |
 | --- | ---: | ---: |
-| `./scripts/check.sh` with the indicated profile | 262 passed | 262 passed |
+| `./scripts/check.sh` with the indicated profile | 263 passed | 263 passed |
 | Registered four-worker KV and point schedules | 5 passed | 5 passed |
 | Registered grouped Memory schedules | 7 passed | 7 passed |
-| Registered cold build, seconds | 17.243 | 39.648 |
+| Compiled Scriptw Memory HTTP schedules | 8 passed | 8 passed |
+| Registered cold build, seconds | 24.246 | 41.022 |
 
-These are single-run integration build times on Linux 6.18.64 x86-64 with glibc 2.41. Runs overlapped other test work. The strict server command stopped on the 11 missing providers at the first profile with exit 1. The replacement command returned 2. No hosted CI or production readiness credit.
+These are single-run integration build times on Linux 6.18.64 x86-64 with glibc 2.41. Runs overlapped other test work. The strict server command stopped on the five missing crypto imports at the first profile with exit 1. The replacement command returned 2. No hosted CI or production readiness credit.
 
 ### Stock DD loopback restart
 

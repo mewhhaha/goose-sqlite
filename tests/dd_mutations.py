@@ -137,3 +137,9 @@ if __name__=="__main__":
     for mode,cut in (("group",None),("cancel",None),("cancel","abort"),("cancel","writing"),("cancel","frame"),
                      ("cancel","synced"),("cancel","published")):
         check(Path(sys.argv[1]),mode,cut)
+    import os
+    if os.environ.get("DD_SOCKET_TEST") == "0":
+        print("SKIP compiled Scriptw Memory HTTP callbacks without the codec owner")
+    else:
+        import dd_callbacks
+        dd_callbacks.run(Path(sys.argv[1]),snapshot)

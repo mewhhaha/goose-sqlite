@@ -9,7 +9,7 @@ if [[ ${1:-} == --check-blocker ]]; then mode=(--check-blocker); shift; fi
 if (( $# > 1 )) && [[ $# != 3 || $2 != --https ]]; then exit 2; fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-git -C "$linux" archive 56fa4ca7fc57bcd7b8226e2c9e8ae9b0895f99e3 | tar -xf - -C "$stage"
+git -C "$linux" archive 45dcc259855d6fc68da6fc31ab369690bdf74000 | tar -xf - -C "$stage"
 cmp vendor/dd-abi/sql_abi.tsv "$stage/integration/sql_abi.tsv"
 cmp vendor/dd-abi/sql_abi.py "$stage/integration/sql_abi.py"
 (cd vendor/dd-abi && sha256sum -c SHA256SUMS)
@@ -32,7 +32,7 @@ for opt in -O0 -O2; do
     mkdir "$oracle/out" "$oracle/tests"
     tar -xzf "$dd" --strip-components=1 -C "$oracle" "dd-$rev/src"
     build_stock_consumer "$oracle" "$oracle/out" "$opt"
-    cp tests/{dd_mutations,dd_dispatch,dd_lanes,dd_oracle,wal_append}.py "$oracle/tests/"
+    cp tests/{dd_callbacks,dd_mutations,dd_dispatch,dd_lanes,dd_oracle,wal_append}.py "$oracle/tests/"
     export DD_STOCK_TEST="$oracle/tests/dd_mutations.py"
     GOOSE_OPT="$opt" GOOSEW_DAEMON=0 /usr/bin/python3 -B "$stage/integration/full_dd_native.py" "${mode[@]}" "$PWD" "$@"
 done

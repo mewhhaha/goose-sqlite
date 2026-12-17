@@ -5,11 +5,16 @@ import sys
 from dd_observer import section,definition
 
 
-def dispatch(source,src):
+def dispatch(source,src,sockets=None):
     storage = (src/"dd_storage.goose").read_text()
     scheduler = (src/"dd_scheduler.goose").read_text()
     conn = (src/"dd_conn.goose").read_text()
     queue = groups(storage,scheduler,src)
+    if sockets:
+        adapter = sockets.read_text()
+        for name in ("socket_request","write_socket","send_guest","await_decision"):
+            queue += definition(adapter,"fn "+name+"(")
+        queue += (Path(__file__).resolve().parents[1]/"tests/dd/callbacks.goose").read_text()
     worker = definition(storage,"thread_fn sql_worker(")
     # A queue contains a one-based logical shard number. No database,
     # statement, observer or lane object is inherited by the four workers.
@@ -41,10 +46,10 @@ def dispatch(source,src):
     worker = worker.replace("        if !ok { rows.clear(); }",'''        // A failed commit that retired the owner has an unknown outcome.
         // Fail the pool before publishing an ordinary rollback.
         if !ok { assert(ddsql::owner(job.db) >= 0); rows.clear(); }
-        if grouped && ok { control("published"); }
+        if grouped && ok { group_published(job.token); }
         else if job.write && ok { barrier(-job.token); }
         dd_db_close(job.db);''')
-    # The registered L54 host imports DD storage. Share its queues,
+    # The registered L55 host imports DD storage. Share its queues,
     # submit/poll/drain and connection helpers. Only choose the worker
     # that resolves a logical shard after spawn in this disposable probe.
     queue += worker.replace("thread_fn sql_worker(", "thread_fn local_worker(")
@@ -63,6 +68,10 @@ def dispatch(source,src):
     marker = "    if argv.len == 2 { exercise_lanes"
     if source.count(marker)!=1:
         raise ValueError("review registered entry")
+    if sockets:
+        source = source.replace(marker,'''    if argv.len == 3 && argv[1] == "callback" && argv[2] == "start" { compiled_memory(fd,argv[2],"",""); return; }
+    if argv.len == 5 && argv[1] == "callback" && argv[2] == "restart" { compiled_memory(fd,argv[2],argv[3],argv[4]); return; }
+'''+marker)
     source = source.replace(marker,'''    if argv.len == 3 && argv[1] == "mutate" { mutation_test(fd,argv[2]); return; }
     if argv.len == 3 && argv[1] == "pool" { pool_test(fd,argv[2]); return; }
 '''+marker)

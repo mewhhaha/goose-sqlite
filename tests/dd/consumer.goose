@@ -16,12 +16,37 @@ fn main() {
         print("DONE ", state_shard_index("w", "b", "k"));
         return;
     }
-    if argv.len == 2 && (argv[1] == "group" || argv[1] == "replay-group") {
+    if argv.len == 2 && argv[1] == "guest-replay" {
+        let idx = state_shard_index("w","M","73");
+        var rows: u8[>..] = [];
+        for i in 2 {
+            var expected: i64 = -1;
+            var reply: u8[>..] = [];
+            assert(memory_step(st,"w","M",if i == 0 { "73" } else { "86" },
+                if i == 0 { "bfirst" } else { "bsecond" },expected,reply));
+            assert(expected == -1);
+            put_u32_le(rows,reply.len as! u32);
+            rows.append(reply[..]);
+        }
+        publish_group(MemoryResult { floor: st.shard_versions[idx], .. },rows[..]);
+        return;
+    }
+    let guest_group = argv.len == 4 && argv[1] == "guest-group";
+    if guest_group || (argv.len == 2 && (argv[1] == "group" || argv[1] == "replay-group")) {
         let idx = state_shard_index("w", "b", "k");
         let db = ensure_state_shard(st, idx);
         if db < 0 { abort("open group"); }
         var job = SqlJob { db: db, token: idx, write: true, floor: st.shard_versions[idx], batch: [], .. };
-        fill_group(job, argv[1]);
+        if guest_group {
+            for i in 2 {
+                var args: u8[>..] = [];
+                args.append(if i == 0 { "M73c" } else { "M86c" });
+                args.append(argv[i+2]);
+                assert(state_shard_index("w",args[..1],args[1..3]) == idx);
+                add_memory_commit(job.batch,"w",args[..],1,3,4-i);
+                job.group_count += 1;
+            }
+        } else { fill_group(job, argv[1]); }
         var result = MemoryResult {};
         var rows: u8[>..] = [];
         if dd_db_exec(db, "BEGIN IMMEDIATE", "") < 0 { abort("begin group"); }

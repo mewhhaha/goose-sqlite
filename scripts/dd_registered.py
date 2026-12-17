@@ -1,4 +1,4 @@
-"""Select this checkout in a disposable Linux L54 registration build."""
+"""Select this checkout in a disposable Linux L55 registration build."""
 from pathlib import Path
 import sys
 import shutil
@@ -21,7 +21,7 @@ def build(work, checkout, src):
                  "scripts/dd_relocate.py","scripts/dd_link.py","scripts/dd_observer.py",
                  "scripts/dd_cache_stage.py","scripts/dd_registered.py","scripts/dd_batch_stage.py","tests/dd/dispatch.goose",
                  "tests/dd/native_lanes.goose","tests/dd/group_source.py","tests/dd/candidate.goose",
-                 "tests/dd/group_trace.goose","tests/dd/mutations.goose","scripts/reference.sh"):
+                 "tests/dd/group_trace.goose","tests/dd/mutations.goose","tests/dd/callbacks.goose","scripts/reference.sh"):
         (work/name).parent.mkdir(exist_ok=True,parents=True)
         shutil.copy2(checkout/name,work/name)
     # Follow Linux L50's policy for the staged inventory test.
@@ -59,7 +59,8 @@ def extend(integration):
     build.write_text(text.replace(marker,'''        import dd_registered
         entry = tree/"src/guest/registered_guest.goose"
         from dd_batch_stage import dispatch
-        entry.write_text(dispatch(dd_registered.lanes(entry.read_text(),storage),server))
+        sockets = ROOT/"integration/shard_sockets.goose" if (server/"codecs").is_dir() else None
+        entry.write_text(dispatch(dd_registered.lanes(entry.read_text(),storage),server,sockets))
 '''+marker))
     shutil.copy2(ROOT/"tests/dd_lanes.py",integration)
     shutil.copy2(ROOT/"tests/dd_dispatch.py",integration)
@@ -67,12 +68,14 @@ def extend(integration):
     text = gate.read_text()
     start = text.index('        subprocess.run(["bash","-ec",')
     end = text.index('        print("::warning::',start)
-    if text[start:end].count("registered_kv.py")!=1:
+    if text[start:end].count("/test,stage,tree")!=1:
         raise ValueError("review registered KV test")
-    checks = "".join(text[start:end].replace("registered_kv.py",name) for name in ("dd_lanes.py","dd_dispatch.py"))
+    checks = "".join(text[start:end].replace("/test,stage,tree",f'/"{name}",stage,tree')
+                     for name in ("dd_lanes.py","dd_dispatch.py"))
     checks += """        subprocess.run(["bash","-ec",'source scripts/reference.sh && /usr/bin/python3 -B "$@"',
                         "gate",os.environ["DD_STOCK_TEST"],stage/"probe.elf"],cwd=work,
-                       env=dict(os.environ,PYTHONPATH=str(dd.ROOT/"integration")),check=True,timeout=100)
+                       env=dict(os.environ,PYTHONPATH=str(dd.ROOT/"integration"),
+                                DD_SOCKET_TEST=str(int(codecs is not None))),check=True,timeout=180)
 """
     gate.write_text(text[:end]+checks+text[end:])
 
