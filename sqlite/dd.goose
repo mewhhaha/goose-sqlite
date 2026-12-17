@@ -8,7 +8,8 @@ struct ShardTable {
     sql: const u8[:],
 }
 
-fn create_shard(out: u8[>..]&) -> const u8[:] {
+fn create_shard(out: u8[>..]&, pages: i64 = 12) -> const u8[:] {
+    if pages < 2 || pages > 12 || pages%2 != 0 { return "unknown state prefix"; }
     if out.len != 0 { return "output must be empty"; }
     let tables = [
         ShardTable { name: "state_floor",
@@ -26,10 +27,11 @@ fn create_shard(out: u8[>..]&) -> const u8[:] {
     ];
     // Page one, six table roots, five implicit index roots.
     var image: u8[>..] = [];
-    image.resize(12 * PAGE_SIZE, 0);
-    init_schema(image[..PAGE_SIZE], 12);
+    image.resize(pages * PAGE_SIZE, 0);
+    init_schema(image[..PAGE_SIZE], pages as u8);
     var number = 2;
     for def, i in tables {
+        if number > pages { break; }
         let err = add_root(image[..], number, def.name, def.sql);
         if err.len != 0 { return err; }
         number += 1;

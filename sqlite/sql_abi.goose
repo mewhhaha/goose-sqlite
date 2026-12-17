@@ -72,7 +72,7 @@ export fn owned_sql_columns(stmt: i64) -> i64 {
     let p = pool[i].plan;
     if projection_width(p) != 0 { return projection_width(p); }
     if p == Plan.Point || p == Plan.Get { return 2; }
-    return if p == Plan.Floor || p == Plan.KvValue || p == Plan.MemoryVersion || p == Plan.Wal || p == Plan.Full || p == Plan.Foreign { 1 } else { 0 };
+    return if maximum(p) || p == Plan.Floor || p == Plan.KvValue || p == Plan.MemoryVersion || p == Plan.Wal || p == Plan.Full || p == Plan.Foreign { 1 } else { 0 };
 }
 
 export fn owned_sql_next(stmt: i64) -> i64 {

@@ -80,15 +80,22 @@ fn matches_catalog(db: Database, reference: const u8[:]) -> bool {
 // DD also consults these maxima on restart. Refuse a regressed floor instead
 // of issuing a version that could already have been used by Memory.
 fn floor_covers(db: Database, root_page: i64, column: i64, floor: i64) -> bool {
+    let highest = max_revision(db,root_page,column);
+    return highest >= 0 && highest <= floor;
+}
+
+fn max_revision(db: Database, root_page: i64, column: i64) -> i64 {
     var c = Cursor { db: db, .. };
     var row = Row {};
-    if start(c, root_page).len != 0 { return false; }
+    var highest: i64 = 0;
+    if start(c, root_page).len != 0 { return -1; }
     loop {
         let more, err = next(c, row);
-        if err.len != 0 { return false; }
-        if !more { return true; }
+        if err.len != 0 { return -1; }
+        if !more { return highest; }
         if row.values.len <= column || row.values[column].kind != Kind.Integer
-            || row.values[column].integer > floor { return false; }
+            || row.values[column].integer < 0 { return -1; }
+        highest = max(highest,row.values[column].integer);
     }
 }
 
@@ -120,7 +127,7 @@ fn reserve_versions(tx: ChangeSet&, hint: i64, count: i64, exact: bool, base: i6
     }
     base = max(expected, hint);
     if base > 9223372036854775807 - count { return "version exhausted"; }
-    if !floor_covers(db, 5, 7, expected) || !floor_covers(db, 7, 3, expected) {
+    if !floor_covers(db, 5, 7, base) || !floor_covers(db, 7, 3, base) {
         return "floor behind Memory";
     }
     let version = base + count;
@@ -131,7 +138,7 @@ fn reserve_versions(tx: ChangeSet&, hint: i64, count: i64, exact: bool, base: i6
     let floor_err = insert_leaf(floor_page, 0, 1, record[..]);
     if floor_err.len != 0 { return floor_err; }
 
-    if !floor_covers(db, 3, 6, expected) { return "invalid KV record or version"; }
+    if !floor_covers(db, 3, 6, base) { return "invalid KV record or version"; }
     return "";
 }
 

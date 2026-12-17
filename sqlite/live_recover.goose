@@ -92,7 +92,8 @@ fn share_owner(r: const WalReader&) -> bool {
 // On success the caller owns a live DMS lease, released with end_read.
 // It must acquire a fresh reader pin before performing any new reads.
 fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:],
-                   observer: S&, writable: bool = false, write_log: bool = false, provision: bool = false) -> sqlite::Outcome {
+                   observer: S&, writable: bool = false, write_log: bool = false, target: sqlite::Target = sqlite::Target.None) -> sqlite::Outcome {
+    let provision = target != sqlite::Target.None;
     if r.db.handle != 0 || r.region.token != 0 { return sqlite::Outcome.Rejected; }
     var result = first_owner(r,dir,name,writable,write_log);
     if result == sqlite::Outcome.Recovered {
@@ -104,7 +105,7 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
             || sqlite::recover_index(base[..],log[..],image,region,provision).len != 0 {
             result = sqlite::Outcome.Rejected;
-        } else if provision && (!write_log || !writable || !resume_ddl(r,base[..],log,image,region)) {
+        } else if provision && (!write_log || !writable || !resume_ddl(r,base[..],log,image,region,target)) {
             result = sqlite::Outcome.Rejected;
         } else if !map_index(r,region.len,true,observer) {
             result = sqlite::Outcome.Failed;
@@ -132,10 +133,10 @@ fn copy_lookup(r: const WalReader&, region: const u8[:], start: i64, stop: i64) 
 // Only first-owner recovery may discard an interrupted DDL attempt. Require
 // byte equality with the deterministic expansion of the last committed view.
 // A foreign tail, a damaged frame or a completed catalog never authorizes it.
-fn resume_ddl(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..]&, region: u8[>..]&) -> bool {
-    let db,ok = sqlite::catalog_base(image[..]);
+fn resume_ddl(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..]&, region: u8[>..]&, target: sqlite::Target) -> bool {
+    let db,ok = sqlite::catalog_base(image[..],target);
     if !ok || db.pages == 0 { return false; }
-    if db.pages == 8 || log.len == 0 { return true; }
+    if db.pages >= sqlite::root_count(target) || log.len == 0 { return true; }
     let mx: i64 = binary::u32le(region[..],16);
     let keep = if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE };
     if log.len == keep { return true; }
@@ -143,7 +144,7 @@ fn resume_ddl(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..]&, 
     if log.len >= 32 {
         let start = max(32,keep);
         var frames: u8[>..] = [];
-        if start > log.len || sqlite::encode_frames(sqlite::Catalog {},image[..],log[..start],frames).len != 0
+        if start > log.len || sqlite::encode_frames(sqlite::Catalog { target: target },image[..],log[..start],frames).len != 0
             || log.len-start >= frames.len || frames[..log.len-start] != log[start..] { return false; }
     }
     if linux::truncate(r.log,keep) != 0 || linux::sync(r.log) != 0 { return false; }

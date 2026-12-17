@@ -28,13 +28,13 @@ fn backfill_end(r: const WalReader&, plan: Backfill) -> i64 {
     return if frames >= plan.frames { frames } else { -1 };
 }
 
-fn backfill_extent(base: const u8[:], image: const u8[:]) -> bool {
+fn backfill_extent(base: const u8[:], image: const u8[:], provisioning: bool = false) -> bool {
     if image.len == base.len { return true; }
-    // Initial control migration can extend a verified catalog prefix.
+    // Initial DD migration can extend a verified catalog prefix.
     // The WAL scanner requires committed frames for every missing page.
-    if base.len >= 4096 && base.len < image.len && image.len == 8*4096 {
+    if base.len >= 4096 && base.len < min(image.len,12*4096) {
         let db,err = sqlite::parse_header(image,true);
-        return err.len == 0 && sqlite::control_layout(db);
+        return err.len == 0 && (sqlite::control_layout(db) || (provisioning && (sqlite::cache_layout(db) || sqlite::shard_layout(db))));
     }
     return base.len >= 12*4096 && base.len < image.len
         && sqlite::state_size(image.len/4096);

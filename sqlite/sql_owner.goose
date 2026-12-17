@@ -13,7 +13,7 @@ import sqlite.sql_write;
 import sqlite.sql_control;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, Restore, CheckCatalog, Match }
+enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -33,7 +33,7 @@ struct Connection {
     name_len: i64 = 0,
     dir: linux::Directory = linux::Directory {},
     writable: bool = false,
-    provision: bool = false,
+    target: sqlite::Target = sqlite::Target.None,
     active: bool = false,
     failed: bool = false,
     changes: i64 = 0,
@@ -57,6 +57,7 @@ var serial: i64 = 0;
 var allow_writes: bool = false;
 var allow_checkpoints: bool = false;
 var allow_control_init: bool = false;
+var allow_storage_init: bool = false;
 
 fn issue() -> i64 {
     if serial == 9223372036854775807 { return -1; }
@@ -79,7 +80,7 @@ fn borrower(id: i64) -> i64 {
 struct Recovery {}
 fn phase(h: Recovery&, label: const u8[:], n: i64) {}
 
-fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:], writable: bool, provision: bool = false) -> bool {
+fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:], writable: bool, target: sqlite::Target) -> bool {
     let backfill = writable && allow_checkpoints;
     var wait = pager_linux::BusyWait {};
     loop {
@@ -90,21 +91,35 @@ fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const 
         }
         if !pager_linux::end_read(r) { return false; }
         var hook = Recovery {};
-        let status = pager_linux::recover_live(r,dir,path,hook,backfill,writable,provision);
+        let status = pager_linux::recover_live(r,dir,path,hook,backfill,writable,target);
         if status == sqlite::Outcome.Recovered { return true; }
-        if !provision || status != sqlite::Outcome.Busy || !pager_linux::busy_delay(wait) { return false; }
+        if target == sqlite::Target.None || status != sqlite::Outcome.Busy || !pager_linux::busy_delay(wait) { return false; }
     }
 }
 
-fn open(path: const u8[:]) -> i64 {
+fn requested_catalog(path: const u8[:]) -> sqlite::Target {
+    if !allow_writes || !allow_checkpoints { return sqlite::Target.None; }
+    if allow_control_init && path == "control.db" { return sqlite::Target.Control; }
+    if allow_storage_init {
+        if path == "cache.db" { return sqlite::Target.Cache; }
+        if path.len == 17 && path[..12] == "state/shard-" && path[14..] == ".db"
+            && path[12] >= '0' && path[12] <= '3' && path[13] >= '0' && path[13] <= '9'
+            && (path[12] != '3' || path[13] <= '1') { return sqlite::Target.Shard; }
+    }
+    return sqlite::Target.None;
+}
+
+fn open(request: const u8[:]) -> i64 {
+    let target = requested_catalog(request);
+    let path = if target == sqlite::Target.Shard { request[6..] } else { request };
     if path.len > 247 || !linux::leaf(path) { return -1; }
     for i in LIMIT {
         if pool[i].db != 0 { continue; }
-        let provision = allow_control_init && allow_writes && allow_checkpoints && path == "control.db";
-        if provision && !pager_linux::prepare_control() { return -1; }
-        pool[i] = Connection { slot: i, writable: allow_writes, provision: provision, .. };
+        let provision = target != sqlite::Target.None;
+        pool[i] = Connection { slot: i, writable: allow_writes, target: target, .. };
         if linux::directory(".", pool[i].dir) != 0 { return -1; }
-        if attach(pool[i].reader, pool[i].dir, path, pool[i].writable,provision) {
+        if (!provision || pager_linux::prepare_catalog(pool[i].dir,path,target))
+            && attach(pool[i].reader, pool[i].dir, path, pool[i].writable,target) {
             pool[i].reader.allow_blank = provision;
             pool[i].name_len = path.len;
             copy_from(pool[i].name[..path.len],path);
@@ -137,6 +152,17 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "SELECT item_key,value FROM memory_state WHERE worker=? AND binding=? AND entity_key=? AND deleted=0 AND item_key=?" {
         return Plan.Get;
     }
+    if sql == "CREATE TABLE IF NOT EXISTS cache_entries (namespace TEXT NOT NULL, cache_key TEXT NOT NULL, status INTEGER NOT NULL, headers_json TEXT NOT NULL, body BLOB NOT NULL, vary TEXT NOT NULL, expires_at_ms INTEGER, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(namespace, cache_key))" { return Plan.CheckCache; }
+    if sql == "CREATE TABLE IF NOT EXISTS state_floor (singleton INTEGER PRIMARY KEY, version INTEGER NOT NULL)" { return Plan.CheckShard; }
+    if sql == "INSERT INTO state_floor (singleton, version) VALUES (1, 0) ON CONFLICT(singleton) DO NOTHING" { return Plan.Seed; }
+    if sql == "CREATE TABLE IF NOT EXISTS worker_kv (worker TEXT NOT NULL, binding TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, encoding TEXT NOT NULL, deleted INTEGER NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(worker, binding, key))" { return Plan.CheckShard; }
+    if sql == "CREATE TABLE IF NOT EXISTS memory_state (worker TEXT NOT NULL, binding TEXT NOT NULL, entity_key TEXT NOT NULL, item_key TEXT NOT NULL, value BLOB NOT NULL, encoding TEXT NOT NULL, deleted INTEGER NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(worker, binding, entity_key, item_key))" { return Plan.CheckShard; }
+    if sql == "CREATE TABLE IF NOT EXISTS memory_meta (worker TEXT NOT NULL, binding TEXT NOT NULL, entity_key TEXT NOT NULL, max_version INTEGER NOT NULL, owner_epoch INTEGER NOT NULL, PRIMARY KEY(worker, binding, entity_key))" { return Plan.CheckShard; }
+    if sql == "CREATE TABLE IF NOT EXISTS memory_commands (worker TEXT NOT NULL, binding TEXT NOT NULL, entity_key TEXT NOT NULL, idempotency_key TEXT NOT NULL, result_blob BLOB NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(worker, binding, entity_key, idempotency_key))" { return Plan.CheckShard; }
+    if sql == "CREATE TABLE IF NOT EXISTS memory_outbox (worker TEXT NOT NULL, binding TEXT NOT NULL, entity_key TEXT NOT NULL, effect_id TEXT NOT NULL, revision INTEGER NOT NULL, ordinal INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL, payload_blob BLOB NOT NULL, status TEXT NOT NULL, attempt_count INTEGER NOT NULL, next_attempt_at_ms INTEGER NOT NULL, PRIMARY KEY(worker, binding, entity_key, effect_id))" { return Plan.CheckShard; }
+    if sql == "SELECT COALESCE(MAX(version), 0) FROM worker_kv" { return Plan.MaxKv; }
+    if sql == "SELECT COALESCE(MAX(version), 0) FROM memory_state" { return Plan.MaxMemory; }
+    if sql == "SELECT COALESCE(MAX(max_version), 0) FROM memory_meta" { return Plan.MaxMeta; }
     if sql == "BEGIN IMMEDIATE" { return Plan.Begin; }
     if sql == "COMMIT" { return Plan.Commit; }
     if sql == "ROLLBACK" { return Plan.Rollback; }
@@ -158,6 +184,10 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     if i < 0 || pool[i].stmt != 0 { return -1; }
     let p = plan(sql);
     if p == Plan.Invalid { return -1; }
+    let target = pool[i].target;
+    if (p == Plan.CheckShard || p == Plan.Seed) && target != sqlite::Target.Shard { return -1; }
+    if p == Plan.CheckCache && target != sqlite::Target.Cache { return -1; }
+    if p == Plan.CheckCatalog && target != sqlite::Target.None && target != sqlite::Target.Control { return -1; }
     if pool[i].active {
         if p != Plan.Commit && p != Plan.Rollback {
             if writes[i].control {
@@ -303,7 +333,7 @@ fn kv_value(c: Connection&, db: sqlite::Database) -> i64 {
 // the two header copies and taking a reader slot. Stabilize that handoff
 // only for the startup statements. Never wait or promote while holding it.
 fn statement_pin(c: Connection&) -> pager_linux::Pin {
-    let startup = c.provision && (c.plan == Plan.Wal || c.plan == Plan.CheckCatalog);
+    let startup = c.target != sqlite::Target.None;
     if startup {
         let rc = linux::lock_shared(c.reader.shm,pager_linux::WAL_WRITE,2);
         if rc != 0 { return if linux::lock_busy(rc) { pager_linux::Pin.Busy } else { pager_linux::Pin.Refused }; }
@@ -316,6 +346,10 @@ fn statement_pin(c: Connection&) -> pager_linux::Pin {
         return pager_linux::Pin.Refused;
     }
     return pin;
+}
+
+fn maximum(p: Plan) -> bool {
+    return p == Plan.MaxKv || p == Plan.MaxMemory || p == Plan.MaxMeta;
 }
 
 fn read(c: Connection&) -> i64 {
@@ -340,13 +374,18 @@ fn read(c: Connection&) -> i64 {
         } else if pin != pager_linux::Pin.Busy { return -1; }
         if !pager_linux::busy_delay(wait) { return -2; }
     }
-    let db, err = sqlite::parse_header(image[..],true,c.provision);
+    let db, err = sqlite::parse_header(image[..],true,c.target != sqlite::Target.None);
     if err.len != 0 { return -1; }
-    if c.provision && db.pages != 8 {
-        if !sqlite::control_prefix(db) { return -1; }
+    if c.target != sqlite::Target.None {
+        if !sqlite::catalog_prefix(db,c.target) { return -1; }
         if c.plan == Plan.Wal { return 1; }
-        if c.plan != Plan.CheckCatalog || !pager_linux::release_pin(c.reader) { return -1; }
-        return migrate(c);
+        let ddl = c.plan == Plan.CheckCatalog || c.plan == Plan.CheckCache || c.plan == Plan.CheckShard;
+        if db.pages < sqlite::root_count(c.target) {
+            if !ddl || !pager_linux::release_pin(c.reader) { return -1; }
+            return migrate(c);
+        }
+        if ddl || c.plan == Plan.Seed { c.changes = 0; return 0; }
+        if c.target == sqlite::Target.Cache { return -1; }
     }
     if sqlite::control_layout(db) {
         if c.plan == Plan.Wal { return 1; }
@@ -359,6 +398,12 @@ fn read(c: Connection&) -> i64 {
     if !sqlite::shard_layout(db) { return -1; }
     if c.plan == Plan.Point || c.plan == Plan.Get { return point(c,db); }
     if c.plan == Plan.MemoryVersion { return memory_version(c,db); }
+    if maximum(c.plan) {
+        let root = if c.plan == Plan.MaxKv { 3 } else if c.plan == Plan.MaxMemory { 5 } else { 7 };
+        let col = if root == 3 { 6 } else if root == 5 { 7 } else { 3 };
+        c.value = sqlite::max_revision(db,root,col);
+        if c.value < 0 { return -1; }
+    }
     if c.plan == Plan.Floor {
         c.value = sqlite::persisted_floor(db);
         if c.value < 0 { return -1; }

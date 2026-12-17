@@ -9,6 +9,7 @@ import linux.wakeup;
 import linux.poll;
 import sqlite.host;
 import dd_floor;
+import dd_crypto;
 import dd_observer;
 
 const FLOOR = "SELECT version FROM state_floor WHERE singleton = 1";
@@ -148,8 +149,59 @@ fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u
     dd_db_close(db);
 }
 
+// Run the pinned DD initializer and lazy shard lookup in an isolated root.
+// The synchronous harness owns every handle. No async jobs are submitted.
+fn startup(argv: u8[:][:]) {
+    ddsql::allow_writes = true;
+    ddsql::allow_checkpoints = true;
+    ddsql::allow_control_init = true;
+    ddsql::allow_storage_init = true;
+    if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
+    let op = argv[2];
+    if op == "reject" {
+        if argv.len != 4 || dd_db_open(argv[3]) >= 0 { abort("invalid path"); }
+    } else {
+        if op != "init" && op != "put" && op != "checkpoint" { abort("storage operation"); }
+        for key in argv[3..] {
+            let idx = state_shard_index("worker","binding",key);
+            let db = ensure_state_shard(g_storage,idx);
+            if db <= 0 { exit(4); return; }
+            print(idx);
+            print(g_storage.shard_versions[idx]);
+            if op == "put" {
+                var p = SqlParams {};
+                var batch: u8[>..] = [];
+                var rows: u8[>..] = [];
+                kv_batch_begin(batch,g_storage.shard_versions[idx],1);
+                kv_params(p,"worker","binding",key);
+                kv_write_params(p,key,"text",false,0);
+                sql_batch_add(batch,KV_UPSERT_SQL,p);
+                kv_batch_end(batch);
+                if !run_job(BatchJob { db: db, write: true, batch: batch[..] },rows) { exit(5); return; }
+                // Capture the floor returned inside this transaction. A separate
+                // read after COMMIT can already observe another owner's revision.
+                var pos: i64 = 0;
+                var result = SqlResult {};
+                if !sql_batch_next(rows[..],pos,result) || pos != rows.len || result.row_count != 1
+                    || result.col_count != 1 || sql_cell(result,0,0).tag != 1 { abort("batch floor"); }
+                g_storage.shard_versions[idx] = sql_cell_i64(result,0,0);
+                print(g_storage.shard_versions[idx]);
+            }
+        }
+        if op == "checkpoint" {
+            var data: u8[>..] = [];
+            if !storage_checkpoint_json(g_storage,data) { exit(6); return; }
+            write_stdout(data[..]);
+        }
+    }
+    for db in g_storage.shard_dbs { if db > 0 { dd_db_close(db); } }
+    dd_db_close(g_storage.cache_db);
+    dd_db_close(g_storage.control_db);
+}
+
 fn main() {
     var argv = args();
+    if argv.len >= 3 && argv[1] == "disposable-storage" { startup(argv[..]); return; }
     if argv.len == 7 && argv[1] == "disposable-control" {
         deployment(argv[2],argv[3],argv[4],argv[5],argv[6]);
         return;

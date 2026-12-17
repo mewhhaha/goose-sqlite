@@ -48,6 +48,8 @@ def stage_observer(src, app):
         "import json; import os; import linux.wakeup; import linux.poll; import linux.fd;",
         section(conn, "const CONN_HTTP:", "fn pool_add_conn("),
         definition(storage,"fn init_control_schema("),
+        definition(storage,"fn storage_init("),
+        definition(storage,"fn init_cache_schema("),
         definition(storage,"fn ctrl_rollback("),
         definition(storage,"fn now_unix_ms("),
         definition(storage,"fn ctrl_save_deployment("),

@@ -10,11 +10,11 @@ import std;
 import linux.shared;
 import binary;
 
-struct CheckpointHook { prefix: bool = false }
+struct CheckpointHook { target: sqlite::Target = sqlite::Target.None }
 fn phase(h: CheckpointHook&, label: const u8[:], n: i64) {}
 fn accept(h: CheckpointHook&, image: const u8[:]) -> bool {
-    let db,err = sqlite::parse_header(image,true,h.prefix);
-    if h.prefix { return err.len == 0 && sqlite::control_prefix(db); }
+    let db,err = sqlite::parse_header(image,true,h.target != sqlite::Target.None);
+    if h.target != sqlite::Target.None { return err.len == 0 && sqlite::catalog_prefix(db,h.target); }
     return err.len == 0 && (sqlite::control_layout(db) || (sqlite::shard_layout(db) && sqlite::persisted_floor(db) >= 0));
 }
 
@@ -64,7 +64,7 @@ fn attempt_reset<S>(c: Connection&, hook: S&, restart_only: bool = false) -> sql
 fn checkpoint_owner(c: Connection&) -> i64 {
     if !c.writable || !c.reader.may_backfill || c.memory < 0 || c.observer.failed { return -1; }
     if c.active || c.stmt != 0 || c.observer.sampling || c.observer.pending != 0 || c.memory != 0 { return -2; }
-    var hook = CheckpointHook {};
+    var hook = CheckpointHook { target: c.target };
     var wait = pager_linux::BusyWait {};
     loop {
         let result = attempt_reset(c,hook);

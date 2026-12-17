@@ -88,7 +88,7 @@ fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
             // a loan in place. Restart only that exact fully copied end.
             if !release_writer(c) { return -1; }
             if !c.reader.may_backfill { return -1; }
-            var hook = CheckpointHook { prefix: catalog };
+            var hook = CheckpointHook { target: c.target };
             let reset = attempt_reset(c,hook,true);
             if reset == sqlite::Outcome.Committed { continue; }
             if reset != sqlite::Outcome.Busy {
@@ -106,12 +106,12 @@ fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
         else { c.reader.slot > 0 && pager_linux::exact_length(c.reader,mx) };
     if valid && pager_linux::read_pinned(c.reader,image,log,true) {
         let db, err = sqlite::parse_header(image[..],true,catalog);
-        if catalog && err.len == 0 && sqlite::control_prefix(db) {
+        if catalog && err.len == 0 && sqlite::catalog_prefix(db,c.target) {
             tx.control = true;
             tx.initial = db.pages;
             return 0;
         }
-        if err.len == 0 && sqlite::control_layout(db) { tx.control = true; return 0; }
+        if !catalog && err.len == 0 && sqlite::control_layout(db) { tx.control = true; return 0; }
         if !catalog && err.len == 0 && sqlite::shard_layout(db) {
             tx.initial = sqlite::persisted_floor(db);
             tx.floor = tx.initial;
@@ -128,9 +128,9 @@ fn migrate(c: Connection&) -> i64 {
     let rc = begin(c,writes[c.slot],true);
     if rc != 0 { return rc; }
     var status = sqlite::Outcome.Committed;
-    if writes[c.slot].initial != 8 {
+    if writes[c.slot].initial < sqlite::root_count(c.target) {
         var hook = Recovery {};
-        status = pager_linux::append_locked(c.reader,c.dir,sqlite::Catalog {},hook);
+        status = pager_linux::append_locked(c.reader,c.dir,sqlite::Catalog { target: c.target },hook);
     }
     discard(writes[c.slot]);
     if status != sqlite::Outcome.Committed && status != sqlite::Outcome.Busy && status != sqlite::Outcome.Rejected {

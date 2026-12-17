@@ -82,7 +82,7 @@ Both profiles run `source scripts/reference.sh && /usr/bin/python3 -B tests/gate
 
 ### DD control provisioning
 
-After either direct build, run `source scripts/reference.sh && /usr/bin/python3 -B tests/gate.py dd-provision`. Both CI profiles require [these tests](tests/dd_provision.py). The disposable-control commands `init` and `start-save` alone grant `allow_control_init` on top of writes and checkpoint permission, only for `control.db` in a dedicated preopened directory. All three grants default off.
+After either direct build, run `source scripts/reference.sh && /usr/bin/python3 -B tests/gate.py dd-provision`. Both CI profiles require [these tests](tests/dd_provision.py). The disposable-control commands `init` and `start-save` grant `allow_control_init` on top of writes and checkpoint permission, only for `control.db` in a dedicated preopened directory. All three grants default off.
 
 Pinned [DD storage](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose#L178-L229) opens WAL with FULL and foreign keys enabled and issues three ordered CREATE TABLE IF NOT EXISTS statements. There is no ALTER or user_version upgrade script in that initializer. The explicit provisioning path completes those three definitions together. A new or DELETE database gets its catalog during managed open. A WAL prefix grows under WRITE on the first schema statement. The original three calls still verify the resulting catalog. Successful control initialization alone cannot establish DD readiness, which also depends on cache initialization.
 
@@ -99,6 +99,22 @@ Pinned [DD storage](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e2
 | resize | Compare stock and Goose over partially backfilled catalog growth, including cuts within a page. Require byte-exact completion and the same deployment. |
 
 Keep the database, journal, WAL and SHM in a private directory without aliases or external replacement. The [pager contract](PAGER.md#control-first-open) assumes local SQLite-compatible file locks. Unsupported versions and non-prefix catalogs require explicit migration. These tests cannot establish real power-loss safety, concurrent service cutover, arbitrary SQL, or full native startup.
+
+### DD cache and shard provisioning
+
+Both profiles require `source scripts/reference.sh && /usr/bin/python3 -B tests/gate.py dd-storage` after the direct build. The [trace](tests/dd/sql_trace.goose) runs the pinned [storage_init, ensure_state_shard and schema calls](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose#L178-L303), [SHA-256 router](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_crypto.goose#L278), KV batch and checkpoint aggregator. Its only granted directory is a fresh data root. `disposable-storage` opts into control, storage, write and checkpoint permissions together. Each permission defaults off. Only `cache.db` and `state/shard-00.db` through `state/shard-31.db` gain creation rights from the storage grant. The state directory opens lazily with O_DIRECTORY and O_NOFOLLOW.
+
+DD initializes control then cache. Each file has its own transaction. Shards open only on demand. A missing cache starts empty. A truncated or unrelated file must be left intact for explicit recovery. The schema contract consists of one cache CREATE or six shard CREATEs, with a singleton insert after the first shard CREATE. Finish an ordered prefix including an interrupted empty state_floor. There is no general ALTER or version rewrite. An existing valid singleton survives initialization. DD takes the maximum of its persisted floor, KV, Memory state and Memory metadata before reserving a new batch. Never advance from a hint below an existing revision.
+
+| [Required tests](tests/dd_storage.py) | Independent evidence |
+|---|---|
+| routes, maxima | Match Python length-prefixed SHA-256 for all 32 shards. Keep all 34 owners open through aggregate checkpoint. Check exact BLOB, TEXT, revision and rowid values. Resume from the highest revision even when the stored floor lags. |
+| prefixes, reject | Compare every stock shard initialization prefix in DELETE, cold WAL and live WAL with stock DDL. Preserve metadata and keys. Reject unsupported sources, bad singleton, traversal, invalid shard and directory links. |
+| race | Six simultaneous new owners on the same shard. Require all keys and the six distinct revisions returned inside their commits. |
+| creation, migration_wal, resize | Interrupt journal and database writes, sync, unlink and WAL writes on disposable fixtures. Recover the two-preimage journal after interrupted seeding. Compare stock reopen, integrity and byte-exact checkpoint completion from short base files. |
+| rebuild | Preserve existing cache rows on restart. Retire a clean disposable cache, reopen and require empty cache with unchanged shard contents. |
+
+The [shared pager](PAGER.md#control-first-open) supports a three-page cache and a twelve-page initial shard with bounded KV growth. Initializing an existing shard validates the supported primary indexes. Query execution for cache operations through the memory64 owner, arbitrary SQL, larger cache trees, live replacement of a cache file, native asynchronous shutdown and general reset remain outside this gate. These are serialized callers. They close their owned handles directly without dispatching workers. The independent rollback cache trace remains separate.
 
 ### DD observer and invalidation
 

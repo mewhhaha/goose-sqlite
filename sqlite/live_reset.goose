@@ -48,7 +48,7 @@ fn truncate_locked<S>(r: WalReader&, observer: S&, live: bool = false) -> sqlite
     var region: u8[>..] = [];
     if !read_extent(r.db,4096*sqlite::MAX_SHARD_PAGES,base)
         || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log)
-        || sqlite::recover_index(base[..],log[..],image,region).len != 0
+        || sqlite::recover_index(base[..],log[..],image,region,r.allow_blank).len != 0
         || base[..] != image[..] { return sqlite::Outcome.Rejected; }
     let mx: i64 = binary::u32le(region[..],16);
     if mx == 0 || log.len != 32+mx*sqlite::FRAME_SIZE { return sqlite::Outcome.Rejected; }
@@ -117,8 +117,8 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
     var region: u8[>..] = [];
     if !read_extent(r.db,4096*sqlite::MAX_SHARD_PAGES,base)
         || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
-        || sqlite::recover_index(base[..],log[..],image,region).len != 0
-        || !backfill_extent(base[..],image[..]) || !observer.accept(image[..]) {
+        || sqlite::recover_index(base[..],log[..],image,region,r.allow_blank).len != 0
+        || !backfill_extent(base[..],image[..],r.allow_blank) || !observer.accept(image[..]) {
         return sqlite::Outcome.Rejected;
     }
     if mx == 0 { return sqlite::Outcome.Committed; }

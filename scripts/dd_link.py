@@ -169,6 +169,7 @@ def guest(src, app):
     shutil.copytree(ROOT/"vendor/goose-linux/src/linux", app/"linux")
     shutil.copy2(src/"sqlite/host.goose",app/"sqlite")
     shutil.copy2(src/"dd_common.goose",app)
+    shutil.copy2(src/"dd_crypto.goose",app)
     (app/"platform").mkdir()
     shutil.copy2(src/"platform/ascii.goose",app/"platform")
     shutil.copy2(ROOT/"tests/dd/sql_trace.goose",app)
@@ -180,6 +181,12 @@ def guest(src, app):
     if len(ddl) != 3:
         raise ValueError("DD control schema changed")
     (ROOT/"out/dd-control.sql").write_text(";\n".join(ddl)+";\n")
+    for name, count in (("cache",1),("state_shard",7)):
+        schema, = re.findall(r"^fn init_"+name+r"_schema\(.*?^}",storage,re.S|re.M)
+        calls = re.findall(r'dd_db_exec\(db, "(.*?)"',schema)
+        if len(calls) != count:
+            raise ValueError("DD startup contract changed")
+        (ROOT/f"out/dd-{name}.sql").write_text(";\n".join(calls)+";\n")
     codec = storage[storage.index("// --- Parameterized SQL encoding ---"):storage.index("// --- Storage root state ---")]
     floor = storage[storage.index("    var floor_v: i64 = 0;"):]
     floor = floor[:floor.index("    sqlp_reset(p);",floor.index("if sql_query("))]
