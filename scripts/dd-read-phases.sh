@@ -33,7 +33,10 @@ case ${DD_LIST_PHASES:-0} in
     words) before=4c7127135403798895d977941f8895771c30d966
            after=b93fcd40bdbc5d16be0dd9a2d2162c6e3da7760d
            probe=tests/dd_list_phases.py ;;
-    *) echo 'DD_LIST_PHASES must be 0, 1, controls, bootstrap, identity, open, words, arena or arena-controls' >&2; exit 2 ;;
+    lookup) before=49ee0bf243a5e6a03477c6629fd8f677055c97a0
+            after=ac15047c98fdc3693814cd568d420e1efd9f605b
+            probe=tests/dd_lookup.py ;;
+    *) echo 'DD_LIST_PHASES must be 0, 1, controls, bootstrap, identity, open, words, lookup, arena or arena-controls' >&2; exit 2 ;;
 esac
 if [[ ${DD_LIST_PHASES:-0} == 1 || ${DD_LIST_PHASES:-0} == arena ]]; then
     probe=tests/dd_list_phases.py

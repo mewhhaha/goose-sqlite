@@ -1642,3 +1642,14 @@ scattered and repeated writes, old readers, passive backfill, obsolete
 frame damage across both boundaries, TRUNCATE, a new generation,
 stock point results and integrity. Existing range and bootstrap tests
 cover stale or truncated input, lock failures and generation changes.
+
+Use `DD_LIST_PHASES=lookup` with `scripts/dd-read-phases.sh` for the
+disposable release diagnostic on `49ee0bf` and `ac15047`. Archive
+the header and provider lines and validate them with
+`tests/dd_boot_report.py`. The [samples](benchmarks/dd-reads/ac15047-storage.dat)
+cover six alternating pairs at each of 33, one and zero frames per shard.
+A first request must verify 426 complete windows and each subsequent
+request 42. Every row reports the exact frame count. Timed sections
+distinguish private directory and latest-map work, checksum validation,
+frame transfer and page reads. The same-call tick column estimates the
+clock cost per frame. Never subtract times from different HTTP requests.

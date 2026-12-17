@@ -115,7 +115,7 @@ def timers(app):
     change(owner,"        if i == pool.len {","        let tick = clock_ns();\n        if i == pool.len {")
     change(owner,'        if linux::directory(".", pool[i].dir)', '''        slot_ns += clock_ns()-tick;
         if linux::directory(".", pool[i].dir)''')
-    if os.getenv("DD_LIST_PHASES") in ("open","words"):
+    if os.getenv("DD_LIST_PHASES") in ("open","words","lookup"):
         wrap(owner,"attach","r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:], writable: bool, target: sqlite::Target","r,dir,path,writable,target","bool","attach_ns")
         wrap(app/"sqlite/live_bootstrap.goose","prepare_catalog","dir: linux::Directory&, path: const u8[:], target: sqlite::Target","dir,path,target","bool","prepare_ns")
         change(w,'var max_ns: i64 = 0;', 'var max_ns: i64 = 0;\nvar transfer_ns: i64 = 0;')
@@ -144,7 +144,7 @@ def timers(app):
                 print(queries);''')
 
 
-    if os.getenv("DD_LIST_PHASES") in ("open","words"):
+    if os.getenv("DD_LIST_PHASES") in ("open","words","lookup"):
         trace.write_text("import sqlite.live_bootstrap;\n"+trace.read_text())
         change(trace,"            ddsql::slot_ns = 0;", """            ddsql::attach_ns = 0;
             pager_linux::prepare_ns = 0;
@@ -159,12 +159,15 @@ def timers(app):
 
 
 def sample(exe,folder,trial,unit):
+    import read_cost as io
     cmd=[exe,"--allow-files",".","--","disposable-storage","phases","list"]
     p=subprocess.run(cmd,cwd=folder,env={},capture_output=True,check=True,timeout=40)
     identity=os.getenv("DD_LIST_PHASES")=="identity"
     detail=identity or os.getenv("DD_LIST_PHASES")=="bootstrap"
     width=16 if identity else 9
-    step=15 if os.getenv("DD_LIST_PHASES") in ("open","words") else 12
+    step=15 if os.getenv("DD_LIST_PHASES") in ("open","words","lookup") else 12
+    if os.getenv("DD_LIST_PHASES")=="lookup":
+        step=24
     *values,body=p.stdout.split(b'\n',32*(12+width if detail else step))
     if detail:
         counts=values[32*12:]
@@ -185,11 +188,11 @@ def sample(exe,folder,trial,unit):
         assert opened>=slots>=0 and rows>=maxima>=0 and total>=window+opened
         assert window>=rows+prefix+catalog and min(rows,catalog,prefix)>0
         assert scans==((106 if unit else 426) if j==0 else 42) and queries==(170 if j==0 else 42),(j,scans,queries)
-        if step==15:
-            attach,prepare,transfer=map(int,values[j*step:j*step+3])
+        if step>=15:
+            *diagnostics,attach,prepare,transfer=map(int,values[j*step:(j+1)*step-12])
             assert opened>=slots+attach+prepare and maxima>=transfer
             assert (j>0)==(attach==prepare==transfer==0)
-            yield (j,total,slots,attach,prepare,opened-slots-attach-prepare,prefix,catalog,transfer,maxima-transfer,rows-maxima,window-prefix-rows-catalog,total-window-opened)
+            yield (j,total,slots,attach,prepare,opened-slots-attach-prepare,prefix,catalog,transfer,maxima-transfer,rows-maxima,window-prefix-rows-catalog,total-window-opened,*diagnostics)
             continue
         yield (j,total,slots,opened-slots,prefix,catalog,maxima,rows-maxima,window-prefix-rows-catalog,total-window-opened)
 
@@ -199,7 +202,7 @@ def measure(stock,executables):
     with TemporaryDirectory() as tmp:
         root=Path(tmp)
         files=io.prepare(root,stock,"list",100000)
-        if os.getenv("DD_LIST_PHASES") in ("open","words"):
+        if os.getenv("DD_LIST_PHASES") in ("open","words","lookup"):
             print("provider trial index total slots attach prepare open_other prefix schema transfer revision_walk rows guards rest",flush=True)
         else:
             print("provider trial index total slots open_io prefix schema maxima rows guards rest",flush=True)

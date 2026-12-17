@@ -17,11 +17,24 @@ OPEN={
                "840110985cdcfa73d12bd5737d35fa7cccc684b268ba150f1136cae114e42602",
                "99e91c40ee82a50f98e322c1cff6679ece2e42c34795e766a1a7959be7619034"),
 }
+LOOKUP={
+    "release":("1c9256d59b8ad4293b7029eee2ad7bad537c9c6fbd9311bf37942609d4d880bb",
+               "783d7362165310f4d37e1f00a7d5697ab3d7181a9fdfc2a20dbf846d25a749e3"),
+    "fast":("b635aa45777f3b2bf3a105c4503a4743b40d668edf66cbd44812405f86fca2e4",
+               "33b58c7b717fd996e3e866ac943ab195c0c21a3d15123bf260372e4161c73372"),
+}
 TAGS=("stock","baseline","unit")
 IDENTITY={"fast":"5513497271583793ed30b989a1ef732f2d9f8058d4c846239ed9b17fe4af0569","release":"bf06487a385df02628ef0805a8af845bdee9f0d20fdb1d7a7db32f32387aba1d"}
 
 
 def orders(tags,frames,phase="cpu"):
+    if tags==("stock","baseline","lookup"):
+        block=list(permutations(tags))
+        if phase=="cpu" and frames==33:
+            return block
+        # The same request supplies elapsed time, run queue delay and
+        # CPU. Give the short WALs 24 fresh diagnostic starts each.
+        return (block+block[::-1])*(2 if phase=="cpu" else 1)
     if tags==("stock","baseline","open"):
         block=list(permutations(tags))
         return block+block[::-1] if phase=="wall" else block
@@ -71,7 +84,9 @@ def report(path):
     profile=path.stem.split("-")[-1]
     fixed=(ROOT/f"7951dc8-{profile}.txt").read_text().splitlines()
     assert bins["stock"]==fixed[0].split()[-1]
-    if "open" in tags:
+    if "lookup" in tags:
+        assert (bins["baseline"],bins["lookup"])==LOOKUP[profile]
+    elif "open" in tags:
         assert bins["baseline"]==OPEN[profile][0] and bins["open"] in OPEN[profile][1:]
     else:
         assert bins["baseline"]==fixed[2].split()[-1] and bins["unit"]==UNITS[profile]
@@ -86,6 +101,7 @@ def report(path):
                 return data.pop((f,tag,kind,t,*rest))
             wall,work=[],[]
             memory=[]
+            paired=[[],[]]
             for t in range(len(orders(tags,f,"wall"))):
                 wall.append(get("wall",t))
                 assert len(wall[-1])==32 and min(wall[-1])>0
@@ -95,17 +111,28 @@ def report(path):
                     elapsed,cpu,delay,minor,major,stable,added,lost=get("cpu",t,str(i))
                     assert min(elapsed,stable)>0 and min(cpu,delay,minor,major)>=0 and added==lost==0
                     work[-1].append(cpu)
+                    paired[int(i>0)].append((elapsed,cpu,delay,minor,major,t,i))
                 mem=[get("memory",t,k) for k in ("health","first","last")]
                 for count,rss,pss,private in mem:
                     assert count>0 and rss>=pss>=private>0
                 memory.append([*(v[2] for v in mem),mem[1][1],mem[1][3]])
             print(f,tag,"|",times(wall),"|",times(work),"|",*map(median,zip(*memory)))
             results[tag]=wall,work
+            if "lookup" in tags and f<=1:
+                for name,samples in zip(("first","warm"),paired):
+                    threshold=quantiles([r[0] for r in samples])[1]
+                    slow=[r for r in samples if r[0]>=threshold]
+                    for label,group in (("all",samples),("tail",slow)):
+                        values=[median(col) for col in zip(*group)]
+                        print("paired",f,tag,name,label,len(group),
+                              *(round(x/1e6,3) for x in values[:3]),*values[3:5])
+                    peak=max(samples)
+                    print("slowest",f,tag,name,*peak)
             io=get("io",0)
             assert len(io)==12 and min(io)>=0
             if tag=="baseline":
                 ordinary_io=io
-            if tag=="open":
+            if tag in ("open","lookup"):
                 assert io==ordinary_io
             if tag=="unit":
                 unit_io=io
@@ -118,9 +145,9 @@ def report(path):
                     assert size==calls*4096 and maps==(scans if f==33 else 0) and extent==maps*131072
                     n=426 if floors else 168
                     assert wal+extent==(32*n+scans*f*4120+4096*floors if f else 0),reads
-        if "open" in tags:
+        if tags[-1] in ("open","lookup"):
             for ref in ("stock","baseline"):
-                for label,old,new in zip(("wall","cpu"),results[ref],results["open"]):
+                for label,old,new in zip(("wall","cpu"),results[ref],results[tags[-1]]):
                     changes=[a[0]-b[0] for a,b in zip(old,new,strict=True)]
                     print(f,label,"first against",ref,"wins",sum(d>0 for d in changes),
                           "of",len(changes),"median paired saving ms",round(median(changes)/1e6,3))
@@ -161,6 +188,9 @@ def phase_report(path):
     prior="72a06836c68ebdfa9e72e37510ee2e126e6e0c62"
     current="c2ad3d4fc3406059fb9c1bd581ce2a5dc93a582a"
     header,*rows=path.read_text().splitlines()
+    if header.startswith("version frames trial sample "):
+        from dd_lookup import report as lookup_report
+        return lookup_report(header,iter(rows))
     if "revision_walk" in header:
         return opening_report(header,iter(rows))
     assert header=="provider trial index total slots open_io prefix schema maxima rows guards rest"
