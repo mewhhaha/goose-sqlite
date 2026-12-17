@@ -165,8 +165,8 @@ fn claim_tree(db: Database, table: i64, blob: i64, seen: u8[:]) -> bool {
         let more,err = next(cur,row);
         if err.len != 0 { return false; }
         if !more { break; }
-        if row.payload.len > MAX_MUTABLE_RECORD || !valid_record(table,row.values[..],9223372036854775807,false)
-            || bytes(row,row.values[blob]).len > MAX_BLOB { return false; }
+        if row.payload.len > (if table == 2 { MAX_CACHE_RECORD } else { MAX_MUTABLE_RECORD }) || !valid_record(table,row.values[..],9223372036854775807,false)
+            || bytes(row,row.values[blob]).len > (if table == 2 { MAX_CACHE_BODY } else { MAX_BLOB }) { return false; }
     }
     copy_from(seen,cur.seen[..]);
     return true;

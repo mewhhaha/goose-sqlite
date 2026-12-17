@@ -16,10 +16,43 @@ root struct Cells {
     ids: i64[>..] = [],
 }
 
-fn add_cell(c: Cells&, id: i64, record: const u8[:]) {
+// locate validated the old row and its complete chain. Release those
+// pages into this private edit before allocating the replacement. Reserve
+// in forward order so new pages reach the WAL in dense extent order.
+fn cache_chain(w: Window&, old: i64, suffix: const u8[:]) -> i64 {
+    var n = old;
+    while n != 0 {
+        let data = fetch(w,n);
+        if data.len != 4096 { return -1; }
+        let link = binary::u32be(data,0);
+        if !retire_page(w,n) { return -1; }
+        n = link;
+    }
+    if suffix.len == 0 { return 0; }
+    var pages: i64[>..] = [];
+    for i in sqlite::spill_pages(suffix.len) {
+        let page = take_page(w);
+        if page == 0 { return -1; }
+        pages.push(page);
+    }
+    for page,i in pages {
+        var data: u8[4096] = [0;4096];
+        let link = if i+1 == pages.len { 0 } else { pages[i+1] };
+        sqlite::fill_spill(data[..],link,suffix,i);
+        if !stage_page(w,page,data[..]) { return -1; }
+    }
+    return pages[0];
+}
+
+fn add_cell(c: Cells&, id: i64, record: const u8[:], chain: i64) {
     sqlite::write_varint(c.bytes,record.len);
     sqlite::write_varint(c.bytes,id);
-    c.bytes.append(record);
+    c.bytes.append(record[..sqlite::local_size(4096,record.len)]);
+    if chain != 0 {
+        var link: u8[4] = [0;4];
+        sqlite::put32(link[..],0,chain);
+        c.bytes.append(link[..]);
+    }
     c.ends.push(c.bytes.len);
     c.ids.push(id);
 }
@@ -46,7 +79,7 @@ fn siblings(w: Window&, loc: Location, list: sqlite::Child[>..]&) -> bool {
 }
 
 fn gather(w: Window&, loc: Location, c: Cells&, list: const sqlite::Child[:], lo: i64, hi: i64,
-          record: const u8[:], adding: bool) -> bool {
+          record: const u8[:], adding: bool, chain: i64) -> bool {
     var previous = if lo == 0 { 0 } else { list[lo-1].maximum };
     var found = false;
     for j in lo..hi {
@@ -59,16 +92,16 @@ fn gather(w: Window&, loc: Location, c: Cells&, list: const sqlite::Child[:], lo
             var pos = off;
             let size,ok = sqlite::read_varint(data,pos);
             let id,valid = sqlite::read_varint(data,pos);
-            if !ok || !valid || size <= 0 || size > sqlite::MAX_MUTABLE_RECORD
+            if !ok || !valid || size <= 0 || size > record_limit(w)
                 || id <= previous || id > list[j].maximum { return false; }
             previous = id;
             let local = sqlite::local_size(4096,size);
             let end = pos+local+(if local == size { 0 } else { 4 });
             if end > 4096 { return false; }
             if id == loc.id {
-                if adding || local != size || j != loc.child || i != loc.slot { return false; }
+                if adding || (local != size && w.target != sqlite::Target.Cache) || j != loc.child || i != loc.slot { return false; }
                 found = true;
-                if record.len != 0 { add_cell(c,id,record); }
+                if record.len != 0 { add_cell(c,id,record,chain); }
             } else {
                 if end-off > 4*4096-c.bytes.len { return false; }
                 c.bytes.append(data[off..end]);
@@ -80,7 +113,7 @@ fn gather(w: Window&, loc: Location, c: Cells&, list: const sqlite::Child[:], lo
     }
     if adding {
         if hi != list.len || loc.child != hi-1 || loc.id != (if c.ids.len == 0 { 1 } else { c.ids[c.ids.len-1]+1 }) { return false; }
-        add_cell(c,loc.id,record);
+        add_cell(c,loc.id,record,chain);
         return true;
     }
     return found;
@@ -88,8 +121,7 @@ fn gather(w: Window&, loc: Location, c: Cells&, list: const sqlite::Child[:], lo
 
 // Combine encoded rows under one parent. Preserve the old range bound
 // at the right edge, even when stock left a gap after deleting a key.
-fn balance(w: Window&, loc: Location, record: const u8[:], adding: bool) -> bool {
-    if record.len > 4061 { return false; }
+fn balance(w: Window&, loc: Location, record: const u8[:], adding: bool, chain: i64) -> bool {
     var list: sqlite::Child[>..] = [];
     let root = loc.rows.depth == 0;
     if root { list.push(sqlite::Child { loc.leaf,9223372036854775807 }); }
@@ -97,7 +129,7 @@ fn balance(w: Window&, loc: Location, record: const u8[:], adding: bool) -> bool
     let lo = max(0,min(loc.child-1,list.len-3));
     let hi = min(list.len,lo+3);
     var c = Cells {};
-    if !gather(w,loc,c,list[..],lo,hi,record,adding) { return false; }
+    if !gather(w,loc,c,list[..],lo,hi,record,adding,chain) { return false; }
     var data: u8[4096] = [0;4096];
     var start = 0;
     var index = 0;
@@ -215,7 +247,14 @@ fn mutate_window(w: Window&, key: sqlite::IndexKey, record: const u8[:],
         if hit == 0 || (expiry && (row.values[6].kind != sqlite::Kind.Integer
             || row.values[6].integer > cutoff)) { return 0; }
     } else if hit == 0 && !table_seek(w,loc,true) { return -1; }
-    if !balance(w,loc,record,hit == 0) { return -1; }
+    var chain = 0;
+    if w.target == sqlite::Target.Cache {
+        if record.len > sqlite::MAX_CACHE_RECORD { return -1; }
+        let local = sqlite::local_size(4096,record.len);
+        chain = cache_chain(w,row.overflow,record[local..]);
+        if chain < 0 { return -1; }
+    } else if record.len > 4061 { return -1; }
+    if !balance(w,loc,record,hit == 0,chain) { return -1; }
     if (hit == 0 || record.len == 0) && !edit_index(w,loc,key,hit == 0) { return -1; }
     return 1;
 }

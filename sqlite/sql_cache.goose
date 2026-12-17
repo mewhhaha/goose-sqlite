@@ -23,7 +23,7 @@ fn cache_columns(out: Projection&, row: const sqlite::Row&) -> i64 {
     out.used = 0;
     out.offset = 0;
     out.count = 0;
-    for col in 2..7 { if !project(out,row,col) { return -1; } }
+    for col in 2..7 { if !project(out,row,col,sqlite::MAX_CACHE_RECORD) { return -1; } }
     return 1;
 }
 
@@ -32,6 +32,7 @@ fn cache_mutation(c: Connection&) -> i64 {
         || c.params[0].tag != 3 || c.params[1].tag != 3 { return -1; }
     let key = cache_key(c);
     var value = sqlite::CacheValue {};
+    var body: u8[>..] = [];
     var action = sqlite::CacheAction.Delete;
     var cutoff: i64 = 0;
     if c.plan == Plan.CachePut {
@@ -40,9 +41,15 @@ fn cache_mutation(c: Connection&) -> i64 {
             || c.params[5].tag != 3 || c.params[7].tag != 1 { return -1; }
         let expiry = c.params[6].tag;
         if expiry != 0 && (expiry != 1 || c.params[6].number <= 0) { return -1; }
+        let start = results[c.projection].base;
+        let size = results[c.projection].used;
+        let n = c.params[4].length;
+        if n > c.blob.len && size != n { return -1; }
+        // Writer acquisition can compact the shared statement arena.
+        if n > c.blob.len { body.append(result_bytes[start..start+size]); }
         value = sqlite::CacheValue { status: c.params[2].number,
             headers: c.params[3].text[..c.params[3].length],
-            body: c.blob[..c.params[4].length],
+            body: if n > c.blob.len { body[..] } else { c.blob[..n] },
             vary: c.params[5].text[..c.params[5].length],
             expires: if expiry == 0 { 0 } else { c.params[6].number },
             updated: c.params[7].number };
@@ -64,7 +71,7 @@ fn cache_mutation(c: Connection&) -> i64 {
     var changes: i64 = 0;
     if err.len == 0 && sqlite::catalog_prefix(db,c.target) && names_match(c) {
         changes = sqlite::stage_cache(tx,key,value,action,cutoff);
-        if changes < 0 && db.pages == sqlite::MAX_PAGER_PAGES && action == sqlite::CacheAction.Put {
+        if changes == sqlite::CACHE_NEEDS_WINDOW {
             return window_cache(c,key,value,action,cutoff);
         }
         if changes == 0 { status = sqlite::Outcome.Committed; }

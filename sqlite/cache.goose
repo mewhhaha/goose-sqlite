@@ -47,7 +47,7 @@ fn cache_record(record: u8[>..]&, k: CacheKey, value: CacheValue, action: CacheA
     write_varint(record, 13 + 2*k.ns.len);
     write_varint(record, 13 + 2*k.key.len);
     if action == CacheAction.Put {
-        if value.body.len > MAX_BLOB || !valid_utf8(value.headers) || !valid_utf8(value.vary)
+        if value.body.len > MAX_CACHE_BODY || !valid_utf8(value.headers) || !valid_utf8(value.vary)
             || value.updated < 0 || value.status < 0 { return false; }
         record.push(positive_type(value.status));
         write_varint(record, 13 + 2*value.headers.len);
@@ -70,7 +70,11 @@ fn cache_record(record: u8[>..]&, k: CacheKey, value: CacheValue, action: CacheA
     return true;
 }
 
-// Return 1 for a complete staged mutation, 0 for no change and -1 on error.
+// A large cell can cross the compact extent before the file reaches 128
+// pages. Retry only an allocation failure, never an invalid record or tree.
+const CACHE_NEEDS_WINDOW: i64 = -2;
+
+// Return 1 for a staged mutation, 0 for no change, or a negative status.
 fn stage_cache(tx: ChangeSet&, k: CacheKey, value: CacheValue, action: CacheAction, now: i64) -> i64 {
     if tx.ready || tx.numbers.len != 0 || !valid_utf8(k.ns) || !valid_utf8(k.key) { return -1; }
     var record: u8[>..] = [];
@@ -89,7 +93,11 @@ fn stage_cache(tx: ChangeSet&, k: CacheKey, value: CacheValue, action: CacheActi
     }
     var edits = Revisions {};
     let mode = if action == CacheAction.Put { Action.Upsert } else { Action.Remove };
-    if !append_change(edits, record[..], mode,MAX_MUTABLE_RECORD) || stage_rows(tx, 2, edits, 0,true).len != 0 { return -1; }
+    if !append_change(edits,record[..],mode,MAX_CACHE_RECORD) { return -1; }
+    let issue = stage_rows(tx,2,edits,0,true);
+    if action == CacheAction.Put && (issue == "overflow page limit"
+        || issue == "KV page limit" || issue == "index page limit") { return CACHE_NEEDS_WINDOW; }
+    if issue.len != 0 { return -1; }
     bump_generation(tx);
     if !cache_layout(local_view(tx)) { return -1; }
     tx.ready = true;

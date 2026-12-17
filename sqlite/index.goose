@@ -215,7 +215,7 @@ fn index_children(db: Database, root_page: i64, roots: i64, seen: u8[:], layout:
 fn mutable_children(db: Database, table: i64, layout: TreeLayout&) -> bool {
     let roots = if table == 2 { 3 } else { 12 };
     var seen: u8[MAX_PAGER_PAGES] = [0; MAX_PAGER_PAGES];
-    return table_children(db,table,seen[..],layout.tables,roots,MAX_MUTABLE_RECORD)
+    return table_children(db,table,seen[..],layout.tables,roots,if table == 2 { MAX_CACHE_RECORD } else { MAX_MUTABLE_RECORD })
         && index_children(db,table+1,roots,seen[..],layout);
 }
 

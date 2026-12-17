@@ -20,7 +20,7 @@ fn staged_payload(w: Window&, i: i64) -> u8[:] {
 }
 
 fn stage_page(w: Window&, n: i64, data: const u8[:]) -> bool {
-    if n <= 1 || !sqlite::live_page(n) || n > w.pages+w.added || data.len != 4096 || w.budget > sqlite::WINDOW_DIRTY { return false; }
+    if n <= 1 || !sqlite::live_page(n) || n > w.pages+w.added || data.len != 4096 || w.budget > w.touched.len { return false; }
     for old,i in w.numbers {
         if old != n { continue; }
         // A later operation may rewrite a prior sibling or ancestor.

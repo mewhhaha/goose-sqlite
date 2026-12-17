@@ -19,6 +19,16 @@ fn cache_trace(argv: u8[:][:]) {
     }
     let db = g_storage.cache_db;
     var out: u8[>..] = [];
+    // Generate large bodies in the guest so execve argument size is
+    // independent of the cache and SQL limits.
+    if op == "fill" {
+        let n,ok = parse_int(payload);
+        if !ok || n < 0 || n > 524289 { abort("cache fill length"); }
+        var body: u8[>..] = [];
+        for i in n { body.push((i%251) as u8); }
+        print(if cache_put(g_storage,ns,key,200,"[]",body[..],"",0) { 1 } else { 0 });
+        return;
+    }
     if op == "put" || op == "get" || op == "delete" {
         var msg = JsPacket { op: if op == "get" { 8 } else if op == "put" { 9 } else { 10 }, .. };
         var reply = JsPacket {};
@@ -89,7 +99,7 @@ fn cache_trace(argv: u8[:][:]) {
         assert(sql_number(pins[2],0) == 200);
         if sql_size(pins[1],2) >= 0 || sql_size(pins[0],2) >= 0 { abort("stale projection"); }
         let n = sql_size(pins[2],2);
-        if n < 0 || n > sqlite::MAX_BLOB { abort("overlap length"); }
+        if n < 0 || n > sqlite::MAX_CACHE_BODY { abort("overlap length"); }
         out.resize(n,0);
         if sql_copy(pins[2],2,out[..]) != 0 { abort("overlap copy"); }
         sql_finish(pins[2]);
@@ -104,7 +114,7 @@ fn cache_trace(argv: u8[:][:]) {
         if stmt <= 0 || !db_bind(stmt,sqlp_finish(p)) || sql_next(stmt) != 1 { abort("pin cache"); }
         cache_wait();
         let n = sql_size(stmt,2);
-        if n < 0 || n > sqlite::MAX_BLOB || sql_type(stmt,2) != 4 { abort("cache blob"); }
+        if n < 0 || n > sqlite::MAX_CACHE_BODY || sql_type(stmt,2) != 4 { abort("cache blob"); }
         out.resize(n,0);
         if sql_copy(stmt,2,out[..]) != 0 { abort("pin copy"); }
         sql_finish(stmt);

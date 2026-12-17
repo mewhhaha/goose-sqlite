@@ -266,7 +266,7 @@ The pinned Linux x64 fstat size, inode and nanosecond change and modification ti
 
 Use a bottom-up loop over retained page numbers and child slots. Keep table-leaf rowids in table cells. Interior table dividers are inclusive upper bounds. Index dividers are actual records and occur once. Each branch has one more link than encoded keys. Choose a split by byte occupancy, lift one divider, then splice its right link into the next ancestor. On root growth stage two children and retain the original catalog root as their parent. On a deletion substitute the predecessor before joining the affected siblings. If a merged pair exhausts the root, copy it into the stable root and release both children.
 
-The transaction owns a bounded dirty set (64 frames for KV, 12 for cache) independent of the 16-slot clean cache. Reserve page one, count distinct changed pages as they stage and validate again before encoding. Verify every stock trunk, count and free number once per space-changing transaction. Consume leaves from the current trunk's tail, then the empty trunk itself. Retire removed pages in a separate trunk linked to the unspent list. Trunk changes and page-one counts commit with tree edits. A failed plan has no persistent allocator state. Keep the same budget in recovery. Next extend this mechanism to transaction-local overflow chains and grouped savepoints with per-generation ownership checks. Preserve corruption rejection, interruptible publication and stock reopening before increasing any ceilings.
+The transaction owns a bounded dirty set (64 frames for KV, 160 for cache) independent of the 16-slot clean cache. Reserve page one, count distinct changed pages as they stage and validate again before encoding. Verify every stock trunk, count and free number once per space-changing transaction. Consume leaves from the current trunk's tail, then the empty trunk itself. Retire removed pages in a separate trunk linked to the unspent list. Trunk changes and page-one counts commit with tree edits. A failed plan has no persistent allocator state. Keep the same budget in recovery. Cache writes retire the old overflow chain into the private page pool and reserve each new link before staging the payload. This leaves allocation and release in the same commit as the new row. Grouped KV overflow remains separate work. Preserve corruption rejection, interruptible publication and stock reopening before increasing any ceilings.
 
 ### Split Memory ownership
 
@@ -468,10 +468,10 @@ The [group gate](SPEC.md#grouped-kv-writes-on-bounded-windows) exercises
 64 distinct KV pages including the floor and page one. That permits
 262144 bytes of images and 1536 bytes of WAL headers in one logical
 buffer. The page directory uses up to 512 logical bytes and per-operation
-stamps use 128 bytes. No second change set or full suffix copy at seal.
+stamps share the cache writer’s 320-byte array. No second change set or full suffix copy at seal.
 Allocator slack, temporary tree repairs, clean cache, parameter storage,
 freelist and WAL mapping are separate. Measure process high-water memory
-as well as these logical bounds. Cache retains its 12-frame budget.
+as well as these logical bounds. The cache budget of 160 frames covers a 512 KiB response plus record, tree, allocation and commit pages.
 
 **Next.** Keep recovery lookback and dirty budget coupled. The last
 possible slot must be page one even after interruption. Preserve bounded

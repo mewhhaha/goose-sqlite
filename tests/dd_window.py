@@ -140,12 +140,25 @@ class TestWindow(unittest.TestCase):
             else:
                 self.assertEqual(run(self.root,"cache","delete","ns","new"),b"1\n")
             self.assertEqual(db.execute(READ,("ns","new")).fetchall(),[])
-        prefix = wal.read_bytes()
-        self.assertEqual(run(self.root,"cache","put",*key,payload(bytes(4061))),b"0\n")
-        self.assertEqual(wal.read_bytes(),prefix)
+        # Replace a local row with an overflow chain, then reclaim and
+        # reuse its pages without changing the existing rowid.
+        body = bytes(range(256))*112
+        pages = None
+        for data in (body,b"small",body):
+            self.assertEqual(run(self.root,"cache","put",*key,payload(data)),b"1\n")
+            self.assertEqual(db.execute("SELECT rowid,body FROM cache_entries WHERE cache_key=?",
+                                        (key[1],)).fetchone(),(2001,data))
+            self.assertEqual(run(self.root,"cache","raw",*key),result(db.execute(READ,key).fetchall(),5))
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            current = db.execute("PRAGMA page_count").fetchone()[0]
+            if pages is None:
+                pages = current
+            self.assertEqual(current,pages)
+            if data == b"small":
+                self.assertGreaterEqual(db.execute("PRAGMA freelist_count").fetchone()[0],7)
         run(self.root,"checkpoint")
         self.assertEqual(wal.stat().st_size,0)
-        self.assertEqual(self.cache.stat().st_size,(count+1)*4096)
+        self.assertEqual(self.cache.stat().st_size,pages*4096)
         db.close()
         with closing(sqlite3.connect(self.cache)) as reopened:
             self.assertEqual(reopened.execute("PRAGMA integrity_check").fetchall(),[("ok",)])

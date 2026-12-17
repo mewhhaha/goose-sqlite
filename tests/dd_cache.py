@@ -435,15 +435,15 @@ class TestCache(unittest.TestCase):
                 self.assertFalse(self.log.exists() and self.log.stat().st_size)
 
     def test_bounds(self):
-        for size in (4012,4013,4097,12288,12289):
-            before = self.log.read_bytes() if self.log.exists() else b""
-            reply = self.cache("put",payload(bytes(size)))
-            if size<=12288:
-                self.assertEqual(reply,b"1\n")
-            else:
-                self.assertEqual(reply,b"0\n")
-                self.assertEqual(self.log.read_bytes(),before)
-            self.assertEqual(self.compare()[0][2],bytes(min(size,12288)))
+        for size in (4012,4013,4097,12288,12289,28672):
+            self.assertEqual(self.cache("put",payload(bytes(size))),b"1\n")
+            self.assertEqual(self.compare()[0][2],bytes(size))
+        for size in (524288,28672,524288):
+            self.assertEqual(self.cache("fill",str(size)),b"1\n")
+            self.assertEqual(self.compare()[0][2],bytes(i%251 for i in range(size)))
+        before = self.log.read_bytes()
+        self.assertEqual(self.cache("fill","524289"),b"0\n")
+        self.assertEqual(self.log.read_bytes(),before)
         self.assertEqual(self.cache("delete"),b"1\n")
         for n in (995,996,4097):
             key = ("ns","x"*n)
@@ -455,6 +455,26 @@ class TestCache(unittest.TestCase):
             else:
                 self.assertEqual(reply,b"0\n")
                 self.assertEqual(self.log.read_bytes(),before)
+
+    def test_large_recovery(self):
+        self.stock(b"old")
+        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.assertEqual(self.cache("fill","524288"),b"1\n")
+        log = self.log.read_bytes()
+        self.assertGreater(len(log),128*4120)
+        # Reopen without SHM before and after the cache crosses 128 pages.
+        # Incomplete chains and a torn commit must preserve the prior row.
+        for i,cut in enumerate((32+20*4120,32+128*4120,len(log)-9,len(log))):
+            dest = self.data/str(i)
+            dest.mkdir()
+            path = dest/"cache.db"
+            path.write_bytes(self.path.read_bytes())
+            (dest/"cache.db-wal").write_bytes(log[:cut])
+            run(dest,"init")
+            with closing(sqlite3.connect(path)) as db:
+                expected = bytes(j%251 for j in range(524288)) if cut==len(log) else b"old"
+                self.assertEqual(db.execute(READ,KEY).fetchone()[2],expected)
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
     def test_interrupted(self):
         self.stock(b"old")

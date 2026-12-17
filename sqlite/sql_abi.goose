@@ -132,6 +132,20 @@ export fn owned_sql_bind_number(stmt: i64, index: i64, tag: i64, v: i64) -> i64 
 export fn owned_sql_bind_bytes(stmt: i64, index: i64, tag: i64, ptr: i64, n: i64) -> i64 {
     let i = parameter_slot(stmt,index);
     if i < 0 || (tag != 3 && tag != 4) || n < 0 { return -1; }
+    // Cache writes return no fields. Borrow their statement arena for the
+    // body, without reserving half a MiB on every shard connection.
+    if tag == 4 && pool[i].plan == Plan.CachePut && index == 5 && n > pool[i].blob.len {
+        if n > sqlite::MAX_CACHE_BODY { return -1; }
+        let slot = pool[i].projection;
+        release_bytes(slot);
+        let start = result_bytes.len;
+        results[slot].base = start;
+        results[slot].used = n;
+        result_bytes.resize(start+n,0);
+        copy_in(result_bytes[start..],ptr);
+        pool[i].params[index-1] = Parameter { tag: tag, length: n, .. };
+        return 0;
+    }
     // These write plans bind exactly one BLOB and return no rows. Use
     // the statement-owned result buffer until step copies the input.
     if tag == 4 && ((pool[i].plan == Plan.Upsert && index == 4)

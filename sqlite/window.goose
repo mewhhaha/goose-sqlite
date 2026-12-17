@@ -44,7 +44,7 @@ root struct Window {
     numbers: i64[>..] = [],
     frames: u8[>..] = [],
     operation: u16 = 0,
-    touched: u16[sqlite::WINDOW_DIRTY] = [0;sqlite::WINDOW_DIRTY],
+    touched: u16[sqlite::CACHE_DIRTY] = [0;sqlite::CACHE_DIRTY],
     free_head: i64 = 0,
     free_left: i64 = 0,
     consumed: i64 = 0,
@@ -459,6 +459,10 @@ fn range_seek(w: Window&, loc: Location&, id: i64) -> bool {
     return descend_table(w,loc,false,forward);
 }
 
+fn record_limit(w: const Window&) -> i64 {
+    return if w.target == sqlite::Target.Cache { sqlite::MAX_CACHE_RECORD } else { sqlite::MAX_MUTABLE_RECORD };
+}
+
 fn descend_table(w: Window&, loc: Location&, append: bool, forward: bool) -> bool {
     var shared = forward;
     let last = loc.rows.depth;
@@ -481,7 +485,7 @@ fn descend_table(w: Window&, loc: Location&, append: bool, forward: bool) -> boo
             var pos = off;
             if leaf {
                 let size,ok = sqlite::read_varint(data,pos);
-                if !ok || size < 1 || size > sqlite::MAX_MUTABLE_RECORD { return false; }
+                if !ok || size < 1 || size > record_limit(w) { return false; }
             } else { pos += 4; }
             let id,ok = sqlite::read_varint(data,pos);
             if !ok || id <= previous { return false; }
@@ -521,7 +525,7 @@ fn window_row(w: Window&, number: i64, slot: i64, row: sqlite::Row&) -> bool {
     if pos < 0 { return false; }
     let size,ok = sqlite::read_varint(data,pos);
     let id,complete = sqlite::read_varint(data,pos);
-    if !ok || !complete || id < 1 || size < 1 || size > sqlite::MAX_MUTABLE_RECORD { return false; }
+    if !ok || !complete || id < 1 || size < 1 || size > record_limit(w) { return false; }
     let local = sqlite::local_size(4096,size);
     if local+(if size == local { 0 } else { 4 }) > 4096-pos { return false; }
     row.payload.clear();
@@ -549,7 +553,8 @@ fn locate(w: Window&, key: sqlite::IndexKey, loc: Location&, row: sqlite::Row&) 
     if hit != 1 { return hit; }
     if !table_seek(w,loc,false) || !window_row(w,loc.leaf,loc.slot,row) || row.rowid != loc.id
         || !sqlite::valid_record(loc.table,row.values[..],9223372036854775807,false)
-        || (loc.table != 7 && sqlite::bytes(row,row.values[if loc.table == 3 { 3 } else { 4 }]).len > sqlite::MAX_BLOB) { return -1; }
+        || (loc.table != 7 && sqlite::bytes(row,row.values[if loc.table == 3 { 3 } else { 4 }]).len
+            > (if loc.table == 2 { sqlite::MAX_CACHE_BODY } else { sqlite::MAX_BLOB })) { return -1; }
     for i in key.arity { if sqlite::bytes(row,row.values[i]) != key.parts[i] { return -1; } }
     return 1;
 }

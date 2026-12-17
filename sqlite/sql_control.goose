@@ -87,6 +87,10 @@ fn release_result(c: Connection&) {
     results[slot].ticket = 0;
     results[slot].count = 0;
     results[slot].offset = 0;
+    release_bytes(slot);
+}
+
+fn release_bytes(slot: i64) {
     let used = results[slot].used;
     if used == 0 { return; }
     let first = results[slot].base;
@@ -121,7 +125,7 @@ fn projection_width(p: Plan) -> i64 {
     return 0;
 }
 
-fn project(out: Projection&, row: const sqlite::Row&, col: i64) -> bool {
+fn project(out: Projection&, row: const sqlite::Row&, col: i64, limit: i64 = MAX_RESULT_BYTES) -> bool {
     if out.count >= out.fields.len { return false; }
     let pos = out.count;
     out.count += 1;
@@ -134,7 +138,7 @@ fn project(out: Projection&, row: const sqlite::Row&, col: i64) -> bool {
         return true;
     }
     let text = sqlite::bytes(row,v);
-    if (v.kind != sqlite::Kind.Text && v.kind != sqlite::Kind.Blob) || text.len > MAX_RESULT_BYTES-out.used { return false; }
+    if (v.kind != sqlite::Kind.Text && v.kind != sqlite::Kind.Blob) || text.len > limit-out.used { return false; }
     out.fields[pos] = Field { tag: if v.kind == sqlite::Kind.Blob { 4 } else { 3 }, start: out.used, length: text.len, .. };
     if out.used == 0 { out.base = result_bytes.len; }
     if out.base+out.used != result_bytes.len { return false; }

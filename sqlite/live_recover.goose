@@ -112,7 +112,7 @@ fn recent_end(file: const linux::File&, length: i64) -> i64,i64 {
     if length < 32 || length > sqlite::LIVE_WAL_LIMIT { return 0,0; }
     var frame = (length-32)/sqlite::FRAME_SIZE;
     var word: u8[4] = [0;4];
-    for i in (sqlite::WINDOW_DIRTY+1) {
+    for i in (sqlite::CACHE_DIRTY+1) {
         if frame == 0 { break; }
         if !read_exact(file,36+(frame-1)*sqlite::FRAME_SIZE,word[..]) { return -1,-1; }
         let pages: i64 = binary::u32be(word[..],0);
@@ -140,7 +140,7 @@ fn resume_suffix(r: WalReader&, w: Window&, length: i64, mx: i64, target: sqlite
     let keep = if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE };
     if length == keep { return true; }
     let pos = max(32,keep);
-    if !trim || length < pos || length-pos > sqlite::WINDOW_DIRTY*sqlite::FRAME_SIZE { return false; }
+    if !trim || length < pos || length-pos > sqlite::CACHE_DIRTY*sqlite::FRAME_SIZE { return false; }
     if mx == 0 {
         var header = sqlite::WalBoundary {};
         if !read_exact(r.log,0,w.head[..]) || sqlite::scan_wal(w.head[..],header).len != 0
@@ -251,14 +251,14 @@ fn unfinished_append(log: const u8[:], pages: i64, mx: i64, target: sqlite::Targ
     var end = sqlite::WalBoundary {};
     if sqlite::scan_wal(log,end).len != 0 || end.width != sqlite::PAGE_SIZE
         || end.commit != mx || end.tail >= sqlite::FRAME_SIZE { return false; }
-    return unfinished_cells(log[32+mx*sqlite::FRAME_SIZE..],log[16..24],pages,target,false);
+    return unfinished_cells(log[32+mx*sqlite::FRAME_SIZE..],log[16..24],pages,target,target == sqlite::Target.Cache);
 }
 
 fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: sqlite::Target, window: bool, allow_commit: bool = false) -> bool {
     let count = (tail.len+sqlite::FRAME_SIZE-1)/sqlite::FRAME_SIZE;
     let limit = if window { WINDOW_LIMIT } else { sqlite::MAX_PAGER_PAGES };
     let budget = if target == sqlite::Target.Cache { sqlite::CACHE_DIRTY } else { sqlite::WINDOW_DIRTY };
-    if count < 1 || count > sqlite::MAX_PAGER_PAGES || (window && count > budget) { return false; }
+    if count < 1 || count > (if window { budget } else { sqlite::MAX_PAGER_PAGES }) { return false; }
     var extent = pages;
     var memory = false;
     for i in count {
@@ -331,7 +331,7 @@ fn resume_catalog(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..
 fn index_inflight(w: Window&, length: i64) -> bool {
     let f = sqlite::FRAME_SIZE;
     let start = 32+w.mx*f;
-    if length < start || length-start > sqlite::WINDOW_DIRTY*f { return false; }
+    if length < start || length-start > sqlite::CACHE_DIRTY*f { return false; }
     let count = (length-start)/f;
     if count == 0 { return true; }
     var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };

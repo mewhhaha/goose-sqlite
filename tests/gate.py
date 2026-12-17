@@ -14,7 +14,7 @@ REQUIRED = {
     "dd-ranges": ("dd_ranges", {"TestRanges": "reads generation damage bounds busy cancel transfer checksum guarded lookup"}),
     "dd-window": ("dd_window", {"TestWindow": "cache_read kv_read ceiling siblings floor transition group_transition extent large_kv revision_map revision_dense revision_damage revisions revision_runs writer_prefix writer_growth high_offset space_limit space_refusal interrupt"}),
     "dd-recycle": ("dd_recycle", {"TestRecycle": "cache shard index reject"}),
-    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision overlap readers cancel bounds reuse evictions index collapse capacity deep bad_index interrupted front admission suspended mixed"}),
+    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision overlap readers cancel bounds reuse evictions index collapse capacity deep bad_index interrupted large_recovery front admission suspended mixed"}),
     "dd-bootstrap": ("dd_bootstrap", {"TestStartup": "stock visibility rollback checkpoint owner damage scans generation unlock"}),
     "dd-storage": ("dd_storage", {"TestStorage": "attach routes prefixes memory_tail maxima reject race creation migration_wal rebuild resize"}),
     "dd-provision": ("dd_provision", {"TestProvision": "new migration reject compete pinned creation_cuts torn wal_cuts stock_start first_generation resize control_tail"}),

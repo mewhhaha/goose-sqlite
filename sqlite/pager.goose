@@ -8,9 +8,13 @@ import std;
 const MAX_PAGER_PAGES: i64 = 128;
 // One slot is always reserved for the final commit-size page one.
 // KV writer, exclusive suffix recovery and live reconciliation share
-// this bound. Cache retains its independent twelve-frame policy.
+// this bound. A buffered cache response can require 131 overflow pages,
+// plus tree repair, freelist and commit frames.
 const WINDOW_DIRTY: i64 = 64;
-const CACHE_DIRTY: i64 = 12;
+const CACHE_DIRTY: i64 = 160;
+const MAX_CACHE_BODY: i64 = 512*1024;
+// Headers, variant, local PK and record header are separate from the body.
+const MAX_CACHE_RECORD: i64 = MAX_CACHE_BODY + 12*1024;
 // At most one 4096-byte sector header per preimage, plus a final
 // unpublished sector. Stock FULL synchronization can spill many segments.
 const MAX_JOURNAL_BYTES: i64 = PAGE_SIZE + MAX_PAGER_PAGES*(2*PAGE_SIZE+8);
@@ -171,12 +175,12 @@ fn prepared_extent(db: Database, added: i64, numbers: const i64[:], images: cons
     if prefix != 0 && prefix != 24 { return 0; }
     let window = prefix == 24;
     let limit = if window { LIVE_PAGE_LIMIT } else { MAX_PAGER_PAGES };
-    if window && (db.image.len != PAGE_SIZE || numbers.len > WINDOW_DIRTY) { return 0; }
+    if window && (db.image.len != PAGE_SIZE || numbers.len > CACHE_DIRTY) { return 0; }
     let count = numbers.len;
     let width = PAGE_SIZE+prefix;
     if db.local || db.page_size != PAGE_SIZE || count < 1
         || db.pages < 0 || (db.pages == 0 && (db.image.len != 0 || added == 0))
-        || db.pages > limit || count > MAX_PAGER_PAGES
+        || db.pages > limit || (!window && count > MAX_PAGER_PAGES)
         || added < 0 || added > limit-db.pages
         || images.len != count*width { return 0; }
     let pages = db.pages+added;
