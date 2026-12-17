@@ -158,7 +158,7 @@ def timers(app):
         shard_timers(app,owner,trace,w)
 
 
-def sample(exe,folder,trial,unit):
+def sample(exe,folder,trial,unit,extra=0):
     import read_cost as io
     cmd=[exe,"--allow-files",".","--","disposable-storage","phases","list"]
     p=subprocess.run(cmd,cwd=folder,env={},capture_output=True,check=True,timeout=40)
@@ -168,6 +168,7 @@ def sample(exe,folder,trial,unit):
     step=15 if os.getenv("DD_LIST_PHASES") in ("open","words","lookup") else 12
     if os.getenv("DD_LIST_PHASES")=="lookup":
         step=24
+    step+=extra
     *values,body=p.stdout.split(b'\n',32*(12+width if detail else step))
     if detail:
         counts=values[32*12:]

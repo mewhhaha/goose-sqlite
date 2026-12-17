@@ -36,11 +36,15 @@ case ${DD_LIST_PHASES:-0} in
     lookup) before=49ee0bf243a5e6a03477c6629fd8f677055c97a0
             after=ac15047c98fdc3693814cd568d420e1efd9f605b
             probe=tests/dd_lookup.py ;;
+    startup) before=49ee0bf243a5e6a03477c6629fd8f677055c97a0
+             after=ea83a6cbcd981dae13b9a8e9b7b7807718e00fb5
+             probe=tests/dd_open_stages.py
+             export DD_LIST_PHASES=open ;;
     mapped) before=49ee0bf243a5e6a03477c6629fd8f677055c97a0
             after=a3d5210cbdfe34379e6bf662a6e49d72831fa40e
             probe=tests/dd_lookup.py
             export DD_LIST_PHASES=lookup ;;
-    *) echo 'DD_LIST_PHASES must be 0, 1, controls, bootstrap, identity, open, words, mapped, lookup, arena or arena-controls' >&2; exit 2 ;;
+    *) echo 'DD_LIST_PHASES must be 0, 1, controls, bootstrap, identity, open, words, startup, mapped, lookup, arena or arena-controls' >&2; exit 2 ;;
 esac
 if [[ ${DD_LIST_PHASES:-0} == 1 || ${DD_LIST_PHASES:-0} == arena ]]; then
     probe=tests/dd_list_phases.py

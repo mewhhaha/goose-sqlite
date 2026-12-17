@@ -1679,3 +1679,29 @@ pairs of ordinary Goose starts per short-WAL length and profile with
 base and WAL access counts and bytes in each primary comparison.
 Measure short-WAL latency independently even though the guard retains
 the original directory algorithm there.
+
+### Stock last-close and shard startup
+
+Use `DD_LIST_PHASES=startup ./scripts/dd-read-phases.sh "$linux" "$stock_dd"`
+to compare `49ee0bf` and `ea83a6c`. Extract the header and rows with
+`grep -E '^(build trial|[0-9a-f]{40} )'` and run
+`python3 -B tests/dd_open_stages.py benchmarks/dd-reads/ea83a6c-startup.dat`
+on the [saved run](benchmarks/dd-reads/ea83a6c-startup.dat) or its replacement.
+Require 20 alternating pairs of fresh processes on identical stock
+copies. Each first list starts after stock checkpoint and last close,
+with no WAL or SHM. Check all 32 list results per process and zero
+additional opens after the first. Time host calls within preparation
+and attachment, including 32 WAL and 32 SHM creates, 96 syncs,
+448 lock operations, 736 descriptor stats and 256 SHM growth writes.
+Keep exclusive recovery and all admission checks intact.
+
+Rank each build's calls by preparation plus attachment. Report medians
+for the lower ten, all twenty and slowest four calls, both per request
+and per shard. The timed catalog, publication and scratch sections
+overlap host calls. Reference construction is nested in catalog time.
+In the initial run, sync took 19.83 ms at the median and 24.43 ms in
+the slow group at ea83a6c. Creating and opening a separate reference
+shard for each catalog check took 2.80 ms across 64 admissions.
+Measure removing that private construction while still checking
+every current schema record, without caching database facts across
+statements. No timing threshold substitutes for the call counts.
