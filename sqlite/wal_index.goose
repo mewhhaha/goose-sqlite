@@ -11,6 +11,12 @@ fn native32(buf: u8[:], offset: i64, value: i64) {
 fn next_header(old: const u8[:], frames: const u8[:], header: u8[:]) {
     copy_from(header, old);
     let last = frames[frames.len-FRAME_SIZE..];
+    if binary::u32le(old,16) == 0 {
+        header[13] = 0; // native little-endian checksum order
+        header[14] = 0;
+        header[15] = 16;
+        copy_from(header[32..40],frames[8..16]);
+    }
     let change: i64 = binary::u32le(old, 8);
     native32(header, 8, change+1);
     native32(header, 16, binary::u32le(old,16) + frames.len/FRAME_SIZE);

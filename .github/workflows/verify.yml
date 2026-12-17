@@ -40,7 +40,7 @@ jobs:
           echo "::warning::DD replacement is BLOCKED. DD candidate coverage is limited to synchronous rollback fixtures."
           {
             echo 'Gate A passed. Gate B remains **blocked**.'
-            echo 'DD rollback KV, Memory and cache ran against both engines. The WAL reader shared and allocated marks with stock SQLite. A bounded WAL append was checked against stock readers and recovery. First-owner recovery rebuilt one region and a quiescent checkpoint matched stock bytes. Bounded PASSIVE progress matched stock with concurrent readers and writers. Sole-owner TRUNCATE and stock reuse passed. General WAL and concurrent reset remain blocked.'
+            echo 'DD rollback KV, Memory and cache ran against both engines. The WAL reader shared and allocated marks with stock SQLite. A bounded WAL append was checked against stock readers and recovery. First-owner recovery rebuilt one region and a quiescent checkpoint matched stock bytes. Bounded PASSIVE progress matched stock with concurrent readers and writers. Sole-owner TRUNCATE and new generations from stock and Goose passed. General WAL and concurrent reset remain blocked.'
             echo '```json'
             cat "out/metrics-${{ matrix.profile }}.json"
             echo '```'

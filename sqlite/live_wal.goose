@@ -226,3 +226,20 @@ fn read_pinned(r: const WalReader&, out: u8[>..]&, log: u8[>..]&, guarded: bool)
     out.append(snapshot[..]);
     return true;
 }
+
+fn separate_files(a: const linux::File&, b: const linux::File&) -> bool {
+    var left = linux::FileStat {};
+    var right = linux::FileStat {};
+    return linux::stat(a,left) == 0 && linux::stat(b,right) == 0
+        && (left.device != right.device || left.inode != right.inode);
+}
+
+fn journal_absent(dir: const linux::Directory&, name: const u8[:]) -> bool {
+    var path: u8[>..] = [];
+    path.append(name);
+    path.append("-journal");
+    var undo = linux::File {};
+    let journal = linux::open_readonly(dir,path[..],undo);
+    if journal == 0 { let _ = linux::close(undo); }
+    return journal == -2;
+}

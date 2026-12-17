@@ -274,7 +274,7 @@ These are process and syscall tests on disposable local files. They do not estab
 
 ## WAL append encoding · partial B2 and B6
 
-Both profiles run `tests/gate.py wal-append`. [The encoder](sqlite/wal_append.goose) takes a prepared fixed-size pager change set and an existing committed WAL prefix. The caller must supply the matching snapshot. The encoder requires 4096-byte pages and a result within 128 MiB. The live publisher separately enforces the 4062-frame mapped limit. The [fixture driver](tests/linux/wal_write.goose) in encode mode emits only the suffix. It never edits either input.
+Both profiles run `tests/gate.py wal-append`. [The encoder](sqlite/wal_append.goose) takes a prepared fixed-size pager change set and an existing committed WAL prefix. The caller must supply the matching snapshot. The encoder requires 4096-byte pages and a result within 128 MiB. A fresh generation instead uses its new WAL header as the checksum seed. The live publisher separately enforces the 4062-frame mapped limit. The [fixture driver](tests/linux/wal_write.goose) in encode mode emits only the suffix. It never edits either input.
 
 - [test_recovery](tests/wal_append.py) creates a routed KV insert at floor 4 on the stock DD fixture. A stock SQL transaction on a recovered twin supplies the expected rows. Independently recompute both checksum orders. Require floor, table, PK and page-one frames, unchanged salts and exactly one commit marker. For both orders, stock SQLite alone rebuilds SHM on fresh copies at seven cuts per frame and after corruption in each frame. Verify schema, typed rows and rowids across all six tables, forced PK lookup and integrity. Only a complete valid commit exposes floor 5.
 - **test_refuse** requires no suffix for a damaged prefix, uncommitted frames, stale salt tail, partial frame or stale floor.
@@ -364,8 +364,17 @@ Both direct profiles require `tests/gate.py wal-reset`. [The reset path](sqlite/
 | test_rollover | Increment the first salt from 0xffffffff to zero and recover the empty generation. |
 | test_passive_handoff | Run a real stock writer, Goose PASSIVE and attempted reset while still owned. Kill the last stock owner to exclude its cleanup. Require a successful first-owner reset and stock reopen at the committed version. |
 
-A first owner can recover an existing zero-length WAL from a valid same-format base. Starting the next generation in Goose, recycling a nonempty log in place, concurrent reset, automatic scheduling, resizing, DD worker parity and power-loss certification remain open. The DD replacement gate must still return 2.
+A first owner can recover an existing zero-length WAL from a valid same-format base. Recycling a nonempty log in place, concurrent reset, automatic scheduling, resizing, DD worker parity and power-loss certification remain open. The DD replacement gate must still return 2.
 
 ## Shared-index layout across regions
 
 Both profiles require [TestScan.test_regions](tests/wal_recover.py) under `wal-recover`. Stock creates 8180 frames and three 32 KiB regions with different pages on each side of the 4062/4063 and 8158/8159 boundaries. On an immutable WAL copy the direct-AOT driver builds the complete page directory and hash arrays with [the same address calculation](sqlite/wal_layout.goose) used in live publication, recovery and checkpointing. Require every byte after the 136-byte control area to match the independently generated stock mapping, including collisions and region-relative frame numbers. The driver emits bytes only. Live publication, reset, checkpoint and first-owner recovery still reject generations requiring additional mapped regions.
+
+## First commit after truncation · partial B2 and B5
+
+Both profiles require [TestGeneration](tests/wal_generation.py) under `tests/gate.py wal-generation`. The same direct executable handles an established prefix and the [first-commit protocol](PAGER.md#first-commit-after-truncate). Require 4096-byte pages, fixed-size DD KV changes, an existing empty WAL and a trusted live owner. Allow stale directory data after stock TRUNCATE and an empty geometry after stock first open. Enforce the one-region live boundary separately from frame encoding.
+
+- **test_truncate** holds a stock database-only reader across the entire operation. Require old visibility after lookup publication, stock writer exclusion, a byte-exact directory, header and frame checksums, exact positional writes, header and directory sync before frames and another WAL sync before publication. Compare a fresh stock process and detached recovery with an independent SQL transaction. Require stock append, checkpoint, truncate and reopen.
+- **test_conflict** checks both a preexisting stock writer and a stock winner between the Goose read pin and WRITE acquisition. Never overwrite the winner’s data.
+- **test_cold** starts after last-close reopen with no page geometry in SHM. Stock must accept the published geometry.
+- **test_randomized** uses seed 0xFEED32 for 40 generations with nine independently routed keys, binary values, repeated updates, competing first writers and reader pins. Compare every rowid and typed column, all six tables, index contents, salt changes, checksums, integrity and independent reopen against stock.

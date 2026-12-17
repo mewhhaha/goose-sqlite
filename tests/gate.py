@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "wal-generation": ("wal_generation", {"TestGeneration": "truncate conflict cold randomized"}),
     "wal-reset": ("wal_reset", {"TestReset": "stock refuse cuts failures rollover passive_handoff"}),
     "wal-passive": ("wal_passive", {"TestPassive": "pins zero competing writer racing_commit cuts errors randomized"}),
     "wal-checkpoint": ("wal_checkpoint", {"TestCheckpoint": "full reset busy reject cuts faults"}),

@@ -30,6 +30,14 @@ fn main() {
     if argv.len == 2 && argv[1] == "layout" { layout(); return; }
     if argv.len == 2 && argv[1] == "scan" { scan(); return; }
     if argv.len == 2 && argv[1] == "encode" { encode(op); return; }
+    if argv.len == 5 && argv[1] == "disposable-put" {
+        var payload: u8[>..] = [];
+        while payload.len <= 4096 && read_stdin(payload,4097) {}
+        let put = sqlite::Mutation { identity: sqlite::Key { worker: "w", binding: "b", key: argv[4] },
+                                     value: payload[..], encoding: "binary", .. };
+        live(argv[2],argv[3],"-",put);
+        return;
+    }
     if argv.len == 5 && argv[1] == "disposable" { live(argv[2],argv[3],argv[4],op); return; }
     exit(2);
 }

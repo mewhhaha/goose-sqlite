@@ -9,6 +9,7 @@ import linux.lock;
 import linux.shared;
 import binary;
 import std;
+import os;
 
 const WAL_WRITE: i64 = 120;
 
@@ -56,12 +57,13 @@ fn publish_header<S>(r: const WalReader&, header: const u8[:], offset: i64, obse
     return true;
 }
 
-fn append_locked<S>(r: const WalReader&, expected: i64, op: sqlite::Mutation,
+fn append_locked<S>(r: const WalReader&, dir: const linux::Directory&, expected: i64, op: sqlite::Mutation,
                     observer: S&) -> sqlite::Outcome {
     let mx: i64 = binary::u32le(r.header[..],16);
     if !confirm_slot(r) { return sqlite::Outcome.Busy; }
+    if mx == 0 { return begin_generation(r,dir,expected,op,observer); }
     let backfill = linux::load_acquire(r.region,96);
-    if mx == 0 || mx >= sqlite::FIRST_REGION_FRAMES || backfill < 0 || backfill >= mx
+    if mx >= sqlite::FIRST_REGION_FRAMES || backfill < 0 || backfill >= mx
         || linux::load_acquire(r.region,128) < backfill {
         return sqlite::Outcome.Rejected;
     }
@@ -78,6 +80,7 @@ fn append_locked<S>(r: const WalReader&, expected: i64, op: sqlite::Mutation,
         return sqlite::Outcome.Rejected;
     }
     if mx + frames.len/sqlite::FRAME_SIZE > sqlite::FIRST_REGION_FRAMES { return sqlite::Outcome.Rejected; }
+    observer.phase("locked",0);
     return publish_frames(r,mx,prefix.len,frames[..],buf[..],observer);
 }
 
@@ -86,7 +89,6 @@ fn publish_frames<S>(r: const WalReader&, mx: i64, start: i64, frames: const u8[
     var header: u8[48] = [0; 48];
     sqlite::next_header(r.header[..],frames[..],header[..]);
     let count = frames.len/sqlite::FRAME_SIZE;
-    observer.phase("locked",0);
     for i in count {
         let offset = i*sqlite::FRAME_SIZE;
         let frame = frames[offset..offset+sqlite::FRAME_SIZE];
@@ -121,13 +123,13 @@ fn append_wal<S>(dir: const linux::Directory&, name: const u8[:], expected: i64,
     if pin != Pin.Pinned { return sqlite::Outcome.Rejected; }
     var result = sqlite::Outcome.Rejected;
     var ok = true;
-    if r.slot > 0 {
+    if (r.slot > 0 || binary::u32le(r.header[..],16) == 0) && journal_absent(dir,name) {
         observer.phase("pinned",0);
         let lock = linux::lock_exclusive(r.shm,WAL_WRITE,1);
         if lock == 0 {
             let ckpt = linux::lock_shared(r.shm,WAL_CKPT,1);
             if ckpt == 0 {
-                result = append_locked(r,expected,op,observer);
+                result = append_locked(r,dir,expected,op,observer);
                 if linux::unlock(r.shm,WAL_CKPT,1) != 0 { ok = false; }
             } else { result = if linux::lock_busy(ckpt) { sqlite::Outcome.Busy } else { sqlite::Outcome.Failed }; }
             if linux::unlock(r.shm,WAL_WRITE,1) != 0 { ok = false; }
@@ -143,4 +145,55 @@ fn exact_length(r: const WalReader&, mx: i64) -> bool {
     var info = linux::FileStat {};
     return linux::stat(r.shm,info) == 0 && info.size == SHM_SIZE
         && linux::stat(r.log,info) == 0 && info.size == 32+mx*sqlite::FRAME_SIZE;
+}
+
+// Slot zero protects the base throughout the first transaction. A stock
+// TRUNCATE may leave the old directory intact, while a cold stock opener
+// leaves an empty index with no page geometry. Require zero physical length
+// in either case. A failed first attempt may have left a recoverable commit.
+fn empty_extent(r: const WalReader&) -> bool {
+    var info = linux::FileStat {};
+    return linux::stat(r.shm,info) == 0 && info.size == SHM_SIZE
+        && linux::stat(r.log,info) == 0 && info.size == 0;
+}
+
+fn clear_generation(r: const WalReader&) -> bool {
+    // WRITE excludes other publishers. No frame is visible at mxFrame=0.
+    for i in 34..8192 {
+        if !publish_word(r,i*4,0) { return false; }
+    }
+    linux::shared_barrier();
+    return true;
+}
+
+fn begin_generation<S>(r: const WalReader&, dir: const linux::Directory&, expected: i64,
+                       op: sqlite::Mutation, observer: S&) -> sqlite::Outcome {
+    if r.slot != 0 || !empty_extent(r)
+        || !separate_files(r.db,r.shm) { return sqlite::Outcome.RecoveryRequired; }
+    var base: u8[>..] = [];
+    var prefix: u8[>..] = [];
+    var frames: u8[>..] = [];
+    var buf: u8[>..] = [];
+    if !read_pinned(r,base,prefix,true) { return sqlite::Outcome.Rejected; }
+    var salts: u8[8] = [0; 8];
+    if !random_bytes(salts[..]) || salts[..] == r.header[32..40] { return sqlite::Outcome.Failed; }
+    prefix.resize(32,0);
+    sqlite::generation_header(prefix[..],salts[..]);
+    if sqlite::kv_frames(base[..],prefix[..],expected,op,frames).len != 0
+        || frames.len/sqlite::FRAME_SIZE > sqlite::FIRST_REGION_FRAMES { return sqlite::Outcome.Rejected; }
+    buf.resize(SHM_SIZE,0);
+    let readers = linux::lock_exclusive(r.shm,WAL_READ+1,4);
+    if linux::lock_busy(readers) { return sqlite::Outcome.Busy; }
+    if readers != 0 { return sqlite::Outcome.Failed; }
+    let cleared = confirm_slot(r) && clear_generation(r);
+    if linux::unlock(r.shm,WAL_READ+1,4) != 0 || !cleared { return sqlite::Outcome.Failed; }
+    observer.phase("locked",0);
+    let n,rc = linux::write_at(r.log,0,prefix[..]);
+    if n != 32 || rc != 0 { return sqlite::Outcome.Uncertain; }
+    observer.phase("walheader",0);
+    if linux::sync(r.log) != 0 { return sqlite::Outcome.Uncertain; }
+    observer.phase("headersync",0);
+    if linux::sync(dir) != 0 { return sqlite::Outcome.Uncertain; }
+    observer.phase("namesync",0);
+    return publish_frames(r,0,32,frames[..],buf[..],observer);
 }

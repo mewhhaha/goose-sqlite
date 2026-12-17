@@ -1,4 +1,4 @@
-// Append to an existing, fully committed generation. The publisher owns the
+// Encode from a fresh header or a fully committed prefix. The publisher owns the
 // snapshot and must keep the writer lock through synchronization and release.
 namespace sqlite;
 import sqlite.wal;
@@ -6,6 +6,20 @@ import sqlite.wal_layout;
 import sqlite.kv;
 import binary;
 import std;
+
+// A newly attached first writer has checkpoint sequence zero. The
+// publisher supplies fresh salt bytes before the header is synchronized.
+fn generation_header(header: u8[:], salts: const u8[:]) {
+    put32(header,0,0x377f0682);
+    put32(header,4,3007000);
+    put32(header,8,4096);
+    put32(header,12,0);
+    copy_from(header[16..24],salts);
+    var sum = WalSum { big: false, .. };
+    accumulate(sum,header[..24]);
+    put32(header,24,sum.a);
+    put32(header,28,sum.b);
+}
 
 fn append_frames(tx: const ChangeSet&, prefix: const u8[:], out: u8[>..]&) -> const u8[:] {
     let count = tx.numbers.len;
@@ -17,21 +31,22 @@ fn append_frames(tx: const ChangeSet&, prefix: const u8[:], out: u8[>..]&) -> co
     var end = WalBoundary {};
     let issue = scan_wal(prefix, end);
     if issue.len != 0 { return issue; }
-    if end.width != 4096 || end.pages != tx.db.pages || end.commit == 0
+    let initial = prefix.len == 32;
+    if end.width != 4096 || (!initial && (end.pages != tx.db.pages || end.commit == 0))
         || end.frames != end.commit || end.tail != 0 || count > (MAX_IMAGE-prefix.len)/FRAME_SIZE {
         return "unsupported WAL append boundary";
     }
     for number in tx.numbers {
-        if number < 1 || number > end.pages { return "invalid frame page"; }
+        if number < 1 || number > tx.db.pages { return "invalid frame page"; }
     }
-    let seed = prefix.len - 4096 - 8;
+    let seed = if initial { 24 } else { prefix.len - 4096 - 8 };
     var sum = WalSum { a: binary::u32be(prefix, seed), b: binary::u32be(prefix, seed+4),
                        big: (prefix[3] & 1) != 0 };
     out.resize(count * FRAME_SIZE, 0);
     for number, i in tx.numbers {
         let frame = out[i*FRAME_SIZE..(i+1)*FRAME_SIZE];
         put32(frame, 0, number);
-        if i+1 == count { put32(frame, 4, end.pages); }
+        if i+1 == count { put32(frame, 4, tx.db.pages); }
         copy_from(frame[8..16], prefix[16..24]);
         copy_from(frame[24..], tx.dirty[i*4096..(i+1)*4096]);
         accumulate(sum, frame[..8]);
