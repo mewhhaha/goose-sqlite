@@ -356,6 +356,32 @@ Larger WALs should use the same per-region verification independent of
 the eventual region count. Neither a copied range nor a verified directory
 authorizes reuse across a snapshot boundary.
 
+### WAL validation inside one DD transaction
+
+Keep one optional WAL directory and latest-frame map per serialized
+executor. This costs at most 98304 plus 98032 logical bytes, separate
+from 64 dirty slots. Store no row values or revision results. An
+interleaved writer can displace the entire entry without affecting
+correctness. The displaced transaction scans again.
+
+A large KV BEGIN validates the complete prefix under exclusive WRITE,
+shared CKPT and a nonzero reader mark. That same loan protects the base
+and WAL continuously through COMMIT. Accept evidence only for an exact
+physical end, equal database and visible extents, partial or zero backfill,
+and unchanged WAL identity, size and timestamps before and after the scan.
+On the first commit attempt consume it once. Match the live connection,
+mark, base size, timestamp evidence, WAL header, both index headers and
+checkpoint counters. Use the validated checksum seed and index only on
+a match. Recheck names, schema and floor, scan all current revision
+columns and check the stock directory again before publication.
+
+A miss invokes the complete scanner. On rollback, close or unlock discard
+the evidence. Never extend it over an unlock, reuse it in recovery or use
+a stamp as proof without the locks. This is independent of the read-only
+256-frame synchronous scope. Preserve ordinary reset, recovery, capacity
+and uncertain-outcome rules. Longer term, any persistent skip of MAX must
+prove invalidation against stock-only changes in every revision table.
+
 ### Projecting DD revision columns
 
 **Current step.** Keep the three MAX queries and writer floor checks on the

@@ -1166,6 +1166,18 @@ Require valid multibyte text to work and a codepoint split across two key
 fields to fail. The scan still visits every row. A mapping transfer covers
 at most 64 KiB of consecutive unshadowed children.
 
+The [writer proof](PAGER.md#wal-validation-inside-one-dd-transaction)
+is checked by `dd-window` in `writer_prefix`. Keep a stock reader over
+4080 uncheckpointed frames. Count WAL preads between the calls on a
+single staged DD owner. Each BEGIN must scan the entire committed prefix.
+An eligible COMMIT reads less than 64 KiB from the WAL in this fixture.
+Change a timestamp or begin a second owner's transaction and require
+the complete prefix to be read again. Inject a bad checksum into an
+obsolete frame and require refusal without publication. Also exercise
+rollback, close, reopen, TRUNCATE and stock integrity. The corruption
+case tests an additional rejection signal. Unlocked modification of live
+files is outside the SQLite locking contract.
+
 In the ordinary traced clone count DB mmap calls, sum of requested mapping
 lengths and largest mapping separately. These potentially overlapping
 ranges are neither bytes physically read nor resident memory. On the

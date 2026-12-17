@@ -6,6 +6,7 @@ import std;
 import binary;
 import linux.lock;
 import sqlite.live_write;
+import sqlite.read_prefix;
 import sqlite.window_edit;
 import sqlite.deployment;
 import sqlite.catalog;
@@ -39,6 +40,53 @@ struct Pending {
 
 var writes: Pending[>..] = [];
 
+// One optional, bounded verification per serialized executor. Opening a
+// second writer may evict this evidence. The displaced transaction then
+// checks its entire WAL again. No result or database bytes survive here.
+var writer_id: i64 = 0;
+var writer_pin = pager_linux::PinProof {};
+var writer_region: u8[>..] = [];
+var writer_latest: i64[>..] = [];
+
+fn forget_writer(id: i64) {
+    if writer_id != id { return; }
+    writer_id = 0;
+    writer_pin.slot = 0;
+    writer_region.clear();
+    writer_latest.clear();
+}
+
+fn remember_writer(c: const Connection&, w: const pager_linux::Window&, before: const u8[:]) {
+    forget_writer(writer_id);
+    if !pager_linux::remember_pin(writer_pin,w,c.reader,before,sqlite::LIVE_FRAMES) { return; }
+    writer_region.append(w.region[..]);
+    writer_latest.append(w.latest[..]);
+    writer_id = c.db;
+}
+
+// Consume once under the same exclusive WRITE, shared CKPT and reader
+// byte. Rebuild on any miss, including every subsequent BUSY attempt.
+// Reread schema, floor, rows and the live publication directory as usual.
+fn commit_window(c: Connection&, w: pager_linux::Window&) -> bool {
+    if c.active && c.db > 0 && writer_id == c.db {
+        if pager_linux::same_pin(writer_pin,c.reader,sqlite::LIVE_FRAMES) {
+            w.size = writer_pin.base;
+            w.pages = w.size/4096;
+            w.mx = binary::u32le(writer_pin.header[..],16);
+            w.a = binary::u32le(writer_pin.header[..],24);
+            w.b = binary::u32le(writer_pin.header[..],28);
+            copy_from(w.head[..],writer_pin.wal[..]);
+            w.region.append(writer_region[..]);
+            w.latest.append(writer_latest[..]);
+            w.data.resize(pager_linux::WINDOW_SLOTS*4096,0);
+            forget_writer(c.db);
+            return pager_linux::checked_catalog(w,sqlite::Target.Shard,c.catalog);
+        }
+        forget_writer(c.db);
+    }
+    return pager_linux::checked_window(w,c.reader,sqlite::Target.Shard,c.catalog);
+}
+
 fn discard(tx: Pending&) {
     for i in tx.used { tx.data[i] = 0; }
     for i in tx.scratch { tx.data[tx.data.len-1-i] = 0; }
@@ -54,6 +102,7 @@ fn discard(tx: Pending&) {
 }
 
 fn release_writer(c: Connection&) -> bool {
+    forget_writer(c.db);
     // A failed unlock leaves the descriptor unfit for reuse.
     let ckpt = linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1);
     let write = linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,1);
@@ -116,16 +165,22 @@ fn locked_image(c: Connection&, image: u8[>..]&) -> i64 {
 }
 
 fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
+    forget_writer(c.db);
     let rc = lock_writer(c);
     if rc != 0 { return rc; }
     discard(tx);
     if !catalog && pager_linux::large_snapshot(c.reader) {
         var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
-        if pager_linux::pinned_window(w,c.reader,sqlite::Target.Shard) {
+        var before: u8[56] = [0;56];
+        let candidate = pager_linux::wal_stamp(c.reader,before[..],sqlite::LIVE_FRAMES);
+        if pager_linux::checked_window(w,c.reader,sqlite::Target.Shard,c.catalog) {
             tx.window = true;
             tx.initial = pager_linux::window_floor(w);
             tx.floor = tx.initial;
-            if tx.floor >= 0 { return 0; }
+            if tx.floor >= 0 {
+                if candidate { remember_writer(c,w,before[..]); }
+                return 0;
+            }
         }
         let _ = release_writer(c);
         return -1;
@@ -239,7 +294,7 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
         if sqlite::validate_mutation(op).len != 0 { return sqlite::Outcome.Rejected; }
     }
     if !names_match(c)
-        || !pager_linux::pinned_window(w,c.reader,sqlite::Target.Shard)
+        || !commit_window(c,w)
         || pager_linux::window_floor(w) != pending.initial { return sqlite::Outcome.Rejected; }
     // Preserve the floor invariant even after an external stock commit.
     // These explicit scans have bounded memory but linear read cost.

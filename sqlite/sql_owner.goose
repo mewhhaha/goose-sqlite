@@ -257,7 +257,7 @@ fn begin_reads_v1(generation: i64) -> i64 {
 }
 
 fn drop_prefix(c: Connection&) -> bool {
-    c.prefix.slot = 0;
+    c.prefix.proof.slot = 0;
     if pager_linux::release_pin(c.reader) { return true; }
     close(c.db);
     return false;
@@ -277,7 +277,7 @@ fn end_reads_v1(generation: i64, token: i64, deliver: bool) -> i64 {
             if !finish_on(pool[i].db,pool[i].stmt) { released = false; }
             ok = false;
         }
-        if pool[i].prefix.slot != 0 && !drop_prefix(pool[i]) { released = false; }
+        if pool[i].prefix.proof.slot != 0 && !drop_prefix(pool[i]) { released = false; }
     }
     if !released { return -1; }
     return if ok { 1 } else { 0 };
@@ -289,7 +289,7 @@ fn scoped_plan(p: Plan) -> bool {
 }
 
 fn done_read(c: Connection&) -> bool {
-    return (scoped_reads >= 0 && c.prefix.slot != 0 && c.step != Step.Error)
+    return (scoped_reads >= 0 && c.prefix.proof.slot != 0 && c.step != Step.Error)
         || drop_prefix(c);
 }
 
@@ -350,6 +350,7 @@ fn close(db: i64) {
     if scoped_reads >= 0 { read_failed = true; }
     release_result(i);
     pool[i].stmt = 0;
+    forget_writer(db);
     pool[i].db = 0;
     // Close also cancels an active loan. No WAL bytes precede COMMIT.
     if pool[i].active { discard(writes[i]); }
@@ -612,7 +613,7 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
 }
 
 fn read_window(c: Connection&) -> i64 {
-    if c.prefix.slot != 0 {
+    if c.prefix.proof.slot != 0 {
         // Preserve statement_pin's writer contention behavior even on
         // hits. Hold just CKPT while materializing the fresh result.
         let rc = linux::lock_shared(c.reader.shm,pager_linux::WAL_WRITE,2);

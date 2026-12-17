@@ -631,6 +631,17 @@ fn observer_trace(path: const u8[:]) {
             rc = read_floor(db);
         }
         else if op == "commit" { if dd_db_exec(db,"COMMIT","") < 0 { abort("commit"); } }
+        else if op == "reject-commit" {
+            if dd_db_exec(db,"COMMIT","") >= 0 { abort("unexpected commit"); }
+        }
+        else if op == "other-begin" {
+            sibling = dd_db_open("other.db");
+            if sibling <= 0 || dd_db_exec(sibling,"BEGIN IMMEDIATE","") < 0 { abort("other begin"); }
+        }
+        else if op == "other-close" {
+            dd_db_close(sibling);
+            sibling = -1;
+        }
         else if op == "rollback" { if dd_db_exec(db,"ROLLBACK","") < 0 { abort("rollback"); } }
         else if op == "one" || op == "refuse-one" {
             var batch: u8[>..] = [];

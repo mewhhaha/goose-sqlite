@@ -301,6 +301,90 @@ class TestWindow(unittest.TestCase):
             self.assertEqual(check.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
             self.assertEqual(check.execute("SELECT max(version) FROM worker_kv").fetchone(),(6,))
 
+    def test_writer_prefix(self):
+        import os
+        from dd_observer import Observed
+        from wal_append import raw, STEP
+        self.path = self.state
+        db = self.seed(self.state,800,3072)
+        wal = self.path.with_suffix(".db-wal")
+        other = sqlite3.connect(self.path.parent/"other.db",isolation_level=None)
+        self.addCleanup(other.close)
+        db.backup(other)
+        other.execute("UPDATE state_floor SET version=40")
+        trace = self.root/"writer.log"
+        def reads():
+            return sum(int(s.rsplit(" = ",1)[1]) for s in trace.read_text().splitlines()
+                       if s.startswith("pread64(") and f"<{wal}>" in s and " = -" not in s)
+        # Retain an old snapshot through multiple transactions. Fill two
+        # index regions with a valid, uncheckpointed stock prefix.
+        with closing(sqlite3.connect(self.state)) as old:
+            old.execute("BEGIN")
+            query = "SELECT version FROM state_floor"
+            self.assertEqual(old.execute(query).fetchone(),(2,))
+            db.execute("PRAGMA synchronous=NORMAL")
+            for i in range(4080):
+                db.execute("UPDATE state_floor SET version=version+1")
+            db.execute("PRAGMA synchronous=FULL")
+            self.assertEqual(wal.stat().st_size,32+4080*STEP)
+            with Observed.actor(self,"strace","-qq","-yy","-s","0","-o",trace,"-e","trace=pread64",
+                                mode="disposable-checkpoint") as (step,_):
+                step("floor",4082)
+                for action in ("rollback","close","commit","stamp","evict","damage"):
+                    before = db.execute(query).fetchone()[0]
+                    length = wal.stat().st_size
+                    start = reads()
+                    step("begin",int(action not in ("rollback","commit")))
+                    step("stage",before+5)
+                    after = reads()
+                    self.assertGreaterEqual(after-start,length)
+                    self.assertLess(after-start,length+65536)
+                    if action in ("rollback","close"):
+                        step(action)
+                        if action=="close":
+                            step("reopen")
+                        self.assertEqual(db.execute(query).fetchone(),(before,))
+                        continue
+                    if action=="evict":
+                        step("other-begin")
+                        step("other-close")
+                    if action in ("stamp","damage"):
+                        if action=="damage":
+                            # Out-of-protocol damage on this disposable WAL.
+                            with wal.open("r+b") as f:
+                                f.seek(32+STEP*10+55)
+                                offset = f.tell()
+                                byte = f.read(1)
+                                f.seek(offset)
+                                f.write(bytes([byte[0]^1]))
+                        stamp = wal.stat().st_mtime_ns - 2_000_000_000
+                        os.utime(wal,ns=(stamp,stamp))
+                    if action=="damage":
+                        damaged = raw(wal)
+                        step("reject-commit")
+                        self.assertEqual(raw(wal),damaged)
+                        step("rollback")
+                        with wal.open("r+b") as f:
+                            f.seek(offset)
+                            f.write(byte)
+                        self.assertEqual(db.execute(query).fetchone(),(before,))
+                        continue
+                    step("commit")
+                    delta = reads()-after
+                    if action=="commit":
+                        self.assertLess(delta,65536)
+                    else:
+                        self.assertGreaterEqual(delta,length)
+                    print("writer prefix",action,"extent",length,"begin reads",after-start,
+                          "commit reads",delta,flush=True)
+                    self.assertEqual(db.execute(query).fetchone(),(before+5,))
+                    self.assertEqual(old.execute(query).fetchone(),(2,))
+        self.assertEqual(other.execute(query).fetchone(),(40,))
+        self.assertEqual(db.execute(query).fetchone(),(4097,))
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        self.assertEqual(run(self.root,"init","x").split()[-1],b"4097")
+
     def test_revisions(self):
         from dd_observer import Observed
         self.path = self.state
