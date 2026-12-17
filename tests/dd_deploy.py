@@ -62,6 +62,26 @@ class TestDeployment(unittest.TestCase):
             self.assertEqual(subprocess.check_output(["sqlite3","-bail",path,"PRAGMA integrity_check;"],timeout=5),b"ok\n")
             return snapshot(db)
 
+    def test_settings(self):
+        before = raw(self.path),raw(self.wal)
+        settings = ["PRAGMA journal_mode","PRAGMA synchronous","PRAGMA foreign_keys"]
+        self.db.executescript("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+        expected = b"".join(result(self.db.execute(sql).fetchall(),1) for sql in settings)
+        self.assertEqual(self.invoke("settings"),expected)
+        self.assertEqual((raw(self.path),raw(self.wal)),before)
+        # A missing WAL or a rollback-mode header is never treated as an
+        # implicit request to provision a writable WAL database.
+        path = self.root/"missing.db"
+        path.write_bytes(before[0])
+        self.invoke("settings",path=path,rc=3)
+        self.assertFalse(path.with_suffix(".db-wal").exists())
+        with closing(sqlite3.connect(path,isolation_level=None)) as legacy:
+            self.assertEqual(legacy.execute("PRAGMA journal_mode=DELETE").fetchone(),("delete",))
+        path.with_suffix(".db-wal").write_bytes(b"")
+        legacy = raw(path)
+        self.invoke("settings",path=path,rc=3)
+        self.assertEqual(raw(path),legacy)
+
     def test_publish(self):
         self.check()
         self.assertEqual(self.invoke("get","absent"),b"")

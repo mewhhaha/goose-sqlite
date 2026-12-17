@@ -119,7 +119,16 @@ fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u
     if db <= 0 { exit(3); return; }
     g_storage.control_db = db;
     if !init_control_schema(db) { abort("control catalog"); }
-    if op == "save" || op == "temporary" {
+    if op == "settings" {
+        if sql_prepare(db,"PRAGMA journal_mode=DELETE") != -1
+            || sql_prepare(db,"PRAGMA synchronous=OFF") != -1
+            || sql_prepare(db,"PRAGMA foreign_keys=OFF") != -1
+            || sql_prepare(db,"CREATE TABLE IF NOT EXISTS deployments(x)") != -1
+            || dd_db_exec(db,FLOOR,"") != -1 { abort("unsupported control operation"); }
+        query(db,"PRAGMA journal_mode=WAL");
+        query(db,"PRAGMA synchronous");
+        query(db,"PRAGMA foreign_keys");
+    } else if op == "save" || op == "temporary" {
         let temp = op == "temporary";
         let config = "{\"runtime\":\"scriptw\",\"public\":true,\"bindings\":[]}";
         let ok = ctrl_save_deployment(g_storage,name,source,config,"[]","[]",temp,"etag",temp,4102444800000,id);

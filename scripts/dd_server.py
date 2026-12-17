@@ -16,7 +16,7 @@ def stage(tree, linux, raw):
     link.bind_guest(raw, tree/"sqlite/host.goose")
 
 
-def check(wasm):
+def check(wasm, *, completion=False):
     section, _, types = link.check(wasm, {})
     stream = section(2)
     notify = []
@@ -27,9 +27,11 @@ def check(wasm):
         typ = types[link.unsigned(stream)]
         if name in (b"dd_address",b"dd_copy_in",b"dd_copy_out"):
             raise ValueError("memory primitive still imported")
+        if completion and name == b"dd_completion_fd":
+            raise ValueError("unbound completion descriptor")
         if name == b"dd_notify":
             notify.append((namespace,typ))
-    if notify != [(b"env",(b"",b""))]:
+    if notify != ([] if completion else [(b"env",(b"",b""))]):
         raise ValueError("reassess native DD completion boundary")
     print("Full DD memory64: 22 SQL bindings, zero residual SQL imports. Native launch unverified.")
 
@@ -50,38 +52,30 @@ def direct(work, prepared, goosew, opt):
 
 
 def launch(work, linux, opt):
-    # Linux L37 with this revision of the owner. Use its pinned large
+    # Linux L39 with this revision of the owner. Use its pinned large
     # host linker and verify the failure separately from the raw server.
     sys.path.insert(0,str(linux/"integration"))
     import full_dd
+    import dd
     tree = full_dd.sources(work)
     link.build(tree,opt,work/"dd-sql")
     stage(tree,linux,work/"dd-sql.unlinked.wasm")
-    products = work/"products"
-    products.mkdir()
+    dd.install_completion(tree)
+    products = work/"toolchain/linux"
+    products.mkdir(parents=True)
     for path in (linux/"build").glob("*.tar.gz"):
         (products/path.name).symlink_to(path)
-    # Insert the same lowering between goosew and the actual Linux
-    # linker in the temporary archive only. Keep all host flags and limits.
-    source = (linux/"build.py").read_text()
-    anchor = "        wtime.link_linux_host("
-    if source.count(anchor) != 1:
-        raise ValueError("Linux linker hook changed")
-    driver = linux/"bind_dd.py"
-    driver.write_text(source.replace(anchor, """        import dd_link
-        raw = wasm.with_suffix(".raw.wasm")
-        wasm.rename(raw)
-        dd_link.intrinsics(raw,wasm)
-"""+anchor))
-    p = subprocess.run([sys.executable,"-B",driver,"--large-host",tree/"dd_server.goose"],
+    # Use Linux's actual registration hook, with this owner's lowering.
+    driver = linux/"integration/sql_registration.py"
+    p = subprocess.run([sys.executable,"-B",driver,work,tree],
                        cwd=linux, capture_output=True,timeout=300,
                        env=dict(os.environ,BUILD_OUT=str(products),GOOSE_OPT=opt,GOOSEW_DAEMON="0",
                                 PYTHONPATH=str(link.ROOT/"scripts")))
     wasm = products/"dd_server.wasm"
-    marker = b'"env"::"dd_notify" (FuncType { params: [], results: [] }) is not supported'
+    marker = b'"env"::"gs_mul_add" (FuncType { params: [F64, F64, F64], results: [F64] }) is not supported'
     if not wasm.exists() or not p.returncode or (products/"dd_server.elf").exists() or marker not in p.stderr:
         raise SystemExit(f"full server link changed {p.stderr[-1600:]!r}")
-    check(wasm)
+    check(wasm,completion=True)
     print("::warning::BLOCKED native DD",opt,marker.decode())
 
 

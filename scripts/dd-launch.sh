@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 linux=${1:?usage: scripts/dd-launch.sh /path/to/goose-linux}
-rev=273df6a36e2825b56a779662c2440322003c4df0
+rev=5feeed18802339a221a19d7f07b21a36b209bcb3
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 git -C "$linux" archive "$rev" | tar -xf - -C "$stage"
@@ -13,7 +13,7 @@ git -C "$linux" archive "$rev" | tar -xf - -C "$stage"
 cmp vendor/dd-abi/sql_abi.py "$stage/integration/sql_abi.py"
 cmp vendor/dd-abi/sql_abi.tsv "$stage/integration/sql_abi.tsv"
 # The Linux harness verifies all archive hashes, including cached inputs.
-mkdir -p "$stage/build"
+mkdir -p "$stage/build" out
 dd=toolchain/abc1b96ae7ce0fb84e089784c224b0df8a245bd7c0c85ed899104c989a560f67
 if [[ -f "$dd" ]]; then cp "$dd" "$stage/build/dd.tar.gz"; fi
 for archive in toolchain/linux/*.tar.gz; do
