@@ -970,9 +970,13 @@ Start both engines from the same 141012992-byte stock shard with
 commit an intervening stock update, then reserve five positions for
 four mutations including tombstones and repeated keys. Check both
 tree splits and floor 55 at restart. Repeat with 20 dispersed changes
-above 2^53, another stock writer and 20 neighboring changes ending at
+above 2^53, 62 dispersed updates with 1000-byte values, another stock
+writer and 20 neighboring changes ending at
 the maximum signed 64-bit floor. Refuse the next reservation with an
-unchanged WAL. Compare every rowid, typed column and integrity result
+unchanged WAL. The 20-key updates require 22 frames each. Require 64
+frames for the 62-key update and refuse 63 keys before any WAL change.
+No branch rewrites are necessary for these fixed child ranges.
+Compare every rowid, typed column and integrity result
 after each commit and after both checkpoints. Keep a prior stock reader
 through each sequence. Measure distinct frames, table branches and
 worker VmHWM (under 16 MiB on this fixture). The 34,000-key gate is
@@ -1021,7 +1025,7 @@ The 32 independent shard prefixes must each be scanned once on a cold page. A wa
 
 Both direct profiles require `tests/gate.py dd-tree`. On independently validated stock files above the image policy, a cache or KV edit can grow the table and primary-index roots without changing their catalog page numbers. Keys are local BINARY index payloads through 1002 bytes and positive rowids. Ordered descent retains at most 32 page numbers and ordinals per tree. The writer merges adjacent siblings when a divider and both children fit. It can substitute a predecessor for a deleted interior key, repair an empty child and contract the root. Underfull nonempty pages may remain. Retire pages onto the ordinary SQLite freelist and consume validated trunk entries before extending. No file shrink or auto-vacuum.
 
-The hard 12-distinct-page transaction limit includes changed leaves, ancestors, allocation metadata, the KV revision floor and the last commit-size page one. Unchanged pages consume no frame. Refuse excess work before WAL or SHM directory publication. The same constant bounds exclusive tail recovery. Large batches, rewriting overflow records, malformed or aliased trees, broader schemas, unrestricted depth and unrestricted page allocation remain unsupported. The independently integrity-checked input precondition applies. Only touched paths and the free chain at allocation or retirement are examined.
+The distinct-page limit (64 for KV, 12 for cache) includes changed leaves, ancestors, allocation metadata, the KV revision floor and the last commit-size page one. Unchanged pages consume no frame. Refuse excess work before WAL or SHM directory publication. The corresponding budget bounds exclusive tail recovery. Large batches, rewriting overflow records, malformed or aliased trees, broader schemas, unrestricted depth and unrestricted page allocation remain unsupported. The independently integrity-checked input precondition applies. Only touched paths and the free chain at allocation or retirement are examined.
 
 * TestTree.rowid grows 527 stock cache leaves through the first full rowid root and back. TestTree.index and limit grow three- and four-level primary indexes and collapse after deletion. Check pinned stock visibility, unchanged roots, dbstat accounting, TRUNCATE, reuse and cold integrity.
 * TestTree.kv commits a stock-differential eleven-page write. TestTree.limit admits the twelve-page cache cascade. TestTree.deep_kv admits the thirteen-page KV cascade and verifies the floor after reopen.

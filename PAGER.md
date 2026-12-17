@@ -405,6 +405,12 @@ header. Stage the floor once. The same path serves cache and single KV
 changes. Publishing individual statements would expose intermediate
 floors and repeated-key values.
 
+After rowid redistribution, compare every affected child's page number
+and upper bound against the same parent in the transaction view. If the
+vectors match, preserve the parent bytes. Re-encoding stock cell offsets
+alone consumed 20 extra frames on the populated dispersed workload.
+Repair any changed divider, link or child count through the usual path.
+
 Read the original freelist from pinned pages, track loans and returns,
 reuse retired pages first and clear any superseded staged bytes left on
 free pages. Reserve 24 bytes immediately ahead of each private page.

@@ -82,29 +82,42 @@ class TestScatter(unittest.TestCase):
         shutil.copyfile(path,stock)
         def change(step):
             return [(keys[i*step],bytes([i+1])*3072,0,19-i) for i in range(20)]
+        def dispersed(n):
+            return [(keys[10+500*i],bytes([i+1])*1000,0,n-1-i) for i in range(n)]
+        def refuse(payload):
+            prefix = raw(wal)
+            p = subprocess.run(cmd,cwd=path.parent,input=payload,
+                               env={},capture_output=True,timeout=10)
+            self.assertEqual((p.returncode,p.stdout,p.stderr),(7,b"",b""))
+            self.assertEqual(raw(wal),prefix)
         limit = 2**63-1
         groups = [
-            (1,48,invoices(48),49),
-            (1,1,[(INVOICES[7],b"stock",0,0)],50),
+            # Expected frames of zero route an intervening DD write to stock.
+            (1,48,invoices(48),49,10),
+            (1,1,[(INVOICES[7],b"stock",0,0)],50,0),
             (1,5,[(INVOICES[5],b"",1,4),(INVOICES[7],b"",1,3),
-                  (INVOICES[4],b"next",0,2),(INVOICES[5],b"last",0,0)],55),
-            (2**53+7,20,change(1500),2**53+27),
-            (1,1,[(keys[0],b"s"*3072,0,0)],2**53+28),
-            (limit-20,20,change(1),limit),
+                  (INVOICES[4],b"next",0,2),(INVOICES[5],b"last",0,0)],55,5),
+            (2**53+7,20,change(1500),2**53+27,22),
+            (1,62,dispersed(62),2**53+89,64),
+            (1,1,[(keys[0],b"s"*3072,0,0)],2**53+90,0),
+            (limit-20,20,change(1),limit,22),
         ]
-        for start in (0,3):
-            initial = 1 if not start else 55
+        for initial,sequence in ((1,groups[:3]),(55,groups[3:])):
+            large = initial == 55
             with closing(sqlite3.connect(stock,isolation_level=None)) as ref, \
                  closing(sqlite3.connect(path,isolation_level=None)) as db, \
                  closing(sqlite3.connect(path)) as old:
                 old.execute("BEGIN")
                 before = shape(old)
                 print("base bytes",path.stat().st_size,before,flush=True)
-                for i,(hint,n,ops,floor) in enumerate(groups[start:start+3]):
+                for hint,n,ops,floor,frames in sequence:
+                    if n == 62:
+                        refuse(batch(1,63,dispersed(63)))
+                        self.compare(db,ref)
                     payload = batch(hint,n,ops)
                     expected = self.stock_batch(stock,ref,payload,len(ops))
                     self.assertEqual(expected,field(result([(floor,)],1)))
-                    if i == 1:
+                    if not frames:
                         self.assertEqual(self.stock_batch(path,db,payload,len(ops)),expected)
                     else:
                         prefix = raw(wal)
@@ -117,28 +130,26 @@ class TestScatter(unittest.TestCase):
                         self.assertEqual(len(suffix),STEP*len(set(x for x,y in end)))
                         self.assertTrue(all(y==0 for _,y in end[:-1]))
                         self.assertEqual(end[-1],(1,db.execute("PRAGMA page_count").fetchone()[0]))
-                        self.assertEqual(len(end),((10,5),(42,22))[start//3][i//2])
+                        self.assertEqual(len(end),frames)
                         branches = sum(suffix[j+24]==5 for j in range(0,len(suffix),STEP))
+                        if large:
+                            self.assertEqual(branches,0)
                         print("populated reserved",n,"effective",len(ops),"frames",len(end),
                               "floor",floor,"peak KiB",peak,"table branches",branches,flush=True)
                     self.assertEqual(old.execute(FLOOR).fetchone(),(initial,))
                     self.assertEqual(old.execute("SELECT count(*) FROM worker_kv").fetchone(),
-                                     (34048 if start else 34000,))
+                                     (34048 if large else 34000,))
                     self.compare(db,ref)
-                if not start:
+                if not large:
                     self.assertTrue(all(shape(db)[k]>v for k,v in before.items()))
                 else:
                     # SQLite may promote overflowing arithmetic to REAL.
                     # DD needs an exact signed integer, so reject before publication.
-                    prefix = raw(wal)
-                    p = subprocess.run(cmd,cwd=path.parent,input=batch(1,1,invoices(1)),
-                                       env={},capture_output=True,timeout=10)
-                    self.assertEqual((p.returncode,p.stdout,p.stderr),(7,b"",b""))
-                    self.assertEqual(raw(wal),prefix)
+                    refuse(batch(1,1,invoices(1)))
                 old.rollback()
                 run(root,"checkpoint","x")
                 self.assertEqual(wal.stat().st_size,0)
             self.assertEqual(path.stat().st_size,141029376)
-            self.assertEqual(int(run(root,"init","x").split()[-1]),limit if start else 55)
+            self.assertEqual(int(run(root,"init","x").split()[-1]),limit if large else 55)
             with closing(sqlite3.connect(stock)) as ref, closing(sqlite3.connect(path)) as db:
                 self.compare(db,ref)

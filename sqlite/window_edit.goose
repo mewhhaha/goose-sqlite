@@ -129,6 +129,17 @@ fn balance(w: Window&, loc: Location, record: const u8[:], adding: bool) -> bool
     if !root && lo+children.len < hi {
         for i in (lo+children.len)..hi { if !retire_page(w,list[i].number) { return false; } }
     }
+    // Repacking a stock branch can change cell offsets and unused
+    // bytes even when every child and divider is identical. Preserve
+    // the original (possibly already staged) parent in that case.
+    if !root && children.len == hi-lo {
+        var same = true;
+        for child,i in children {
+            let old = list[lo+i];
+            if child.number != old.number || child.maximum != old.maximum { same = false; break; }
+        }
+        if same { return true; }
+    }
     var node = Node { kind: 5, .. };
     var prior = 0;
     let total = list.len-(hi-lo)+children.len;
