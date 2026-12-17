@@ -1,0 +1,50 @@
+diff --git a/sqlite/live_bootstrap.goose b/sqlite/live_bootstrap.goose
+index 8a67ff9..d43122f 100644
+--- a/sqlite/live_bootstrap.goose
++++ b/sqlite/live_bootstrap.goose
+@@ -31 +31 @@ fn recover_catalog(f: Files&, current: const u8[:], target: sqlite::Target) -> s
+-fn install_catalog(f: Files&, target: sqlite::Target) -> sqlite::Outcome {
++fn install_catalog(f: Files&, target: sqlite::Target, wal_name: const u8[:]) -> sqlite::Outcome {
+@@ -59,2 +58,0 @@ fn install_catalog(f: Files&, target: sqlite::Target) -> sqlite::Outcome {
+-    var name: u8[>..] = [];
+-    sidecar(f,"-wal",name);
+@@ -62 +60 @@ fn install_catalog(f: Files&, target: sqlite::Target) -> sqlite::Outcome {
+-    if linux::open_file(f.dir,name[..],wal,true) != 0 { return sqlite::Outcome.Failed; }
++    if linux::open_file(f.dir,wal_name,wal,true) != 0 { return sqlite::Outcome.Failed; }
+@@ -91 +89 @@ fn catalog_files(f: Files&, path: const u8[:], target: sqlite::Target) -> sqlite
+-    return install_catalog(f,target);
++    return install_catalog(f,target,name[..]);
+diff --git a/sqlite/live_recover.goose b/sqlite/live_recover.goose
+index c3675c1..ef18db4 100644
+--- a/sqlite/live_recover.goose
++++ b/sqlite/live_recover.goose
+@@ -28,5 +28,6 @@ fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], w
+-    var path: u8[>..] = [];
+-    path.append(name);
+-    path.append("-wal");
+-    let opened_log = if write_log { linux::open_file(dir,path[..],r.log) }
+-        else { linux::open_readonly(dir,path[..],r.log) };
++    var path: u8[251] = [0;251];
++    let width = name.len+4;
++    copy_from(path[..name.len],name);
++    copy_from(path[name.len..width],"-wal");
++    let opened_log = if write_log { linux::open_file(dir,path[..width],r.log) }
++        else { linux::open_readonly(dir,path[..width],r.log) };
+@@ -36,5 +37,3 @@ fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], w
+-    path.clear();
+-    path.append(name);
+-    path.append("-shm");
+-    var rc = linux::open_file(dir,path[..],r.shm);
+-    if rc == -2 { rc = linux::open_file(dir,path[..],r.shm,true); }
++    copy_from(path[name.len..width],"-shm");
++    var rc = linux::open_file(dir,path[..width],r.shm);
++    if rc == -2 { rc = linux::open_file(dir,path[..width],r.shm,true); }
+diff --git a/sqlite/live_wal.goose b/sqlite/live_wal.goose
+index f97ddb5..d919601 100644
+--- a/sqlite/live_wal.goose
++++ b/sqlite/live_wal.goose
+@@ -122,3 +122 @@ fn attach_files(r: WalReader&, dir: const linux::Directory&, name: const u8[:],
+-    path.clear();
+-    path.append(name);
+-    path.append("-wal");
++    copy_from(path[name.len..],"-wal");

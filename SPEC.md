@@ -1746,3 +1746,26 @@ balanced blocks and check the complete list, retained reader and
 stock integrity on every copy. Reject a wrong binary or a missing,
 reordered or incomplete trial. Keep these wall samples distinct
 from the separate three-provider CPU and PSS runs.
+
+### Zero-frame sidecar discovery
+
+Run `scripts/dd-sidecars.sh` with each direct profile, the pinned Linux,
+codecs and HTTPS repositories, and the pinned stock DD executable.
+[The comparison](tests/dd_sidecars.py) builds on the ordinary Linux L80
+list workload. Use 32 stock-created shards with 100,000 total keys,
+floor 34, and no WAL frames. Require two distinct starting states per
+provider. Stock SQLite must either close and leave both names absent,
+or keep a transaction open after TRUNCATE with the same database, WAL
+and shared memory inodes, zero WAL bytes, one 32 KiB shared region and
+the same visible floor. Require exact HTTP results and stock SQLite
+3.46.1 integrity on each shard before discarding the copy.
+
+For stock, f729acc and the benchmark-only filename patch, require all
+six provider orders in both states, repeated four times for first and
+warm HTTP, twice for CPU and PSS, once for syscall tracing. Check the
+executable hashes and the exact sequence of opens and syncs on every
+shard. No filtered operations may occur in the four timed warm trace
+requests. The comparison must reject incomplete, reordered or wrongly
+pinned evidence. Trace timings include instrumentation overhead and
+cannot serve as untraced latency. No sidecar may be prepared before
+the fresh first request. A benchmark patch changes no shipped code.
