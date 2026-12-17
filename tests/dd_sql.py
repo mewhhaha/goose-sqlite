@@ -1,6 +1,8 @@
 """Run the statically bound, memory64 DD SQL consumer on disposable stock shards."""
 from contextlib import closing, contextmanager
 from pathlib import Path
+import os
+import signal
 import select
 import sqlite3
 import subprocess
@@ -30,7 +32,7 @@ class TestOwner(Fixture):
 
     @contextmanager
     def paused(self,mode,prefix=()):
-        with subprocess.Popen([*prefix,*CMD,mode,self.path.name],cwd=self.path.parent,
+        with subprocess.Popen([*prefix,*CMD,mode,self.path.name],cwd=self.path.parent,start_new_session=True,
                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
             try:
                 self.ready(p)
@@ -168,6 +170,32 @@ with open(sys.argv[1],"r+b") as f:
                 self.assertGreaterEqual(time.monotonic()-start,4.1)
             self.resume(p,b"-2\n4\n")
         self.assertEqual(state(self.db),self.old)
+
+    def test_publish(self):
+        # Stop at the query's WAL mark acquisition after sampling the header.
+        # Commit a different end before confirm_slot can compare the copies.
+        trace = self.ref.root/"publication.log"
+        prefix = ["strace","-qq","-e","trace=fcntl","-o",trace]
+        with self.paused("contended",prefix) as p:
+            self.resume(p,b"4\n")
+        lines = trace.read_text().splitlines()
+        ordinal = max(i for i,line in enumerate(lines,1)
+                      if "F_RDLCK" in line and any(f"l_start={n}," in line for n in range(124,128)))
+        command = [*prefix,"-e",f"inject=fcntl:signal=SIGSTOP:when={ordinal}"]
+        with self.paused("contended",command) as p:
+            try:
+                p.stdin.write(b"go\n")
+                p.stdin.flush()
+                deadline = time.monotonic()+3
+                while "stopped by SIGSTOP" not in trace.read_text():
+                    self.assertLess(time.monotonic(),deadline,trace.read_text()[-500:])
+                    time.sleep(.002)
+                self.db.execute("UPDATE state_floor SET version=402")
+            finally:
+                os.killpg(p.pid,signal.SIGCONT)
+            self.resume(p,b"402\n")
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        state(self.db)
 
     def test_checkpoint(self):
         trace = self.ref.root/"checkpoint.log"

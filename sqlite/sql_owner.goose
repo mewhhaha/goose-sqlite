@@ -339,8 +339,8 @@ fn statement_pin(c: Connection&) -> pager_linux::Pin {
         if rc != 0 { return if linux::lock_busy(rc) { pager_linux::Pin.Busy } else { pager_linux::Pin.Refused }; }
     }
     let pin = if pager_linux::index_header(c.reader.region,c.reader.header[..]) {
-        pager_linux::pin_slot(c.reader,true)
-    } else { pager_linux::Pin.Refused };
+        pager_linux::pin_slot(c.reader,true,true)
+    } else { pager_linux::changed_header(c.reader,true,false) };
     if startup && linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,2) != 0 {
         close(c.db);
         return pager_linux::Pin.Refused;
@@ -367,11 +367,13 @@ fn read(c: Connection&) -> i64 {
                 return -1;
             }
             if status != pager_linux::Snapshot.Busy { return -1; }
-            if !pager_linux::release_pin(c.reader) {
-                close(c.db);
-                return -1;
-            }
         } else if pin != pager_linux::Pin.Busy { return -1; }
+        // A failed confirmation can hold either an exclusive or a shared
+        // reader byte. Neither may survive into the wait or the next scan.
+        if !pager_linux::release_pin(c.reader) {
+            close(c.db);
+            return -1;
+        }
         if !pager_linux::busy_delay(wait) { return -2; }
     }
     let db, err = sqlite::parse_header(image[..],true,c.target != sqlite::Target.None);

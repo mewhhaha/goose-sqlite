@@ -117,18 +117,37 @@ fn consistent(r: const WalReader&, mx: i64) -> bool {
         && index_header(r.region, check[..]) && check[..] == r.header[..];
 }
 
+// A writer can replace the sampled header before a reader mark is
+// confirmed. Only the persistent owner can retry. Never reclassify a
+// failed lock, unlock, store or downgrade as a concurrent publication.
+fn changed_header(r: const WalReader&, retry: bool, sampled: bool = true) -> Pin {
+    if !retry { return Pin.Refused; }
+    let active = linux::lock_conflict(r.shm,WAL_WRITE,1);
+    if active < 0 { return Pin.Refused; }
+    var current: u8[48] = [0;48];
+    linux::shared_barrier();
+    if index_header(r.region,current[..]) {
+        if !sampled || current[..] != r.header[..] { return Pin.Busy; }
+    } else if active == 1 {
+        // A publication can temporarily split the two copies. Force a
+        // full revalidation on the next attempt under the DD busy budget.
+        return Pin.Busy;
+    }
+    return Pin.Refused;
+}
+
 // Derive every byte address from the owned slot, including the conversion
 // after publishing. Never carry the scan's loop index across a host store.
-fn publish_mark(r: const WalReader&) -> bool {
-    if r.slot < 1 || r.slot > 4 { return false; }
+fn publish_mark(r: const WalReader&, retry: bool) -> Pin {
+    if r.slot < 1 || r.slot > 4 { return Pin.Refused; }
     let mx = binary::u32le(r.header[..], 16);
-    if !consistent(r, mx) { return false; }
+    if !consistent(r, mx) { return changed_header(r,retry); }
     let current = linux::load_acquire(r.region, 100+r.slot*4);
-    if current < 0 || (current > mx && current != 0xffffffff) { return false; }
-    if current != mx && linux::store_release(r.region, 100+r.slot*4, mx) != 0 { return false; }
+    if current < 0 || (current > mx && current != 0xffffffff) { return Pin.Refused; }
+    if current != mx && linux::store_release(r.region, 100+r.slot*4, mx) != 0 { return Pin.Refused; }
     linux::shared_barrier();
     // Same open file description and byte. No unlocked window.
-    return linux::lock_shared(r.shm, WAL_READ+r.slot, 1) == 0;
+    return if linux::lock_shared(r.shm, WAL_READ+r.slot, 1) == 0 { Pin.Pinned } else { Pin.Refused };
 }
 
 fn confirm_slot(r: const WalReader&) -> bool {
@@ -140,11 +159,13 @@ fn confirm_slot(r: const WalReader&) -> bool {
 // First share a current mark. If permitted, try each reader slot once
 // under EXCLUSIVE. Only actual lock conflicts may advance the search.
 // Slot zero protects database-only readers and must never be assigned.
-fn pin_slot(r: WalReader&, allocate: bool) -> Pin {
+fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false) -> Pin {
     let mx: i64 = binary::u32le(r.header[..], 16);
-    if mx > (sqlite::MAX_IMAGE-32) / 4120 || !consistent(r, mx) { return Pin.Refused; }
+    if mx > (sqlite::MAX_IMAGE-32) / 4120 { return Pin.Refused; }
+    if !consistent(r, mx) { return changed_header(r,retry); }
     let backfill = linux::load_acquire(r.region, 96);
-    if backfill < 0 || backfill > mx { return Pin.Refused; }
+    if backfill < 0 { return Pin.Refused; }
+    if backfill > mx { return changed_header(r,retry); }
     // SQLite readers can ignore the entire WAL once every frame has been
     // backfilled. Lock zero prevents a later checkpoint changing the base.
     // Re-read after acquisition because a writer may have reset the WAL.
@@ -155,7 +176,7 @@ fn pin_slot(r: WalReader&, allocate: bool) -> Pin {
         r.slot = 0;
         linux::shared_barrier();
         if linux::load_acquire(r.region, 96) != mx || linux::load_acquire(r.region, 100) != 0
-            || linux::load_acquire(r.region, 128) != mx || !consistent(r, mx) { return Pin.Refused; }
+            || linux::load_acquire(r.region, 128) != mx || !consistent(r, mx) { return changed_header(r,retry); }
         return Pin.Pinned;
     }
     var busy = false;
@@ -164,7 +185,8 @@ fn pin_slot(r: WalReader&, allocate: bool) -> Pin {
         for i in 1..5 {
             let offset = 100+i*4;
             let mark = linux::load_acquire(r.region, offset);
-            if mark < 0 || (mark > mx && mark != 0xffffffff) { return Pin.Refused; }
+            if mark < 0 { return Pin.Refused; }
+            if mark > mx && mark != 0xffffffff { return changed_header(r,retry); }
             let assign = mark != mx;
             if assign && pass == 0 { continue; }
             let rc = if assign { linux::lock_exclusive(r.shm, WAL_READ+i, 1) }
@@ -172,8 +194,11 @@ fn pin_slot(r: WalReader&, allocate: bool) -> Pin {
             if linux::lock_busy(rc) { busy = true; continue; }
             if rc != 0 { return Pin.Refused; }
             r.slot = i;
-            if assign && !publish_mark(r) { return Pin.Refused; }
-            if !confirm_slot(r) { return Pin.Refused; }
+            if assign {
+                let result = publish_mark(r,retry);
+                if result != Pin.Pinned { return result; }
+            }
+            if !confirm_slot(r) { return changed_header(r,retry); }
             return Pin.Pinned;
         }
     }
