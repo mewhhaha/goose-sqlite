@@ -130,11 +130,11 @@ fn copy_lookup(r: const WalReader&, region: const u8[:], start: i64, stop: i64) 
     return true;
 }
 
-// Only a provisioning owner may discard an unfinished control transaction.
+// Only a provisioning owner may discard an unfinished append.
 // The recovered image must already have a valid complete catalog. Require a
 // strict scan through every full frame, including the uncommitted suffix.
 // A checksum failure, stale generation or unsupported shape needs review.
-fn control_tail(log: const u8[:], pages: i64, mx: i64) -> bool {
+fn unfinished_append(log: const u8[:], pages: i64, mx: i64, target: sqlite::Target) -> bool {
     var end = sqlite::WalBoundary {};
     if sqlite::scan_wal(log,end).len != 0 || end.width != sqlite::PAGE_SIZE
         || end.commit != mx || end.tail >= sqlite::FRAME_SIZE { return false; }
@@ -151,7 +151,13 @@ fn control_tail(log: const u8[:], pages: i64, mx: i64) -> bool {
         }
         let n: i64 = binary::u32be(frame,0);
         if n < 1 || n > sqlite::MAX_SHARD_PAGES || n > extent+1
-            || seen[n-1] != 0 || (n >= 6 && n <= 8) { return false; }
+            || seen[n-1] != 0 { return false; }
+        if target == sqlite::Target.Control && n >= 6 && n <= 8 { return false; }
+        // Mutable transactions start on the KV floor or cache table.
+        // A Memory transaction may share the floor, but never grant
+        // recovery over frames for unrelated state tables.
+        if target != sqlite::Target.Control && i == 0 && n != 2 { return false; }
+        if target == sqlite::Target.Shard && n >= 5 && n <= 12 { return false; }
         seen[n-1] = 1;
         extent = max(extent,n);
         // Only the final, incomplete page-one frame may name a commit.
@@ -172,13 +178,13 @@ fn resume_catalog(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..
     let db,ok = sqlite::catalog_base(image[..],target);
     if !ok || db.pages == 0 { return false; }
     let complete = db.pages >= sqlite::root_count(target);
-    if log.len == 0 || (complete && target != sqlite::Target.Control) { return true; }
+    if log.len == 0 { return true; }
     let mx: i64 = binary::u32le(region[..],16);
     let keep = if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE };
     if log.len == keep { return true; }
     // recover_index already validated any partial generation header.
     if complete {
-        if log.len > 32 && !control_tail(log[..],db.pages,mx) { return false; }
+        if log.len > 32 && !unfinished_append(log[..],db.pages,mx,target) { return false; }
     } else if log.len >= 32 {
         let start = max(32,keep);
         var frames: u8[>..] = [];
