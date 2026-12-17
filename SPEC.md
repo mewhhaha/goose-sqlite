@@ -1769,3 +1769,15 @@ requests. The comparison must reject incomplete, reordered or wrongly
 pinned evidence. Trace timings include instrumentation overhead and
 cannot serve as untraced latency. No sidecar may be prepared before
 the fresh first request. A benchmark patch changes no shipped code.
+
+Repeat the 24 HTTP starts per cell with `DD_SIDECAR_REPEAT=1` to
+reverse provider and sidecar order within each trial. Generate a new
+stock seed. Keep the primary and repeat distributions separate. The
+repeat rechecks every response and stock database. It has no CPU
+or trace phase. Reject an unexpected phase or a missing repeat.
+
+Run `/usr/bin/python3 -B tests/dd_sidecars.py --archive` to verify
+the four [sidecar recordings](SIDECARS.md) against their respective
+profiles, schedules and binary pins. The filename patch is excluded
+from ordinary builds. Do not infer one-frame performance from a
+zero-byte WAL with live shared memory.

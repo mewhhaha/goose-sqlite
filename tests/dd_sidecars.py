@@ -65,13 +65,17 @@ def fresh(db,frames):
         yield
 
 
-def schedule():
+def schedule(repeat=False):
     block=list(permutations(TAGS))
     for phase,reps in (("wall",4),("cpu",2),("trace",1)):
+        if repeat and phase!="wall":
+            break
         for t,order in enumerate((block+block[::-1])*2):
             if t>=len(block)*reps:
                 break
-            for setup in SETUPS[::1 if t%2==0 else -1]:
+            if repeat:
+                order=order[::-1]
+            for setup in SETUPS[::1 if t%2==int(repeat) else -1]:
                 for tag in order:
                     yield phase,t,setup,tag
 
@@ -148,19 +152,19 @@ def trace(args,tag,setup):
     return [clock.ticks[1]-clock.ticks[0],*durations(first,tag,setup)]
 
 
-def measure(profile,executables):
+def measure(profile,executables,repeat=False):
     import dd_matched
     import dd_list_tasks
     import read_cost as io
     from dd_boot_cost import footprint
     pins=tuple(sha256(exe.read_bytes()).hexdigest() for exe in executables)
     assert pins==(STOCK,*PINS[profile]) and io.STOCK==STOCK and sqlite3.sqlite_version=="3.46.1"
-    print("SIDE",profile,*pins,flush=True)
+    print("SIDE","repeat-"+profile if repeat else profile,*pins,flush=True)
     providers=dict(zip(TAGS,executables,strict=True))
     with TemporaryDirectory() as tmp:
         root=Path(tmp)
         files=io.prepare(root,providers["stock"],"list",100000)
-        for phase,t,setup,tag in schedule():
+        for phase,t,setup,tag in schedule(repeat):
             exe=providers[tag]
             args=(root,exe,tag=="stock","list",100000,files,0)
             with patch.object(io,"pinned",fresh if setup=="fresh" else existing):
@@ -191,12 +195,15 @@ def totals(values,tag,setup):
     return [*by_kind.values(),sum(by_kind[k] for k in BUCKETS if k.endswith("_sync"))]
 
 
-def report(path):
+def report(path,expected_profile=None):
     head,*rows=path.read_text().splitlines()
     magic,profile,*hashes=head.split()
+    assert expected_profile is None or profile==expected_profile
+    repeat=profile.startswith("repeat-")
+    profile=profile.removeprefix("repeat-")
     assert magic=="SIDE" and hashes==[STOCK,*PINS[profile]]
     runs={}
-    for expected,line in zip(schedule(),rows,strict=True):
+    for expected,line in zip(schedule(repeat),rows,strict=True):
         token,phase,t,setup,tag,*raw=line.split()
         assert token=="SIDE" and (phase,int(t),setup,tag)==expected
         data=list(map(int,raw))
@@ -210,10 +217,14 @@ def report(path):
         else:
             assert len(data)==32 and min(data)>0
         runs.setdefault((phase,setup,tag),[]).append(data)
-    print(profile,"first p50,p95 then warm p50,p95 in ms, first group PSS MiB")
+    print(profile,"first p50,p95 then warm p50,p95 in ms",
+          "(reversed repeat)" if repeat else "then CPU and first group PSS MiB")
     for setup in SETUPS:
         for tag in TAGS:
             wall=runs["wall",setup,tag]
+            if repeat:
+                print(setup,tag,"|",times(wall))
+                continue
             cpu=runs["cpu",setup,tag]
             print(setup,tag,"|",times(wall),"|",times([row[2::3] for row in cpu]),
                   "|",round(median(r[0] for r in cpu)/1024,2))
@@ -224,12 +235,17 @@ def report(path):
             delta=[a[0]-b[0] for a,b in zip(before[part],after[part],strict=True)]
             print("block",setup,trial//12+1,"wins",sum(x>0 for x in delta),
                   "paired ms",round(median(delta)/1e6,3))
-    print("trace ms elapsed",*BUCKETS,"all_sync")
+    if repeat:
+        return
+    print("trace ms elapsed",*BUCKETS,"all_sync","all_create")
     for setup in SETUPS:
         for tag in TAGS:
             group=runs["trace",setup,tag]
             for label,vals in (("median",group),("slowest",[max(group)])):
-                print("trace",setup,tag,label,*(f"{median(col)/1000:.3f}" for col in zip(*vals)))
+                combined=[row[1+BUCKETS.index("wal_create")]+row[1+BUCKETS.index("shm_create")]
+                          for row in vals]
+                print("trace",setup,tag,label,*(f"{median(col)/1000:.3f}" for col in zip(*vals)),
+                      f"{median(combined)/1000:.3f}")
     print("first diagnostics ms elapsed cpu delay")
     for setup in SETUPS:
         for tag in TAGS:
@@ -240,9 +256,18 @@ def report(path):
 if __name__=="__main__":
     if not __debug__:
         raise SystemExit("Assertions required")
-    if len(sys.argv)==2:
+    repeat=sys.argv[1:2]==["--repeat"]
+    if repeat:
+        del sys.argv[1]
+    if not repeat and sys.argv[1:]==["--archive"]:
+        root=Path(__file__).resolve().parents[1]/"benchmarks/dd-reads"
+        for prefix in ("","repeat-"):
+            for profile in PINS:
+                key=prefix+profile
+                report(root/f"f729acc-sidecars-{key}.dat",key)
+    elif not repeat and len(sys.argv)==2:
         report(Path(sys.argv[1]))
     elif len(sys.argv)==5:
-        measure(sys.argv[1],list(map(Path,sys.argv[2:])))
+        measure(sys.argv[1],list(map(Path,sys.argv[2:])),repeat)
     else:
-        raise SystemExit("Supply saved SIDE rows or profile, stock, before and candidate")
+        raise SystemExit("Supply --archive, saved SIDE rows or [--repeat] profile stock before candidate")

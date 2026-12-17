@@ -11,6 +11,11 @@ case "$1" in
     fast) export GOOSE_OPT=-O0 ;;
     *) exit 2 ;;
 esac
+case "${DD_SIDECAR_REPEAT:-0}" in
+    0) options=() ;;
+    1) options=(--repeat) ;;
+    *) exit 2 ;;
+esac
 export GOOSEW_DAEMON=0
 linux=$(realpath "$2")
 codecs=$(realpath "$3")
@@ -53,4 +58,4 @@ export PYTHONPATH="$stage/integration"
 for name in before candidate;do
     /usr/bin/python3 -Bu "$root/tests/dd_sidecar_build.py" "$src" "${!name}" "$codecs" "$https" "$stage/$name.elf"
 done
-/usr/bin/python3 -Bu "$root/tests/dd_sidecars.py" "$1" "$stock" "$stage/before.elf" "$stage/candidate.elf"
+/usr/bin/python3 -Bu "$root/tests/dd_sidecars.py" "${options[@]}" "$1" "$stock" "$stage/before.elf" "$stage/candidate.elf"

@@ -21,6 +21,12 @@ The cold median improvement held in 18 of 20 release repeat pairs.
 Fast zero-frame and release one-frame repeat cold p95 still regressed.
 Both profiles retain the original full WAL directory for ordinary calls.
 
+The [zero-frame sidecar study](SIDECARS.md) kept `f729acc` behavior.
+With fresh sidecars, the ordinary release build took 76.59 ms at
+first p50 versus 58.77 ms for stock. Warm p50 was 4.49 versus
+9.03 ms. Reusing filenames left 96 required syncs per cold list
+and did not improve latency consistently across both profiles.
+
 ### Earlier experiments
 
 The [mapped WAL lookup](MAPPED_LOOKUP.md) at `a3d5210` reduced
