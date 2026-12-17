@@ -368,6 +368,12 @@ fn main() {
             let _ = ddsql::publish(ddsql::pool[i],ddsql::writes[i],monitor);
             abort("missed recycle cut");
         }
+        if argv[3].len > 6 && argv[3][..6] == "watch-" {
+            var watch = ResetCut { stop: argv[3][6..], .. };
+            pause();
+            let _ = ddsql::attempt_reset(ddsql::pool[ddsql::owner(db)],watch);
+            abort("missed repair cut");
+        }
         var hook = ResetCut { stop: argv[3], .. };
         let _ = ddsql::attempt_reset(ddsql::pool[ddsql::owner(db)],hook);
         abort("missed reset cut");

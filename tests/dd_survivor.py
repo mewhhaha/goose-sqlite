@@ -172,3 +172,94 @@ class TestSurvivor(Observed):
                     step("checkpoint")
                     step("evidence",12)
                 self.assertEqual(state(db),self.old)
+
+    def test_split(self):
+        for mode in ("append","TRUNCATE","FULL"):
+            edges=["finalhalf48","finalcopy48","finalhalf0"]
+            if mode=="FULL":
+                edges+=["half48","copy48","counters0","half0"]
+            for edge in edges:
+                with self.subTest(mode=mode,edge=edge):
+                    expected,base=self.stock_live(mode,edge)
+                    self.assertEqual(expected,self.new if edge.startswith("final") else self.old)
+                    for attach in (True,False):
+                        with self.live("split"+str(attach)+mode+edge,mode) as db, self.owner() as (step,_):
+                            step("floor",12)
+                            self.kill(edge)
+                            before=raw(self.shm)
+                            self.assertNotEqual(before[:48],before[48:96])
+                            files=raw(self.path),raw(self.wal)
+                            self.assertEqual(recover(*files),expected)
+                            # No stock read until after DD repairs both copies.
+                            step("evidence",-1)
+                            if attach:
+                                with self.owner() as (other,_):
+                                    other("floor",expected["state_floor"][0][2])
+                                    after=raw(self.shm)
+                                    self.assertEqual(after[:48],after[48:96])
+                                    self.assertEqual((raw(self.path),raw(self.wal)),files)
+                                    self.assertEqual(state(db),expected)
+                            step("checkpoint")
+                            self.assertEqual((raw(self.path),raw(self.wal)),(base,b""))
+                            self.assertEqual(state(db),expected)
+                            step("evidence",expected["state_floor"][0][2])
+
+    def test_locked(self):
+        with self.live("blocked","append") as db, self.owner() as (step,_), process(self.path) as reader:
+            self.assertEqual(reader("pin"),12)
+            self.kill("finalhalf48")
+            files=raw(self.path),raw(self.wal),raw(self.shm)
+            step("checkpoint",-2)
+            self.assertEqual((raw(self.path),raw(self.wal),raw(self.shm)),files)
+            self.assertEqual(reader("read"),12)
+            reader("release")
+            step("checkpoint")
+            self.assertEqual(reader("read"),17)
+            self.assertEqual(state(db),self.new)
+
+    def test_split_damage(self):
+        for i in (0,1,2):
+            with self.subTest(i=i), self.live("torn"+str(i),"append") as db, self.owner() as (step,_):
+                self.kill("finalcopy48")
+                path,offset=[(self.wal,-1),(self.shm,136),(self.shm,40)][i]
+                original=raw(path)
+                data=bytearray(original)
+                data[offset]^=1
+                if i==2:
+                    data[offset+48]^=1
+                # Change the disposable WAL/SHM from a helper process so
+                # closing a second fd cannot release SQLite's process locks.
+                def write(blob):
+                    subprocess.run(["dd","of="+str(path),"conv=notrunc","status=none"],
+                                   input=blob,check=True,timeout=5)
+                write(data)
+                files=raw(self.path),raw(self.wal),raw(self.shm)
+                step("checkpoint",-1)
+                self.assertEqual((raw(self.path),raw(self.wal),raw(self.shm)),files)
+                write(original)
+                step("checkpoint")
+                self.assertEqual(state(db),self.new)
+
+    def test_repair_exit(self):
+        for first,second in (("finalhalf48","repair0"),("finalhalf48","half48"),
+                             ("finalcopy48","half0"),("finalhalf0","half0")):
+            label=first+second
+            with self.subTest(label=label), self.live(label,"append") as db, self.owner() as (step,_):
+                step("floor",12)
+                with subprocess.Popen([*CMD,"disposable-cut",self.path.name,"watch-"+second],
+                        cwd=self.path.parent,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+                    try:
+                        self.ready(p)
+                        self.kill(first)
+                        before=raw(self.path),raw(self.wal)
+                        p.stdin.write(b"go\n")
+                        p.stdin.flush()
+                        self.ready(p)
+                    finally:
+                        p.kill()
+                        p.communicate(timeout=5)
+                        self.assertEqual(p.returncode,-signal.SIGKILL)
+                self.assertEqual((raw(self.path),raw(self.wal)),before)
+                step("checkpoint")
+                self.assertEqual(state(db),self.new)
+                step("evidence",17)

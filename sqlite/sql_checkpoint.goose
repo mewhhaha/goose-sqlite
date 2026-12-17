@@ -41,6 +41,13 @@ fn names_match(c: const Connection&) -> bool {
 // Never wait for one lock while holding another. Take all WAL readers
 // before backfill. This intentionally forgoes partial progress on BUSY.
 fn attempt_reset<S>(c: Connection&, hook: S&) -> sqlite::Outcome {
+    if !pager_linux::index_header(c.reader.region,c.reader.header[..]) {
+        if (c.target != sqlite::Target.None && c.target != sqlite::Target.Shard) || !names_match(c) {
+            return sqlite::Outcome.Rejected;
+        }
+        let repair = pager_linux::recover_split(c.reader,hook);
+        if repair != sqlite::Outcome.Recovered { return repair; }
+    }
     let control = linux::lock_exclusive(c.reader.shm,pager_linux::WAL_WRITE,3);
     if control != 0 { return pager_linux::lock_status(control); }
     var result = sqlite::Outcome.Rejected;

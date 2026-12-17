@@ -55,16 +55,25 @@ fn end_read(r: WalReader&) -> bool {
 
 // Stock SQLite publishes copy two, a barrier, then copy one. Read in
 // reverse order. The index is native-endian on the pinned Linux x64 target.
-fn index_header(region: const linux::Region&, buf: u8[:]) -> bool {
+fn header_copy(region: const linux::Region&, offset: i64, buf: u8[:]) -> bool {
     for i in 12 {
-        let word = linux::load_acquire(region, i*4);
+        let word = linux::load_acquire(region, offset+i*4);
         if word < 0 { return false; }
         for j in 4 { buf[i*4+j] = (word >> (8*j)) as! u8; }
     }
+    return true;
+}
+
+fn index_header(region: const linux::Region&, buf: u8[:]) -> bool {
+    if !header_copy(region,0,buf) { return false; }
     linux::shared_barrier();
     for i in 12 {
         if linux::load_acquire(region, 48+i*4) != binary::u32le(buf, i*4) { return false; }
     }
+    return valid_header(buf);
+}
+
+fn valid_header(buf: const u8[:]) -> bool {
     var sum = sqlite::WalSum { big: false, .. };
     sqlite::accumulate(sum, buf[..40]);
     // A fresh stock index on a reopened database can have no geometry
@@ -80,6 +89,10 @@ fn index_header(region: const linux::Region&, buf: u8[:]) -> bool {
 }
 
 fn attach_live(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool, writer: bool, backfill: bool) -> bool {
+    return attach_files(r,dir,name,allocate,writer,backfill) && index_header(r.region,r.header[..]);
+}
+
+fn attach_files(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool, writer: bool, backfill: bool) -> bool {
     // Require an existing DMS owner before attaching and after taking our
     // shared lock. A detached index may need stock crash recovery.
     var path: u8[>..] = [];
@@ -102,9 +115,7 @@ fn attach_live(r: WalReader&, dir: const linux::Directory&, name: const u8[:], a
     path.append("-wal");
     let opened_log = if writer { linux::open_file(dir, path[..], r.log) }
         else { linux::open_readonly(dir, path[..], r.log) };
-    if opened_log != 0
-        || !index_header(r.region, r.header[..]) { return false; }
-    return true;
+    return opened_log == 0;
 }
 
 enum Pin { Pinned, Busy, Refused }

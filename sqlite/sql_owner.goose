@@ -92,10 +92,17 @@ fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const 
     let backfill = writable && allow_checkpoints;
     var wait = pager_linux::BusyWait {};
     loop {
-        if pager_linux::attach_live(r, dir, path, true, writable, backfill) {
+        if pager_linux::attach_files(r, dir, path, true, writable, backfill) {
             r.may_backfill = backfill;
-            return pager_linux::journal_absent(dir,path) && pager_linux::separate_files(r.db,r.log)
-                && pager_linux::separate_files(r.db,r.shm) && pager_linux::separate_files(r.log,r.shm);
+            if !pager_linux::journal_absent(dir,path) || !pager_linux::separate_files(r.db,r.log)
+                || !pager_linux::separate_files(r.db,r.shm) || !pager_linux::separate_files(r.log,r.shm) { return false; }
+            if pager_linux::index_header(r.region,r.header[..]) { return true; }
+            if backfill && (target == sqlite::Target.None || target == sqlite::Target.Shard) {
+                var repair = Recovery {};
+                let status = pager_linux::recover_split(r,repair);
+                if status == sqlite::Outcome.Recovered { return true; }
+                if status != sqlite::Outcome.Busy { return false; }
+            }
         }
         if !pager_linux::end_read(r) { return false; }
         var hook = Recovery {};

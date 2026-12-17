@@ -224,3 +224,96 @@ fn recognized_suffix(w: Window&, header: const u8[:], length: i64) -> bool {
     }
     return true;
 }
+
+// A split pair is different from a valid pair with an unpublished tail.
+// No shared reader is entitled to use a half-published header. Require
+// all eight SQLite locks in one nonblocking operation and resample.
+fn recover_split<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
+    if !r.may_backfill || r.pinned || r.slot >= 0 { return sqlite::Outcome.Rejected; }
+    let control = linux::lock_exclusive(r.shm,WAL_WRITE,8);
+    if control != 0 { return lock_status(control); }
+    var status = sqlite::Outcome.Recovered;
+    if !index_header(r.region,r.header[..]) {
+        status = repair_locked(r,observer);
+    }
+    if linux::unlock(r.shm,WAL_WRITE,8) != 0 { return sqlite::Outcome.Uncertain; }
+    return status;
+}
+
+fn torn_copy(part: const u8[:], before: const u8[:], after: const u8[:]) -> bool {
+    for i in 1..13 {
+        if part[..4*i] == after[..4*i] && part[4*i..] == before[4*i..] { return true; }
+    }
+    return false;
+}
+
+// Determine iChange from a sealed copy. A reset may leave a valid
+// zero-end copy while the WAL still contains the entire backfilled log.
+// Restore the prior end in this case, as stock recovery does.
+fn select_header(r: WalReader&, w: Window&, a: const u8[:], b: const u8[:]) -> bool {
+    let final = w.region[..48];
+    if valid_header(b) && b[12..40] == final[12..40] {
+        copy_from(r.header[..],b);
+        return true;
+    }
+    if valid_header(a) && a[12..40] == final[12..40] {
+        if !verify_base(w,w.mx) || w.size != w.pages*4096 { return false; }
+        copy_from(r.header[..],a);
+        return true;
+    }
+    if valid_header(b) && binary::u32le(b,16) == 0 && b[20..32] == final[20..32]
+        && binary::u32be(b,32) == ((binary::u32be(final,32) as i64)+1)%4294967296 {
+        if !verify_base(w,w.mx) || w.size != w.pages*4096 { return false; }
+        copy_from(r.header[..],final);
+        copy_from(r.header[8..12],b[8..12]);
+        sqlite::seal_header(r.header[..]);
+        return torn_copy(a,r.header[..],b);
+    }
+    // Copy two was interrupted during append. Prove a single DD
+    // transition from the still-valid first copy to the scanned end.
+    if !valid_header(a) { return false; }
+    let old: i64 = binary::u32le(a,16);
+    var prev = Window { db: r.db, wal: r.log, .. };
+    if old >= w.mx || !scan_window(prev,old,a)
+        || !recognized_suffix(prev,a,32+w.mx*sqlite::FRAME_SIZE) { return false; }
+    copy_from(r.header[..],final);
+    let change: i64 = binary::u32le(a,8);
+    sqlite::native32(r.header[..],8,change+1);
+    sqlite::seal_header(r.header[..]);
+    return torn_copy(b,a,r.header[..]);
+}
+
+fn repair_locked<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
+    var a: u8[48] = [0;48];
+    var b: u8[48] = [0;48];
+    var info = linux::FileStat {};
+    if !header_copy(r.region,0,a[..]) || !header_copy(r.region,48,b[..]) || a[..] == b[..]
+        || (!valid_header(a[..]) && !valid_header(b[..])) || linux::stat(r.log,info) != 0 {
+        return sqlite::Outcome.Rejected;
+    }
+    let length = generation_extent(r.log,info.size);
+    if length <= 32 || length > sqlite::LIVE_WAL_LIMIT || (length-32)%sqlite::FRAME_SIZE != 0 {
+        return sqlite::Outcome.Rejected;
+    }
+    let mx = (length-32)/sqlite::FRAME_SIZE;
+    let prior = linux::load_acquire(r.region,96);
+    let attempted = linux::load_acquire(r.region,128);
+    var w = Window { db: r.db, wal: r.log, .. };
+    if prior < 0 || attempted < prior || attempted > mx || !scan_window(w,mx,"")
+        || !window_catalog(w,sqlite::Target.Shard) || !admit_memory(w) || window_floor(w) < 0
+        || !verify_base(w,prior) || !map_index(r,w.region.len,false,observer)
+        || !lookup_matches(r,w.region[..]) || !select_header(r,w,a[..],b[..]) {
+        return sqlite::Outcome.Rejected;
+    }
+    for i in 1..5 {
+        let mark = linux::load_acquire(r.region,100+4*i);
+        if mark < 0 || (mark > mx && mark != 0xffffffff) { return sqlite::Outcome.Rejected; }
+    }
+    if linux::sync(r.log) != 0 { return sqlite::Outcome.Failed; }
+    observer.phase("repair",0);
+    // Preserve a valid witness if interrupted while restoring a restart.
+    let first = if valid_header(a[..]) { 48 } else { 0 };
+    if !publish_header(r,r.header[..],first,observer) || !publish_header(r,r.header[..],48-first,observer)
+        || !consistent(r,mx) { return sqlite::Outcome.Uncertain; }
+    return sqlite::Outcome.Recovered;
+}
