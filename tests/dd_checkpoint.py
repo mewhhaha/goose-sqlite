@@ -238,6 +238,9 @@ class TestCheckpoint(Observed):
         rng = random.Random(8801)
         with self.owner() as (goose,_), closing(sqlite3.connect(self.path,isolation_level=None,timeout=0)) as db:
             self.assertEqual(state(db),self.old)
+            # The first seeded action is stock TRUNCATE with no busy wait.
+            # Finish the concurrent open and its PRAGMA read pins first.
+            goose("floor",self.old["state_floor"][0][2])
             for _ in range(30):
                 action = rng.randrange(5)
                 if action == 0:

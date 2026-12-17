@@ -52,7 +52,7 @@ struct Connection {
 }
 
 const LIMIT: i64 = 34;
-var pool: Connection[34] = [Connection {}; 34];
+var pool: Connection[>..] = [];
 var serial: i64 = 0;
 // Explicit embedding policy for future opens. Read-only by default.
 var allow_writes: bool = false;
@@ -68,13 +68,13 @@ fn issue() -> i64 {
 
 fn owner(id: i64) -> i64 {
     if id <= 0 { return -1; }
-    for i in LIMIT { if pool[i].db == id { return i; } }
+    for i in pool.len { if pool[i].db == id { return i; } }
     return -1;
 }
 
 fn borrower(id: i64) -> i64 {
     if id <= 0 { return -1; }
-    for i in LIMIT { if pool[i].stmt == id { return i; } }
+    for i in pool.len { if pool[i].stmt == id { return i; } }
     return -1;
 }
 
@@ -114,7 +114,14 @@ fn open(request: const u8[:]) -> i64 {
     let target = requested_catalog(request);
     let path = if target == sqlite::Target.Shard { request[6..] } else { request };
     if path.len > 247 || !linux::leaf(path) { return -1; }
+    // Start workers before the first open. Keep empty executors small,
+    // then allocate the connection, write arena and projection together.
     for i in LIMIT {
+        if i == pool.len {
+            pool.push(Connection {});
+            writes.push(Pending {});
+            results.push(Projection {});
+        }
         if pool[i].db != 0 { continue; }
         let provision = target != sqlite::Target.None;
         pool[i] = Connection { slot: i, writable: allow_writes, target: target, .. };

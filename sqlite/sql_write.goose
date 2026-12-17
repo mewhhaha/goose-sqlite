@@ -33,7 +33,7 @@ struct Pending {
     data: u8[65536] = [0;65536],
 }
 
-var writes: Pending[34] = [Pending {};34];
+var writes: Pending[>..] = [];
 
 fn discard(tx: Pending&) {
     for i in tx.used { tx.data[i] = 0; }

@@ -98,10 +98,12 @@ fn errors(db: i64) {
 }
 
 fn capacity(path: const u8[:]) {
+    assert(ddsql::pool.len == 0 && ddsql::writes.len == 0 && ddsql::results.len == 0);
     var ids: i64[34] = [0;34];
     for i in ids.len {
         let id = sql_open(path);
         if id <= 0 { abort("early limit"); }
+        assert(ddsql::pool.len == i+1 && ddsql::writes.len == i+1 && ddsql::results.len == i+1);
         ids[i] = id;
     }
     if sql_open(path) != -1 { abort("missing limit"); }

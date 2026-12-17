@@ -52,7 +52,7 @@ struct Projection {
     data: u8[8192] = [0;8192],
 }
 
-var results: Projection[34] = [Projection {};34];
+var results: Projection[>..] = [];
 
 fn projection_width(p: Plan) -> i64 {
     if p == Plan.CacheRead { return 5; }
