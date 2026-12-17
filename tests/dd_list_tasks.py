@@ -36,8 +36,13 @@ def counters(pid):
     return tasks
 
 
-def profile(root,exe,tag,files,trial,frames=33,memory=None):
+def profile(root,exe,tag,files,trial,frames=33,memory=None,mode="list",size=100000,process_cpu=None):
     processes=[]
+    def sample(pid):
+        if process_cpu is None:
+            return counters(pid)
+        return {k:(process_cpu(k),) for k in group(pid)}
+
     class Server(io.subprocess.Popen):
         def __init__(self,*args,**kwargs):
             super().__init__(*args,**kwargs)
@@ -55,14 +60,23 @@ def profile(root,exe,tag,files,trial,frames=33,memory=None):
             if self.start is None:
                 if memory and not self.times:
                     memory(pid,"health")
-                self.before=counters(pid)
+                self.before=sample(pid)
                 self.start=clock.perf_counter_ns()
                 return self.start
             end=clock.perf_counter_ns()
-            after=counters(pid)
+            after=sample(pid)
             if memory and len(self.times) in (0,31):
                 memory(pid,"first" if not self.times else "last")
             common=self.before.keys() & after.keys()
+            if process_cpu is not None:
+                # Memory requests can launch a persistent guest process.
+                # Charge its entire CPU since birth. Losing a process would
+                # leave an unobservable interval and invalidates this run.
+                assert self.before.keys() <= after.keys()
+                self.times.append((end-self.start,sum(v[0] for v in after.values())
+                                   -sum(v[0] for v in self.before.values()),len(after)))
+                self.start=None
+                return end
             changes=[tuple(a-b for a,b in zip(after[t],self.before[t])) for t in common]
             assert common and min(map(min,changes))>=0
             self.times.append((end-self.start,*map(sum,zip(*changes)),len(common),
@@ -73,7 +87,7 @@ def profile(root,exe,tag,files,trial,frames=33,memory=None):
     clock=io.time
     monitor=Clock()
     with patch.object(io.subprocess,'Popen',Server),patch.object(io,'time',monitor):
-        status,_,_=io.run(root,exe,tag=="stock","list",100000,files,frames,None,31,False)
+        status,_,_=io.run(root,exe,tag=="stock",mode,size,files,frames,None,31,False)
     assert status==200 and len(monitor.times)==32
     if memory:
         return monitor.times
