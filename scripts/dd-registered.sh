@@ -11,8 +11,8 @@ if [[ ${1:-} == --composed ]]; then
     shift
     [[ $# == 3 && $2 == --https ]] || { echo "composed gate requires codecs and HTTPS checkouts" >&2; exit 2; }
     selector=dd_composed
-    pin=8b5e17f763f1023e53dd569e27cb7316a064d395
-    mode=(--persist --require-rollback)
+    pin=2e6084b41c638944f69b9021bc09fec5c42e05e9
+    mode=(--persist)
 fi
 if [[ $selector == dd_registered && ${1:-} == --check-blocker ]]; then mode=(--check-blocker); shift; fi
 if (( $# > 1 )) && [[ $# != 3 || $2 != --https ]]; then exit 2; fi

@@ -10,7 +10,7 @@ def install(tree, server):
     scheduler = (server/"dd_scheduler.goose").read_text()
     query = section(scheduler, '"SELECT value FROM worker_kv WHERE', '", p);')
     storage = (server/"dd_storage.goose").read_text()
-    # Use L58's actual socket and dispatch selector. Reuse the full
+    # Use L59's actual socket and dispatch selector. Reuse the full
     # scheduler, connection table, request compiler and encoding service
     # already linked into this server instead of embedding probe copies.
     selected = socket_dispatch.select(server,storage,query,"","")

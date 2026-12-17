@@ -1,4 +1,4 @@
-"""Install the persistent callback gate in an unpacked L58 integration."""
+"""Install the persistent callback gate in an unpacked L59 integration."""
 from pathlib import Path
 import sys
 
@@ -24,12 +24,42 @@ def configure(root):
     # assertions intact. Supply the real admission launcher for every ELF.
     change(root/"test_shard_sockets.py", "def scenario(elf, src, root, mode):",
            "def scenario(elf, src, root, mode, generation):")
+    live = root/"live_registered.py"
+    # L59 checks the lifetime of the Scriptw core and two encoders. Keep
+    # that exact check, independently accounting for the four SQL workers
+    # created before the listeners and before any guest or encoder.
+    change(live, "            def post(path,obj):", """            p.sql_workers = set(children(p))
+            assert len(p.sql_workers) == 4
+            def post(path,obj,*,reject=None):
+                if reject:
+                    import http.client
+                    import json
+                    with closing(http.client.HTTPConnection("127.0.0.1",private,timeout=20)) as c:
+                        c.request("POST",path,json.dumps(obj).encode(),
+                                  {"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+                        response = c.getresponse()
+                        error = json.loads(response.read())
+                        assert (response.status,error["error"]) == reject,error
+                        return""")
+    change(live, "def workers(proc):", '''def executors(proc):
+    ids = set(children(proc))
+    assert proc.sql_workers <= ids
+    for pid in proc.sql_workers:
+        files = Path("/proc")/pid/"fd"
+        assert not any(str(f.readlink()).startswith("socket:") for f in files.iterdir()),pid
+    return ids - proc.sql_workers
+
+
+def workers(proc):''')
+    change(live, "    ids = set(children(proc))\n    assert len(ids) == 3,",
+           "    ids = executors(proc)\n    assert len(ids) == 3,")
+    change(live, "    encoders = set(children(proc))", "    encoders = executors(proc)")
     gate = root/"full_dd_native.py"
-    # Retain L58's successful full-link, ELF and authenticated HTTP
+    # Retain L59's successful full-link, ELF and authenticated HTTP
     # rollback requirements. Feed the very same audited image to D33.
     marker = "                http_registration.exercise_js(work,server)"
     change(gate, marker, marker+'''
-        assert persist and args.require_rollback and not exercise and not missing
+        assert persist and not exercise and not missing
         binary = server
         # Only the managed policy admission and watchdog use D33's tools.
         # The DD server and its SQLite owner use the audited Linux build.

@@ -109,16 +109,16 @@ def rollback_rejections(binary):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = "export default {fetch(){return new Response('active');}}"
-        with server.launch(binary,root) as (port,post):
+        with server.launch(binary,root) as (port,post,proc):
             active = post("/v1/deploy", dict(name="fixture", source=source, assets=[], server_modules=[],
                            config=dict(runtime="scriptw", public=True, bindings=[]), temporary=False))["deployment_id"]
             assert ev.read(port, "ok") == b"active"
         # Seed inactive, expired history with stock. Only DD ever changes
-        # the active pointer, including in the positive L58 rollback test.
+        # the active pointer, including in the positive L59 rollback test.
         with closing(sqlite3.connect(root/"control.db", isolation_level=None)) as db:
             db.execute("""INSERT INTO deployments SELECT 'expired',worker_name,source,config_json,assets_json,
                           server_modules_json,asset_headers,created_at_ms,1,1 FROM deployments""")
-        with server.launch(binary,root) as (port,post):
+        with server.launch(binary,root) as (port,post,proc):
             for key, worker in (("missing","fixture"), (active,"other")):
                 post("/v1/admin/rollback", dict(worker=worker, deployment_id=key),
                      reject=(404,"deployment not found"))
@@ -136,6 +136,7 @@ def deployed(binary):
     import time
 
     source = """export default { async fetch(req, env) {
+      if (req.url.endsWith('/version')) return new Response('first');
       if (req.url.endsWith('/put')) {
         await env.KV.put('hello', 'written');
         return new Response('put');
@@ -156,7 +157,7 @@ def deployed(binary):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         paths = [root/"state"/f"shard-{i:02d}.db" for i in range(2)]
-        with server.launch(binary,root) as (port,post):
+        with server.launch(binary,root) as (port,post,proc):
             key = post("/v1/deploy",dict(name="fixture",source=source,assets=[],server_modules=[],
                        config=dict(runtime="scriptw",public=True,bindings=bindings),temporary=False))["deployment_id"]
             assert ev.read(port,"put") == b"put"
@@ -192,14 +193,34 @@ def deployed(binary):
                     after.append(snapshot(db,start))
             assert ev.read(port,"get") == b"external"
             assert ev.read(port,"counter") == b"11"
-        with server.launch(binary,root) as (port,_):
+            # A new guest generation must read the same durable receipts
+            # through fresh owner tokens. Keep the SQL pool across rotation.
+            assert ev.read(port,"version") == b"first"
+            initial, = server.executors(proc)
+            replacement = source.replace("'first'", "'second'")
+            next_key = post("/v1/deploy",dict(name="fixture",source=replacement,assets=[],server_modules=[],
+                            config=dict(runtime="scriptw",public=True,bindings=bindings),temporary=False))["deployment_id"]
+            assert next_key != key and not server.executors(proc)
+            assert ev.read(port,"version") == b"second"
+            assert ev.read(port,"get") == b"external"
+            assert ev.read(port,"counter") == b"11"
+            current, = server.executors(proc)
+            assert current != initial
+            assert post("/v1/admin/rollback",dict(worker="fixture",deployment_id=key))["deployment_id"] == key
+            assert not server.executors(proc)
+            assert ev.read(port,"version") == b"first"
+            assert ev.read(port,"counter") == b"11"
+            restored, = server.executors(proc)
+            assert restored not in (initial,current)
+        with server.launch(binary,root) as (port,_,proc):
+            assert ev.read(port,"version") == b"first"
             assert ev.read(port,"get") == b"external"
             assert ev.read(port,"counter") == b"11"
         for path,expected in zip(paths,after):
             with closing(sqlite3.connect(path)) as db:
                 assert snapshot(db,start) == expected
-        server.stock(root,key,{key:source})
-        print("PASS deployed KV and Memory, external commits, restart and exact outbox replay protection",flush=True)
+        server.stock(root,key,{key:source,next_key:replacement})
+        print("PASS deployed KV and Memory, external commits, warm rotation, rollback, restart and exact outbox replay protection",flush=True)
 
 
 def exercise(binary, writer, src):

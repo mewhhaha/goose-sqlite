@@ -12,7 +12,7 @@ root struct GroupWork {
     rows: u8[>..] = [],
 }
 
-// Only the L58 persistent server starts this pool without test barriers.
+// Only the L59 persistent server starts this pool without test barriers.
 var serving_deployment = false;
 // In the admitted fixture the worker retains the receipt until the
 // supervisor signals its decision.
