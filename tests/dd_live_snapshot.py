@@ -5,6 +5,7 @@ import json
 import os
 import dd_cold
 import dd_admin
+import dd_prefix_live
 import re
 from pathlib import Path
 import shutil
@@ -280,6 +281,7 @@ if __name__=="__main__":
     if stock:
         oracle,server=Path(stock),work/revision
         dd_admin.verify(oracle,server)
+        dd_prefix_live.verify(oracle,server)
         populated_list(oracle,server)
         check(oracle,server)
         contract.snapshot_limits(oracle,server)

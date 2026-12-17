@@ -1123,6 +1123,13 @@ There is no separate upper-bound or cursor parameter.
   old reader, TRUNCATE and a fresh request. The read scope still requires
   an uninterrupted mark and rechecks the current publication.
 
+* The [ordinary gate](tests/dd_prefix_live.py) compares six HTTP response bodies
+  between stock and registered DD. Run partial-open and point-first callbacks
+  on a stock 1,004-item entity, including repeated reads, a committed stock
+  deletion, overlapping prefixes, Unicode, reverse, missing and zero-limit lists.
+  Empty-prefix SQL is tested directly. Materializing all 1,000 values in JS
+  can exhaust the stock Scriptw fuel budget even with a small result limit.
+
 ### DD default Memory snapshot
 
 Run the unedited pinned DD state_mem_load_snapshot_json through `disposable-storage snapshot WORKER BINDING ENTITY`. The exact UNION returns a NULL / integer revision / NULL row even for an absent entity. Under that same reader mark, visit every live key in SQLite BINARY order including promoted entries. Preserve BLOB contents and encoding. The caller emits a decimal revision string. Support at most 1,024 live entries, 3,075 projected fields including the revision row, and 512 KiB of text and BLOB bytes combined. Refuse excess data before returning the first row. No automatic read scope or hidden marks between callbacks.
