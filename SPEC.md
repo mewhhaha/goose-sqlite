@@ -989,6 +989,24 @@ through each sequence. Measure distinct frames, table branches and
 worker VmHWM (under 16 MiB on this fixture). The 34,000-key gate is
 separate from the ordinary composed public-read workload.
 
+### Single-write latency with retained revisions
+
+Use clean release builds of 9201369 and the candidate. In the candidate
+checkout source `scripts/reference.sh`, then run
+`/usr/bin/python3 -B tests/dd_writer_perf.py /previous/out/dd-sql out/dd-sql`.
+This optional timing comparison requires both binaries. The two modes
+start with identical 34,000-key rows and apply the same stock changes.
+Ordinary traffic starts with TRUNCATE and grows its log normally.
+Retained traffic keeps a stock reader on the original state with a
+1,401-frame WAL at the first timed write. Rotate prior, current and
+stock-transport order over 31 single-key updates and 31 inserts. Check
+exact replies, rowids, typed data, integrity, WAL sizes and frame counts
+between candidate builds, then checkpoint and reopen. Report nearest-rank
+p50 and p95 separately by scenario. The measurement includes a fresh DD
+worker launch, database open and FULL commit. The independent stock
+transport includes IPC, so use it as a semantic oracle. Neither these
+times nor the composed HTTP reads measure persistent server write latency.
+
 ### Ordinary native DD gate
 
 Run `scripts/dd-ordinary.sh fast /path/to/goose-linux /path/to/goose-codecs /path/to/goose-https` and repeat with `release`. Use git checkouts containing the script's pinned commits, Node v24.22.3, the usual Linux tool prerequisites and access to the pinned archives. The script stages Linux 1d0d203 in a temporary directory, checks the exact codec and HTTPS pins, uses the committed SQLite HEAD with Linux's signed snapshot registration and its opt-in v1 list probe and runs Linux's `integration/full_dd_native.py --persist --deployment` with all providers. The staged gate checks the static executable, native lost KV replies, grouped Memory results, authenticated deployment, rollback, stock disk contents and restarts. No consumer checkout edits are required. Run separately from the standalone dd-window profile tests. It uses the Linux test grants and instrumentation. It does not exercise large live deployments, unrelated outbound transport scenarios, general supervision or physical-device failure.
