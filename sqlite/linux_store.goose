@@ -157,6 +157,11 @@ fn step(f: Files&, op: sqlite::Step, offset: i64, data: const u8[:]) -> sqlite::
     if op == sqlite::Step.Exclusive { return upgrade(f, 0x40000002, 510); }
     if op == sqlite::Step.Inspect { return inspect_files(f); }
     if op == sqlite::Step.Revalidate {
+        if f.identity.size == 0 {
+            var info = linux::FileStat {};
+            if data.len != 0 || linux::stat(f.db,info) != 0 || info.size != 0 { return sqlite::Io.Error; }
+            return inspect_files(f);
+        }
         var current: u8[>..] = [];
         if load(f.db, f.identity.size, current) != sqlite::Io.Ok || data != current[..] {
             return sqlite::Io.Error;

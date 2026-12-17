@@ -10,10 +10,11 @@ import std;
 import linux.shared;
 import binary;
 
-struct CheckpointHook {}
+struct CheckpointHook { prefix: bool = false }
 fn phase(h: CheckpointHook&, label: const u8[:], n: i64) {}
 fn accept(h: CheckpointHook&, image: const u8[:]) -> bool {
-    let db,err = sqlite::parse_header(image,true);
+    let db,err = sqlite::parse_header(image,true,h.prefix);
+    if h.prefix { return err.len == 0 && sqlite::control_prefix(db); }
     return err.len == 0 && (sqlite::control_layout(db) || (sqlite::shard_layout(db) && sqlite::persisted_floor(db) >= 0));
 }
 

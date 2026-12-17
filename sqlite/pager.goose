@@ -62,7 +62,8 @@ fn bump_generation(tx: ChangeSet&) {
 fn prepared_pages(tx: const ChangeSet&) -> i64 {
     let count = tx.numbers.len;
     if !tx.ready || tx.db.local || tx.db.page_size != PAGE_SIZE || count < 1
-        || tx.db.pages < 1 || tx.db.pages > MAX_SHARD_PAGES || count > MAX_SHARD_PAGES
+        || tx.db.pages < 0 || (tx.db.pages == 0 && (tx.db.image.len != 0 || tx.added == 0))
+        || tx.db.pages > MAX_SHARD_PAGES || count > MAX_SHARD_PAGES
         || tx.added < 0 || tx.added > MAX_SHARD_PAGES-tx.db.pages
         || tx.dirty.len != count*PAGE_SIZE { return 0; }
     let pages = tx.db.pages+tx.added;

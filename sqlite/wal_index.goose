@@ -53,14 +53,14 @@ fn index_entry(buf: u8[:], addr: FrameAddress, page: i64) -> i64 {
 // First-owner recovery stops at the first invalid frame. A valid uncommitted
 // suffix has directory entries but cannot advance mxFrame or its checksum.
 fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
-                 region: u8[>..]&) -> const u8[:] {
+                 region: u8[>..]&, allow_blank: bool = false) -> const u8[:] {
     if region.len != 0 || log.len > LIVE_WAL_LIMIT { return "WAL exceeds live index limit"; }
     var end = WalBoundary {};
     if log.len <= 32 {
         // No complete frame can exist. Require a self-contained base.
         // Recognize a torn prefix of our generation header, including
         // any checksum bytes already persisted, without accepting junk.
-        let db,err = parse_header(base,true);
+        let db,err = parse_header(base,true,allow_blank);
         if err.len != 0 || db.page_size != 4096 || image.len != 0 { return "invalid empty WAL base"; }
         if log.len == 32 {
             if scan_wal(log,end).len != 0 || end.width != 4096 { return "invalid generation header"; }
@@ -76,7 +76,7 @@ fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
         }
         image.append(base);
     } else {
-        let issue = wal_snapshot(base,log,image,end,true,true);
+        let issue = wal_snapshot(base,log,image,end,true,true,allow_blank);
         if issue.len != 0 { return issue; }
         if end.width != 4096 { return "unsupported WAL geometry"; }
     }

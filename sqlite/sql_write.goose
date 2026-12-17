@@ -7,6 +7,7 @@ import binary;
 import linux.lock;
 import sqlite.live_write;
 import sqlite.deployment;
+import sqlite.catalog;
 import sqlite.sql_control;
 import sqlite.sql_owner;
 import sqlite.sql_checkpoint;
@@ -77,7 +78,7 @@ fn acquire(c: Connection&) -> i64 {
     return -1;
 }
 
-fn begin(c: Connection&, tx: Pending&) -> i64 {
+fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
     var wait = pager_linux::BusyWait {};
     loop {
         let rc = acquire(c);
@@ -87,7 +88,7 @@ fn begin(c: Connection&, tx: Pending&) -> i64 {
             // a loan in place. Restart only that exact fully copied end.
             if !release_writer(c) { return -1; }
             if !c.reader.may_backfill { return -1; }
-            var hook = CheckpointHook {};
+            var hook = CheckpointHook { prefix: catalog };
             let reset = attempt_reset(c,hook,true);
             if reset == sqlite::Outcome.Committed { continue; }
             if reset != sqlite::Outcome.Busy {
@@ -104,9 +105,14 @@ fn begin(c: Connection&, tx: Pending&) -> i64 {
     let valid = if mx == 0 { c.reader.slot == 0 && pager_linux::empty_extent(c.reader) }
         else { c.reader.slot > 0 && pager_linux::exact_length(c.reader,mx) };
     if valid && pager_linux::read_pinned(c.reader,image,log,true) {
-        let db, err = sqlite::parse_header(image[..],true);
+        let db, err = sqlite::parse_header(image[..],true,catalog);
+        if catalog && err.len == 0 && sqlite::control_prefix(db) {
+            tx.control = true;
+            tx.initial = db.pages;
+            return 0;
+        }
         if err.len == 0 && sqlite::control_layout(db) { tx.control = true; return 0; }
-        if err.len == 0 && sqlite::shard_layout(db) {
+        if !catalog && err.len == 0 && sqlite::shard_layout(db) {
             tx.initial = sqlite::persisted_floor(db);
             tx.floor = tx.initial;
             if tx.floor >= 0 { return 0; }
@@ -114,6 +120,26 @@ fn begin(c: Connection&, tx: Pending&) -> i64 {
     }
     let _ = release_writer(c);
     return -1;
+}
+
+// Re-read under WRITE. Another opener may have completed the same DDL
+// while we dropped the original read mark. A full catalog is idempotent.
+fn migrate(c: Connection&) -> i64 {
+    let rc = begin(c,writes[c.slot],true);
+    if rc != 0 { return rc; }
+    var status = sqlite::Outcome.Committed;
+    if writes[c.slot].initial != 8 {
+        var hook = Recovery {};
+        status = pager_linux::append_locked(c.reader,c.dir,sqlite::Catalog {},hook);
+    }
+    discard(writes[c.slot]);
+    if status != sqlite::Outcome.Committed && status != sqlite::Outcome.Busy && status != sqlite::Outcome.Rejected {
+        close(c.db);
+        return -1;
+    }
+    if !release_writer(c) { return -1; }
+    if status == sqlite::Outcome.Busy { return -2; }
+    return if status == sqlite::Outcome.Committed { 0 } else { -1 };
 }
 
 fn reserve(c: Connection&, tx: Pending&) -> i64 {

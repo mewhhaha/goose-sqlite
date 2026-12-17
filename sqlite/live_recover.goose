@@ -2,6 +2,7 @@
 // cache or an active snapshot. Never rebuild underneath such an owner.
 namespace pager_linux;
 import sqlite.live_write;
+import sqlite.catalog;
 import sqlite.wal_index;
 import linux.file;
 import linux.lock;
@@ -91,7 +92,7 @@ fn share_owner(r: const WalReader&) -> bool {
 // On success the caller owns a live DMS lease, released with end_read.
 // It must acquire a fresh reader pin before performing any new reads.
 fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:],
-                   observer: S&, writable: bool = false, write_log: bool = false) -> sqlite::Outcome {
+                   observer: S&, writable: bool = false, write_log: bool = false, provision: bool = false) -> sqlite::Outcome {
     if r.db.handle != 0 || r.region.token != 0 { return sqlite::Outcome.Rejected; }
     var result = first_owner(r,dir,name,writable,write_log);
     if result == sqlite::Outcome.Recovered {
@@ -101,7 +102,9 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         var image: u8[>..] = [];
         var region: u8[>..] = [];
         if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
-            || sqlite::recover_index(base[..],log[..],image,region).len != 0 {
+            || sqlite::recover_index(base[..],log[..],image,region,provision).len != 0 {
+            result = sqlite::Outcome.Rejected;
+        } else if provision && (!write_log || !writable || !resume_ddl(r,base[..],log,image,region)) {
             result = sqlite::Outcome.Rejected;
         } else if !map_index(r,region.len,true,observer) {
             result = sqlite::Outcome.Failed;
@@ -124,4 +127,28 @@ fn copy_lookup(r: const WalReader&, region: const u8[:], start: i64, stop: i64) 
         if !publish_word(r,i*4,binary::u32le(region,i*4)) { return false; }
     }
     return true;
+}
+
+// Only first-owner recovery may discard an interrupted DDL attempt. Require
+// byte equality with the deterministic expansion of the last committed view.
+// A foreign tail, a damaged frame or a completed catalog never authorizes it.
+fn resume_ddl(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..]&, region: u8[>..]&) -> bool {
+    let db,ok = sqlite::catalog_base(image[..]);
+    if !ok || db.pages == 0 { return false; }
+    if db.pages == 8 || log.len == 0 { return true; }
+    let mx: i64 = binary::u32le(region[..],16);
+    let keep = if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE };
+    if log.len == keep { return true; }
+    // recover_index already validated any partial generation header.
+    if log.len >= 32 {
+        let start = max(32,keep);
+        var frames: u8[>..] = [];
+        if start > log.len || sqlite::encode_frames(sqlite::Catalog {},image[..],log[..start],frames).len != 0
+            || log.len-start >= frames.len || frames[..log.len-start] != log[start..] { return false; }
+    }
+    if linux::truncate(r.log,keep) != 0 || linux::sync(r.log) != 0 { return false; }
+    log.resize(keep,0);
+    image.clear();
+    region.clear();
+    return sqlite::recover_index(base,log[..],image,region,true).len == 0;
 }

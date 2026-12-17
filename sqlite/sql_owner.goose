@@ -3,6 +3,7 @@
 namespace ddsql;
 import std;
 import sqlite.live_recover;
+import sqlite.live_bootstrap;
 import sqlite.linux_store;
 import sqlite.memory;
 import sqlite.leaf;
@@ -31,6 +32,7 @@ struct Connection {
     name_len: i64 = 0,
     dir: linux::Directory = linux::Directory {},
     writable: bool = false,
+    provision: bool = false,
     active: bool = false,
     failed: bool = false,
     changes: i64 = 0,
@@ -53,6 +55,7 @@ var serial: i64 = 0;
 // Explicit embedding policy for future opens. Read-only by default.
 var allow_writes: bool = false;
 var allow_checkpoints: bool = false;
+var allow_control_init: bool = false;
 
 fn issue() -> i64 {
     if serial == 9223372036854775807 { return -1; }
@@ -75,25 +78,33 @@ fn borrower(id: i64) -> i64 {
 struct Recovery {}
 fn phase(h: Recovery&, label: const u8[:], n: i64) {}
 
-fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:], writable: bool) -> bool {
+fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:], writable: bool, provision: bool = false) -> bool {
     let backfill = writable && allow_checkpoints;
-    if pager_linux::attach_live(r, dir, path, true, writable, backfill) {
-        r.may_backfill = backfill;
-        return pager_linux::journal_absent(dir,path) && pager_linux::separate_files(r.db,r.log)
-            && pager_linux::separate_files(r.db,r.shm) && pager_linux::separate_files(r.log,r.shm);
+    var wait = pager_linux::BusyWait {};
+    loop {
+        if pager_linux::attach_live(r, dir, path, true, writable, backfill) {
+            r.may_backfill = backfill;
+            return pager_linux::journal_absent(dir,path) && pager_linux::separate_files(r.db,r.log)
+                && pager_linux::separate_files(r.db,r.shm) && pager_linux::separate_files(r.log,r.shm);
+        }
+        if !pager_linux::end_read(r) { return false; }
+        var hook = Recovery {};
+        let status = pager_linux::recover_live(r,dir,path,hook,backfill,writable,provision);
+        if status == sqlite::Outcome.Recovered { return true; }
+        if !provision || status != sqlite::Outcome.Busy || !pager_linux::busy_delay(wait) { return false; }
     }
-    if !pager_linux::end_read(r) { return false; }
-    var hook = Recovery {};
-    return pager_linux::recover_live(r,dir,path,hook,backfill,writable) == sqlite::Outcome.Recovered;
 }
 
 fn open(path: const u8[:]) -> i64 {
     if path.len > 247 || !linux::leaf(path) { return -1; }
     for i in LIMIT {
         if pool[i].db != 0 { continue; }
-        pool[i] = Connection { slot: i, writable: allow_writes, .. };
+        let provision = allow_control_init && allow_writes && allow_checkpoints && path == "control.db";
+        if provision && !pager_linux::prepare_control() { return -1; }
+        pool[i] = Connection { slot: i, writable: allow_writes, provision: provision, .. };
         if linux::directory(".", pool[i].dir) != 0 { return -1; }
-        if attach(pool[i].reader, pool[i].dir, path, pool[i].writable) {
+        if attach(pool[i].reader, pool[i].dir, path, pool[i].writable,provision) {
+            pool[i].reader.allow_blank = provision;
             pool[i].name_len = path.len;
             copy_from(pool[i].name[..path.len],path);
             let id = issue();
@@ -310,8 +321,14 @@ fn read(c: Connection&) -> i64 {
         } else if pin != pager_linux::Pin.Busy { return -1; }
         if !pager_linux::busy_delay(wait) { return -2; }
     }
-    let db, err = sqlite::parse_header(image[..],true);
+    let db, err = sqlite::parse_header(image[..],true,c.provision);
     if err.len != 0 { return -1; }
+    if c.provision && db.pages != 8 {
+        if !sqlite::control_prefix(db) { return -1; }
+        if c.plan == Plan.Wal { return 1; }
+        if c.plan != Plan.CheckCatalog || !pager_linux::release_pin(c.reader) { return -1; }
+        return migrate(c);
+    }
     if sqlite::control_layout(db) {
         if c.plan == Plan.Wal { return 1; }
         if c.plan == Plan.CheckCatalog { return 0; }

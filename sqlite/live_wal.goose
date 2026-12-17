@@ -25,6 +25,7 @@ struct WalReader {
     slot: i64 = -1, // 0 is held for a database-only snapshot
     pinned: bool = false,
     may_backfill: bool = false,
+    allow_blank: bool = false,
 }
 
 fn release_pin(r: WalReader&) -> bool {
@@ -36,6 +37,7 @@ fn release_pin(r: WalReader&) -> bool {
 
 fn end_read(r: WalReader&) -> bool {
     r.may_backfill = false;
+    r.allow_blank = false;
     var ok = true;
     if r.region.token != 0 && linux::unmap(r.region) != 0 { ok = false; }
     if !release_pin(r) { ok = false; }
@@ -226,7 +228,7 @@ fn copy_pinned(r: const WalReader&, out: u8[>..]&, log: u8[>..]&, guarded: bool)
     if r.slot == 0 {
         // The live index and salts can already belong to a newer commit.
         // Only the SHARED byte protecting this database version matters.
-        let db, err = sqlite::parse_header(base[..], true);
+        let db, err = sqlite::parse_header(base[..], true, r.allow_blank);
         let pages: i64 = binary::u32le(h,20);
         if err.len != 0 || db.page_size != 4096 || (pages != 0 && pages != db.pages) { return Snapshot.Refused; }
         out.append(base[..]);
@@ -242,7 +244,7 @@ fn copy_pinned(r: const WalReader&, out: u8[>..]&, log: u8[>..]&, guarded: bool)
         || binary::u32le(h, 28) != binary::u32be(log[..], checksum+4) { return Snapshot.Refused; }
     var end = sqlite::WalBoundary {};
     var snapshot: u8[>..] = [];
-    if sqlite::wal_snapshot(base[..], log[..], snapshot, end, false, true).len != 0
+    if sqlite::wal_snapshot(base[..], log[..], snapshot, end, false, true, r.allow_blank).len != 0
         || end.width != 4096 || end.frames != mx || end.commit != mx { return Snapshot.Refused; }
     out.append(snapshot[..]);
     return Snapshot.Ready;

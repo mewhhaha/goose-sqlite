@@ -48,7 +48,11 @@ fn fixed_layout(db: Database) -> bool {
     let why = if db.pages >= 12 { create_shard(reference) }
         else if db.pages == 8 { control_catalog(reference) } else { create_cache(reference) };
     if why.len != 0 { return false; }
-    let expected, err = open(reference[..]);
+    return matches_catalog(db,reference[..]);
+}
+
+fn matches_catalog(db: Database, reference: const u8[:]) -> bool {
+    let expected, err = open(reference);
     if err.len != 0 { return false; }
     if db.pages > 12 {
         var layout = KvLayout {};

@@ -23,7 +23,7 @@ fn open(image: const u8[:]) -> Database, const u8[:] {
 
 // A reconstructed WAL view must retain its original format bytes. Only the
 // WAL scanner should request this branch after resolving committed frames.
-fn parse_header(image: const u8[:], wal: bool) -> Database, const u8[:] {
+fn parse_header(image: const u8[:], wal: bool, allow_empty_schema: bool = false) -> Database, const u8[:] {
     var db = Database { image: image, .. };
     if image.len < 100 || image[..15] != "SQLite format 3" || image[15] != 0 {
         return db, "bad SQLite header";
@@ -39,7 +39,12 @@ fn parse_header(image: const u8[:], wal: bool) -> Database, const u8[:] {
     if image[21] != 64 || image[22] != 32 || image[23] != 32 {
         return db, "bad payload fractions";
     }
-    if binary::u32be(image, 44) != 4 || binary::u32be(image, 56) != 1 {
+    // A stock, newly initialized page one has no schema format yet.
+    // Only the pager may accept it. No typed data is decoded in this state.
+    let blank = allow_empty_schema && image.len == 4096 && size == 4096
+        && binary::u32be(image,44) == 0 && (binary::u32be(image,56) == 0 || binary::u32be(image,56) == 1)
+        && image[100..108] == "\x0d\0\0\0\0\x10\0\0";
+    if !blank && (binary::u32be(image, 44) != 4 || binary::u32be(image, 56) != 1) {
         return db, "expected schema format 4 and UTF-8";
     }
     let pages: i64 = binary::u32be(image, 28);
