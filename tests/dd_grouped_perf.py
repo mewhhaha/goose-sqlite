@@ -1,5 +1,5 @@
 """Alternate prior and current release DD workers on fresh stock copies."""
-from dd_grouped_kv import TestGroupedKV, CMD, dense, apply, batch, invoices, snapshot
+from dd_grouped_kv import TestGroupedKV, CMD, updates, dense, apply, batch, invoices, snapshot
 from contextlib import closing
 from hashlib import sha256
 from math import ceil
@@ -19,7 +19,7 @@ try:
     print("bytes",len(base),"sha256",*[sha256(p.read_bytes()).hexdigest() for p in (prior,current)],flush=True)
     for name,ops in (("single-update",None),
                      ("single-insert",invoices(1)),("split",invoices(96)),
-                     ("dense",dense())):
+                     ("dense",dense()),("nearby",updates(62,1)),("dispersed",updates(62))):
         if name=="single-update":
             ops=[(case.db.execute("SELECT key FROM worker_kv WHERE rowid=321").fetchone()[0],b"a"*900,0,0)]
         n=len(ops)

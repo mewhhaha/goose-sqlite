@@ -26,14 +26,14 @@ root struct Window {
     clock: i64 = 0,
     // A writer may choose a lower dirty ceiling. Allocation stays
     // private to the generation and only a changed trunk needs a frame.
-    budget: i64 = sqlite::WINDOW_DIRTY,
+    budget: i64 = sqlite::CACHE_DIRTY,
     // Private edits are distinct from evictable clean pages. Never
     // cache a borrowed dirty slice across a stage or allocation.
     added: i64 = 0,
     numbers: i64[>..] = [],
-    dirty: u8[>..] = [],
-    operation: i64 = 0,
-    touched: i64[sqlite::WINDOW_DIRTY] = [0;sqlite::WINDOW_DIRTY],
+    frames: u8[>..] = [],
+    operation: u16 = 0,
+    touched: u16[sqlite::WINDOW_DIRTY] = [0;sqlite::WINDOW_DIRTY],
     free_head: i64 = 0,
     free_left: i64 = 0,
     consumed: i64 = 0,
@@ -98,7 +98,7 @@ fn fetch(w: Window&, n: i64) -> const u8[:] {
     if w.numbers.len > 0 {
         if n > 0 && n <= w.ownership.len && w.ownership[n-1] == 3 { return ""; }
         for number,i in w.numbers {
-            if number == n { return w.dirty[i*4096..(i+1)*4096]; }
+            if number == n { return w.frames[i*sqlite::FRAME_SIZE+24..(i+1)*sqlite::FRAME_SIZE]; }
         }
     }
     return pinned_page(w,n);

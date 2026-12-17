@@ -105,7 +105,7 @@ class TestTree(unittest.TestCase):
     def test_limit(self):
         self.cache(624,960,(3,5),12)
 
-    def kv(self,count,ok):
+    def kv(self,count,frames):
         db = self.seed(count,960,True)
         old = self.verify(db)
         ref = sqlite3.connect(":memory:",isolation_level=None)
@@ -114,28 +114,24 @@ class TestTree(unittest.TestCase):
         ops = [(key(count,960),b"m"*2400,0,0)]
         p = subprocess.run([*CMD,"disposable-write",self.path.name,"raw"],cwd=self.path.parent,env={},
                            input=batch(1,1,ops),capture_output=True,timeout=10)
-        self.assertEqual((p.returncode,p.stderr),(0 if ok else 7,b""))
-        if ok:
-            self.assertEqual(p.stdout,apply(ref,1,1,ops))
-            self.assertEqual(self.wal.stat().st_size,32+11*4120)
-            self.assertEqual(self.verify(db)[1],old[1]+1)
-        else:
-            self.assertEqual(self.wal.stat().st_size,0)
-            self.assertEqual(self.verify(db),old)
+        self.assertEqual((p.returncode,p.stderr),(0,b""))
+        self.assertEqual(p.stdout,apply(ref,1,1,ops))
+        self.assertEqual(self.wal.stat().st_size,32+frames*4120)
+        self.assertEqual(self.verify(db)[1],old[1]+1)
         for query in ("SELECT rowid,* FROM worker_kv ORDER BY rowid","SELECT * FROM state_floor"):
             self.assertEqual(db.execute(query).fetchall(),ref.execute(query).fetchall())
         run(self.root,"checkpoint","x")
         db.close()
         with closing(sqlite3.connect(self.path)) as reopened:
             self.verify(reopened)
-            self.assertEqual(reopened.execute("SELECT version FROM state_floor").fetchone(),(2 if ok else 1,))
+            self.assertEqual(reopened.execute("SELECT version FROM state_floor").fetchone(),(2,))
 
     def test_kv(self):
-        self.kv(124,True)
+        self.kv(124,11)
 
-    def test_over(self):
+    def test_deep_kv(self):
         # The KV floor adds a thirteenth distinct page to the same cascade.
-        self.kv(624,False)
+        self.kv(624,13)
 
     def test_promoted(self):
         db = self.seed(155,960)

@@ -845,7 +845,7 @@ DD's scheduler reserves a revision for every request and may emit only the last 
 
 Both default profiles run `tests/gate.py dd-window`. [TestWindow](tests/dd_window.py) drives real DD initialization, JS cache reads and the executor's KV lookup on stock 4096-byte WAL files. Measure successful base preads via strace and require at most 32 page reads per process in each traced point case. Check exact binary results, a subsequent stock commit, cache cold reopen, startup maxima and a sparse header mismatch. These counts exclude WAL bytes. The [snapshot window](PAGER.md#snapshot-page-window) retains 16 clean pages, a 16-frame scan buffer, up to 12,254 packed latest-frame entries and up to three SHM regions. Each new snapshot validates the committed WAL prefix. Large reads support complete fixed cache/shard WAL catalogs within the live limits below. A malformed large WAL fails closed. See the narrow recovery grant below. Small provisioning, control, Memory and rollback retain the earlier image bounds.
 
-**Window mutations.** On a base larger than 128 pages, DD cache put, delete and expiry and grouped KV mutations in one reservation can edit local records up to 4061 encoded bytes on non-root table leaves. The target must have no overflow. Up to three rowid leaves under one parent can redistribute to at most five leaves. Splits and merges propagate through rowid and primary-index ancestors as described below. No overflow rewrite in this path. A 12-page dirty budget includes page one. KV validates maxima by scanning the three revision-bearing tables under WRITE. DD startup MAX and these checks are linear in rows. Point-read measurements do not describe those scans.
+**Window mutations.** On a base larger than 128 pages, DD cache put, delete and expiry and grouped KV mutations in one reservation can edit local records up to 4061 encoded bytes on non-root table leaves. The target must have no overflow. Up to three rowid leaves under one parent can redistribute to at most five leaves. Splits and merges propagate through rowid and primary-index ancestors as described below. No overflow rewrite in this path. The dirty budget includes page one and allows 64 pages for KV or 12 for cache. KV validates maxima by scanning the three revision-bearing tables under WRITE. DD startup MAX and these checks are linear in rows. Point-read measurements do not describe those scans.
 
 The required dd-window siblings and floor cases compare stock rowids and contents, revision reservations, a mixed stock write, pinned snapshot, refusal and restart after DD checkpoint. The existing small adapter retains overflow, bulk batch and reclamation behavior within its bounds. Neither path enables arbitrary SQLite schemas, generalized WAL recycling, distributed supervision or hardware power-loss guarantees.
 
@@ -861,7 +861,7 @@ the workloads tested. The offline reader retains its 128 MiB image limit.
 | Point read and in-place local edit | 64-bit byte offset, page 1 through 0xfffffffe excluding reserved page 262145. No claim of testing the entire address space. |
 | Allocation or retirement | Up to 4,194,304 pages (16 GiB), including growth, for a complete free-chain check with at most 4 MiB of ownership bytes. Trunk reads scale with the free chain. |
 | Admission with a split Memory tree | Full shard ownership audit up to 262,144 pages (1 GiB). Includes a directory of table leaves. |
-| Local publication | 12 distinct dirty pages including page one. Active log up to 12,254 frames across three regions. Oversized idle SHM can still block publication until stock owners close. |
+| Local publication | 64 distinct KV or 12 cache dirty pages including page one. Active log up to 12,254 frames across three regions. Oversized idle SHM can still block publication until stock owners close. |
 | Offline and compact operations | Existing independent bounds apply. No wider Memory mutation, overflow edit or batch support. |
 
 Both direct profiles require the following cases in `dd-window`.
@@ -893,7 +893,7 @@ Both direct profiles require the following cases in `dd-window`.
 * `ceiling` rejects a mismatched physical extension. Larger sparse files
   alone do not establish populated workload performance.
 
-**Interrupted windows.** The exclusive writable DD provisioning owner can trim a partial transaction after a valid generation header. It looks back at most 12 trailing frames, validates the committed prefix and fixed catalog, then checks suffix page order, salts, dense growth, unique numbers and every complete checksum. Take slot zero before truncating and syncing. Require a complete base or a complete committed view. Damaged full frames, shorter generation headers and unrecognized suffixes require separate recovery. The dd-window interrupt test kills a process at each split frame header and payload write, WAL sync, database page writes, database syncs and WAL truncate. Open separate untouched copies with stock SQLite and DD, then checkpoint and compare stock integrity and results again. A corrupt full uncommitted frame must leave the WAL intact. These are process interruptions on local storage. Device flush ordering, torn sectors and power removal remain untested.
+**Interrupted windows.** The exclusive writable DD provisioning owner can trim a partial transaction after a valid generation header. It looks back at most 64 trailing frames (12 admitted for cache), validates the committed prefix and fixed catalog, then checks suffix page order, salts, dense growth, unique numbers and every complete checksum. Take slot zero before truncating and syncing. Require a complete base or a complete committed view. Damaged full frames, shorter generation headers and unrecognized suffixes require separate recovery. The dd-window interrupt test kills a process at each split frame header and payload write, WAL sync, database page writes, database syncs and WAL truncate. Open separate untouched copies with stock SQLite and DD, then checkpoint and compare stock integrity and results again. A corrupt full uncommitted frame must leave the WAL intact. These are process interruptions on local storage. Device flush ordering, torn sectors and power removal remain untested.
 
 ### Grouped KV writes on bounded windows
 
@@ -914,8 +914,8 @@ and queue supervision require separate composed evidence.
   matching stock results including rowids and floor, checkpoint and reopen.
 * `mixed` compares gaps, repeated keys, tombstones and 24 seeded rounds
   with intervening stock commits against independent stock transactions.
-* `limits` requires byte-identical WAL on dirty overflow (128 dispersed
-  inserts), oversize final record, invalid order, unfinished batch or
+* `limits` requires byte-identical WAL on dirty overflow (63 dispersed
+  updates requiring 65 pages), oversize final record, invalid order, unfinished batch or
   257 reservations. Require success for 256 edits to eight nearby keys
   at 65536 parameter bytes and refusal one byte beyond.
 * `space` retires and reuses split leaves inside one transaction and
@@ -926,26 +926,32 @@ and queue supervision require separate composed evidence.
   transaction. Re-read the floor on acquisition, preserve a pinned
   reader, reject a stale reservation after an external row-only change
   and admit the updated hint.
-* `cuts` interrupts the 96-operation publication after a stock WAL
-  prefix. Exercise all 24 frame header/payload syscall entries, disk
+* `churn` uses 200 deterministic mixed groups, 29 stock transactions and
+  171 candidate commits. Verify every row and restart every 20 groups.
+* `capacity` compares the same 62 updates at stride one and stride eight.
+  Require exactly 18 and 64 frames respectively and reject a 65th page.
+* `cuts` and `full_cuts` interrupt the 12- and 64-frame publications after
+  a stock WAL prefix. Exercise all 24 and 128 header/payload calls, disk
   full, sync interruption and error, and writer unlock interruption and
   error. Compare exact WAL prefixes and old and new live readers, then
   cold recovery on independent stock and DD copies without resubmission.
   An ambiguous failure requires an empty reply and retired handle.
   A complete commit can be recoverable even when live readers still
-  observe the prior revision. These process tests exclude device failure.
+  observe the prior revision. Reject a damaged checksum or a fully
+  checksummed 64th non-commit frame with unchanged files. These process
+  tests exclude device failure.
 * `memory` reads the direct worker's post-commit Linux VmHWM after 1,
-  96 and 256 operations. Require less than 16 MiB per process on this
+  62 (nearby and dispersed), 96 and 256 operations. Require less than 16 MiB per process on this
   fixture, record final frame counts and compare the stock outcome.
 * `dd-window` also requires `group_transition` to cross from 128 to
   130 pages under one two-key reservation, then checkpoint and reopen.
 
-For optional latency measurements, build the release profile at fd7d2a4
+For optional latency measurements, build the release profile at effd641
 and the candidate in separate directories. Source `scripts/reference.sh`
 and run `/usr/bin/python3 -B tests/dd_grouped_perf.py /path/to/previous/out/dd-sql out/dd-sql`.
 Alternate 31 pairs on fresh copies for single-key update and insert.
-Run the 96-operation split and 256-operation repeated-key case on the
-candidate. Verify identical ordered contents, floor, integrity and
+Run the 96-operation split, 256-operation repeated-key case and both
+62-key distributions on the candidate. Verify identical ordered contents, floor, integrity and
 stable frame counts. Timings include process launch and worker commit,
 exclude fixture setup and verification, and carry no wall-time threshold.
 
@@ -995,7 +1001,7 @@ Both direct profiles require `tests/gate.py dd-tree`. On independently validated
 The hard 12-distinct-page transaction limit includes changed leaves, ancestors, allocation metadata, the KV revision floor and the last commit-size page one. Unchanged pages consume no frame. Refuse excess work before WAL or SHM directory publication. The same constant bounds exclusive tail recovery. Large batches, rewriting overflow records, malformed or aliased trees, broader schemas, unrestricted depth and unrestricted page allocation remain unsupported. The independently integrity-checked input precondition applies. Only touched paths and the free chain at allocation or retirement are examined.
 
 * TestTree.rowid grows 527 stock cache leaves through the first full rowid root and back. TestTree.index and limit grow three- and four-level primary indexes and collapse after deletion. Check pinned stock visibility, unchanged roots, dbstat accounting, TRUNCATE, reuse and cold integrity.
-* TestTree.kv commits a stock-differential eleven-page write. TestTree.limit admits the twelve-page cache cascade. TestTree.over rejects the analogous thirteen-page KV transaction with unchanged floor and empty WAL.
+* TestTree.kv commits a stock-differential eleven-page write. TestTree.limit admits the twelve-page cache cascade. TestTree.deep_kv admits the thirteen-page KV cascade and verifies the floor after reopen.
 * TestTree.promoted evicts all 155 keys of a stock multilevel index in a seeded permutation. Check exact keys, levels and stock integrity at each step through empty roots and regrowth.
 * TestTree.split_cuts, merge_cuts and floor_cuts interrupt 12-page index expansion, seven-page contraction and eleven-page KV publication at every frame header, payload and WAL sync syscall. Recover untouched unbackfilled pairs independently with stock SQLite and DD and verify shape, effect, floor, free space and integrity after DD checkpoint. A process killed at sync may already expose all committed bytes. This does not prove device durability.
 * TestTree.growth_io keeps an older stock read transaction open across 64 cache inserts with 967-byte keys and 2400-byte values. Count database and WAL preads and pwrites over the entire disposable storage invocation including initialization. Require no base writes, a dense WAL delta of at most 12 frames, stock visibility and integrity after restart. Report write amplification as WAL bytes divided by value bytes, excluding key bytes and checkpoint I/O. In the initial run the file grew from 157 to 255 logical pages, writes ranged from four to ten frames, and aggregate WAL bytes per value byte were 8.637. The final process read 3938552 WAL bytes against a prior 1297832-byte WAL. Startup and the write each validate a snapshot. This measures a cold storage process, separately from the warmed read counters above.
@@ -1031,7 +1037,7 @@ Use the [versioned Linux handoff](PAGER.md#scoped-wal-prefix-reuse) on a single 
 Both direct profiles require `tests/gate.py dd-reuse`. Follow [SQLite file format §4](https://sqlite.org/fileformat2.html#the_write_ahead_log), [WAL locks](https://sqlite.org/walformat.html) and stock SQLite 3.46.1 walRestartHdr and walRestartLog. A restart can leave a 36-frame physical file containing one committed frame and multiple older generations. Use the published end for live operation. Under WRITE or exclusive recovery, recognize only bounded, frame-aligned old runs behind a nonzero checkpoint sequence. Require monotonically older first salts modulo 2^32 within the half range, consistent second salts within each run and plausible frame geometry. Never skip a current-salt frame. Validate the active generation normally including its checksums, commit, geometry and catalog. The stale bytes are outside the snapshot. They do not count as commit evidence. Scope reuse and lost-completion attribution still require the exact physical end.
 
 * TestRestart.tail and reset compare repeated stock RESTART, rollback, pinned old visibility, a DD KV batch, cold stock recovery, TRUNCATE and stock integrity. Refuse ambiguous physical ends and current-generation suffixes under the live writer without modifying either file.
-* TestRestart.window covers the larger pager, a stock-recycled suffix longer than the dirty budget, independent cold reopen, DD mutation and live checkpoint. Keep three index regions, 12254-frame physical WAL and twelve-page window mutation limits.
+* TestRestart.window covers the larger pager, a stock-recycled suffix longer than the dirty budget, independent cold reopen, DD mutation and live checkpoint. Keep three index regions, 12254-frame physical WAL and 64-page KV and 12-page cache mutation limits.
 * TestRestart.cuts injects process death or EIO during obsolete-tail retirement and append. Check the exact durable prior or complete new state independently with stock. No power-loss, hardware sync or media-corruption claim.
 
 ### Commit-time restart under live readers
@@ -1057,7 +1063,7 @@ Both direct profiles require `tests/gate.py dd-survivor`. Use SQLite 3.46.1's [W
 
 * TestSurvivor.append and zero cover 32 boundaries across a normal DD batch, first commit after TRUNCATE, full backfill and in-place recycling. Require exact rows, floor, primary index, stock integrity, a later stock commit and DD batch and cold stock reopen. Lost completion evidence must remain unavailable while the live end disagrees with the physical file. Evidence after checkpoint describes visibility only.
 * TestSurvivor.busy holds stock and DD readers individually and together. Require busy, unchanged files and the original snapshot until release. TestSurvivor.damage refuses damaged active frames, salts and suffix checksums. TestSurvivor.repeat stops a second process while settling the first loss. TestSurvivor.io injects four sync or truncate errors and requires handle retirement and a new successful checkpoint.
-* Only explicit checkpoint on a writable DD shard may discard the recognized suffix. Require both header copies, all control and reader locks, valid published prefix, matching visible lookup, checked backfill and a bounded single transaction in DD page order. Complete frames must pass rolling checksums. A final header without its payload is permitted. Unknown shape, over twelve suffix frames or a conflicting reader cannot authorize retirement. No claim for arbitrary spill, damaged storage, a lost acknowledgment, or external job replay.
+* Only explicit checkpoint on a writable DD shard may discard the recognized suffix. Require both header copies, all control and reader locks, valid published prefix, matching visible lookup, checked backfill and a bounded single transaction in DD page order. Complete frames must pass rolling checksums. A final header without its payload is permitted. Unknown shape, over 64 suffix frames or a conflicting reader cannot authorize retirement. No claim for arbitrary spill, damaged storage, a lost acknowledgment, or external job replay.
 
 ### Live split-header recovery
 
@@ -1080,7 +1086,7 @@ The mandatory direct AOT path checks the standalone load and both header copies 
 #### Operating envelope
 
 * Linux x86-64 local files, SQLite WAL geometry of 4096 bytes, three shared index regions and at most 12254 physical frames. At 1000 four-frame transactions an otherwise empty log occupies 16,480,032 bytes. At most 3063 such transactions fit without backfill or reuse. Existing frames, larger writes and retained snapshots reduce that headroom. Checkpoint early and monitor busy readers. If a reader prevents recycling at the cap, release the snapshot and checkpoint before attempting any independently authorized new work. Never retry an uncertain request based on remaining space.
-* Compact image operations are bounded to 128 database pages (512 KiB). Larger KV and cache paths use the shared 16-slot window with operation-dependent limits, twelve dirty pages per window transaction and restricted operation shapes. Large KV reservations share one dirty budget across all positions. Full-log validation still scales with the active prefix. Peak results here apply to the measured compact DD fixture, not arbitrary catalogs, a complete server, many owners or device latency.
+* Compact image operations are bounded to 128 database pages (512 KiB). Larger KV and cache paths use the shared 16-slot window with operation-dependent limits, 64 dirty pages per KV or 12 per cache window transaction and restricted operation shapes. Large KV reservations share one dirty budget across all positions. Full-log validation still scales with the active prefix. Peak results here apply to the measured compact DD fixture, not arbitrary catalogs, a complete server, many owners or device latency.
 * Split-header repair requires all eight SQLite WAL locks. Missing witnesses, unknown tails, bad checksums, log or database shrink, reader contention and unsatisfied lock or sync conditions do not grant recovery authority. A bare standalone tool, general SQL executor and deployed DD have separate support requirements. Replacement remains blocked.
 
 TestSurvivor.invalid_base damages the checkpointed KV primary-index root after a writer exits at sync and during the second header copy. Require refusal before any WAL shortening or shared-header store, byte-identical database, WAL and SHM after refusal, then successful recovery when the disposable test restores the original root. Both exceptional paths audit ownership of the entire shard, including index links and overflow pages. This can cost a full database walk and can reject layouts beyond the bounded audit.

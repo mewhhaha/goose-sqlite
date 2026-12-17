@@ -7,7 +7,10 @@ import std;
 // clients validate ownership of every page beyond their fixed catalog roots.
 const MAX_PAGER_PAGES: i64 = 128;
 // One slot is always reserved for the final commit-size page one.
-const WINDOW_DIRTY: i64 = 12;
+// KV writer, exclusive suffix recovery and live reconciliation share
+// this bound. Cache retains its independent twelve-frame policy.
+const WINDOW_DIRTY: i64 = 64;
+const CACHE_DIRTY: i64 = 12;
 // At most one 4096-byte sector header per preimage, plus a final
 // unpublished sector. Stock FULL synchronization can spill many segments.
 const MAX_JOURNAL_BYTES: i64 = PAGE_SIZE + MAX_PAGER_PAGES*(2*PAGE_SIZE+8);
@@ -141,9 +144,13 @@ fn bump_generation(tx: ChangeSet&) {
         put32(header,32,head);
         put32(header,36,count);
     }
+    stamp_generation(header,tx.db.pages+tx.added);
+}
+
+fn stamp_generation(header: u8[:], pages: i64) {
     let counter: i64 = binary::u32be(header, 24);
     put32(header, 24, counter + 1);
-    put32(header, 28, tx.db.pages + tx.added);
+    put32(header, 28, pages);
     put32(header, 92, counter + 1);
     put32(header, 96, 0);
 }
@@ -151,27 +158,39 @@ fn bump_generation(tx: ChangeSet&) {
 // Both journal policies publish the same dense change set. Validate the
 // final length before either policy begins I/O. Every added page must be
 // supplied once in allocation order, and page one must name the new end.
-fn prepared_pages(tx: const ChangeSet&, window: bool = false) -> i64 {
+fn prepared_pages(tx: const ChangeSet&) -> i64 {
+    if !tx.ready { return 0; }
+    return prepared_extent(tx.db,tx.added,tx.numbers[..],tx.dirty[..],0);
+}
+
+// A compact journal stores consecutive pages. A live window leaves a
+// private 24-byte header before each image for in-place WAL publication.
+fn prepared_extent(db: Database, added: i64, numbers: const i64[:], images: const u8[:], prefix: i64) -> i64 {
+    if prefix != 0 && prefix != 24 { return 0; }
+    let window = prefix == 24;
     let limit = if window { LIVE_PAGE_LIMIT } else { MAX_PAGER_PAGES };
-    if window && (tx.db.image.len != PAGE_SIZE || tx.numbers.len > WINDOW_DIRTY) { return 0; }
-    let count = tx.numbers.len;
-    if !tx.ready || tx.db.local || tx.db.page_size != PAGE_SIZE || count < 1
-        || tx.db.pages < 0 || (tx.db.pages == 0 && (tx.db.image.len != 0 || tx.added == 0))
-        || tx.db.pages > limit || count > MAX_PAGER_PAGES
-        || tx.added < 0 || tx.added > limit-tx.db.pages
-        || tx.dirty.len != count*PAGE_SIZE { return 0; }
-    let pages = tx.db.pages+tx.added;
+    if window && (db.image.len != PAGE_SIZE || numbers.len > WINDOW_DIRTY) { return 0; }
+    let count = numbers.len;
+    let width = PAGE_SIZE+prefix;
+    if db.local || db.page_size != PAGE_SIZE || count < 1
+        || db.pages < 0 || (db.pages == 0 && (db.image.len != 0 || added == 0))
+        || db.pages > limit || count > MAX_PAGER_PAGES
+        || added < 0 || added > limit-db.pages
+        || images.len != count*width { return 0; }
+    let pages = db.pages+added;
     var has_header = false;
-    var extent = tx.db.pages;
-    for number,i in tx.numbers {
+    var extent = db.pages;
+    for number,i in numbers {
         if !live_page(number) || number > pages { return 0; }
-        for j in i { if tx.numbers[j] == number { return 0; } }
-        if number == 1 { has_header = true; }
+        for j in i { if numbers[j] == number { return 0; } }
+        if number == 1 {
+            if binary::u32be(images,i*width+prefix+28) != pages { return 0; }
+            has_header = true;
+        }
         if number > extent {
             if number != next_page(extent) { return 0; }
             extent = number;
         }
-        if number == 1 && binary::u32be(tx.dirty[..],i*PAGE_SIZE+28) != pages { return 0; }
     }
     if !has_header || extent != pages { return 0; }
     return pages;

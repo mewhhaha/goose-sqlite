@@ -6,6 +6,19 @@ import sqlite.index;
 import binary;
 import std;
 
+// A slot is both the private dirty page and its final wire frame.
+// Growth invalidates borrowed payloads. Only slot indices survive.
+fn append_slot(w: Window&, n: i64, data: const u8[:]) {
+    var prefix: u8[24] = [0;24];
+    w.numbers.push(n);
+    w.frames.append(prefix[..]);
+    w.frames.append(data);
+}
+
+fn staged_payload(w: Window&, i: i64) -> u8[:] {
+    return w.frames[i*sqlite::FRAME_SIZE+24..(i+1)*sqlite::FRAME_SIZE];
+}
+
 fn stage_page(w: Window&, n: i64, data: const u8[:]) -> bool {
     if n <= 1 || !sqlite::live_page(n) || n > w.pages+w.added || data.len != 4096 || w.budget > sqlite::WINDOW_DIRTY { return false; }
     for old,i in w.numbers {
@@ -14,7 +27,7 @@ fn stage_page(w: Window&, n: i64, data: const u8[:]) -> bool {
         // Two emissions within one tree repair still indicate aliasing.
         if w.touched[i] == w.operation { return false; }
         w.touched[i] = w.operation;
-        copy_from(w.dirty[i*4096..(i+1)*4096],data);
+        copy_from(staged_payload(w,i),data);
         return true;
     }
     if n <= w.pages {
@@ -24,8 +37,7 @@ fn stage_page(w: Window&, n: i64, data: const u8[:]) -> bool {
     }
     if w.numbers.len+1 >= w.budget { return false; }
     w.touched[w.numbers.len] = w.operation;
-    w.numbers.push(n);
-    w.dirty.append(data);
+    append_slot(w,n,data);
     return true;
 }
 
@@ -94,7 +106,7 @@ fn take_page(w: Window&) -> i64 {
 
 fn retire_page(w: Window&, n: i64) -> bool {
     if n <= sqlite::root_count(w.target) || !sqlite::live_page(n) || n > w.pages+w.added || !inspect_space(w)
-        || (w.ownership[n-1] != 0 && w.ownership[n-1] != 2) || w.retired.len >= sqlite::WINDOW_DIRTY { return false; }
+        || (w.ownership[n-1] != 0 && w.ownership[n-1] != 2) || w.retired.len >= w.budget { return false; }
     w.ownership[n-1] = 3;
     w.retired.push(n);
     return true;
@@ -108,7 +120,8 @@ fn seal_space(w: Window&) -> bool {
     for n,i in w.numbers {
         if w.ownership[n-1] == 1 { return false; }
         if w.ownership[n-1] == 3 {
-            for j in 4096 { w.dirty[i*4096+j] = 0; }
+            let image = staged_payload(w,i);
+            for j in image.len { image[j] = 0; }
         }
     }
     var data: u8[4096] = [0;4096];

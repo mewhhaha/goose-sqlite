@@ -231,6 +231,7 @@ fn put(c: Connection&, tx: Pending&) -> i64 {
 
 fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqlite::Mutation[:], hook: S&) -> sqlite::Outcome {
     var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+    w.budget = sqlite::WINDOW_DIRTY;
     if ops.len == 0 || ops.len != pending.size || pending.positions[ops.len-1] != pending.count {
         return sqlite::Outcome.Rejected;
     }

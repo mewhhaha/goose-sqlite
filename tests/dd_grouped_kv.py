@@ -13,7 +13,7 @@ from dd_oracle import route
 from dd_sql import CMD
 from dd_storage import index, run, shard
 from dd_write import apply, batch
-from wal_append import STEP, raw
+from wal_append import STEP, checksum, raw
 
 
 def routed(prefix, total):
@@ -29,6 +29,26 @@ INVOICES = routed("tenant/invoices/2026/paid", 256)
 def invoices(n):
     return [(k, b"p"*64 if i%7 else b"", int(i%7 == 0), n-i-1)
             for i,k in enumerate(INVOICES[:n])]
+
+
+def updates(n, stride=8):
+    return [(ACCOUNTS[i*stride],bytes([i+1])*900,0,n-i-1) for i in range(n)]
+
+
+def churn():
+    # Exact effd641 schedule. Do not derive future requests from success.
+    rng = random.Random(237509)
+    choices = (INVOICES[:12],INVOICES[:48],ACCOUNTS[-32:],ACCOUNTS)
+    for i in range(200):
+        n = rng.randrange(2,20)
+        keys = rng.choice(choices)
+        ops = []
+        for j in range(n):
+            k = rng.choice(keys)
+            tombstone = rng.randrange(4)==0
+            size = rng.choice((0,10,64,550,1200,2800,4000))
+            ops.append((k,b"" if tombstone else rng.randbytes(size),int(tombstone),n-1-j))
+        yield i,choices.index(keys),ops
 
 
 def dense():
@@ -97,7 +117,7 @@ class TestGroupedKV(unittest.TestCase):
         frames = log[len(before) or 32:]
         self.assertEqual(len(frames)%STEP,0)
         entries = [struct.unpack_from(">II",frames,i) for i in range(0,len(frames),STEP)]
-        self.assertTrue(3 <= len(entries) <= 12,entries)
+        self.assertTrue(3 <= len(entries) <= 64,entries)
         self.assertEqual(len({n for n,_ in entries}),len(entries))
         self.assertIn((2,0),entries)
         self.assertTrue(all(end == 0 for _,end in entries[:-1]))
@@ -176,7 +196,7 @@ class TestGroupedKV(unittest.TestCase):
     def test_limits(self):
         # Distinct-page overflow and a late unsupported record must not
         # publish the floor or any of the earlier, individually valid rows.
-        self.write(2,128,invoices(128),True)
+        self.write(2,63,updates(63),True)
         k,j = INVOICES[:2]
         self.write(2,2,[(k,b"ok",0,1),(j,bytes(4061),0,0)],True)
         self.write(2,2,[(k,b"ok",0,1),(j,b"oops",0,1)],True)
@@ -192,12 +212,41 @@ class TestGroupedKV(unittest.TestCase):
         print("window group 256 operations, distinct WAL frames",frames,flush=True)
         self.restart()
 
+    def test_churn(self):
+        groups = [[],[],[],[]]
+        for i,kind,ops in churn():
+            if i%7 == 0:
+                self.assertEqual(apply(self.db,2,len(ops),ops),apply(self.ref,2,len(ops),ops))
+                self.verify(self.db,snapshot(self.ref))
+            else:
+                groups[kind].append(self.write(2,len(ops),ops))
+            if i%20 == 19:
+                self.restart()
+        self.assertEqual([len(g) for g in groups],[40,49,47,35])
+        for kind,g in enumerate(groups):
+            g.sort()
+            print("churn key pool",kind,"commits",len(g),"frames median/max",g[(len(g)-1)//2],g[-1],flush=True)
+
+    def test_capacity(self):
+        # The same 62 commands touch either 16 or 62 rowid leaves.
+        self.assertEqual(self.write(2,62,updates(62,1)),18)
+        self.restart()
+        self.assertEqual(self.write(2,62,updates(62)),64)
+        self.write(2,63,updates(63),True)
+        self.restart()
+
     def test_cuts(self):
+        self.cuts(invoices(96),12)
+
+    def test_full_cuts(self):
+        self.cuts(updates(62),64)
+
+    def cuts(self,ops,frames):
         for db in (self.db,self.ref):
             db.execute("UPDATE state_floor SET version=2")
         old = snapshot(self.db)
-        payload = batch(2,96,invoices(96))
-        reply = apply(self.ref,2,96,invoices(96))
+        payload = batch(2,len(ops),ops)
+        reply = apply(self.ref,2,len(ops),ops)
         new = snapshot(self.ref)
         base,prefix = raw(self.path),raw(self.wal)
         self.assertEqual(len(prefix),32+STEP)
@@ -239,27 +288,43 @@ class TestGroupedKV(unittest.TestCase):
         with TemporaryDirectory(dir=self.root) as tmp:
             lines,image,complete = attempt(Path(tmp))
         self.assertEqual(image,base)
-        self.assertEqual(len(complete),len(prefix)+12*STEP)
+        self.assertEqual(len(complete),len(prefix)+frames*STEP)
         self.assertTrue(complete.startswith(prefix))
+        if frames == 64:
+            impossible = bytearray(complete)
+            struct.pack_into(">II",impossible,len(impossible)-STEP,3,0)
+            malformed = bytearray(complete[:-STEP])
+            malformed[-1] ^= 1
+            for bad in (checksum(impossible),malformed):
+                with TemporaryDirectory(dir=self.root) as tmp:
+                    cold = Path(tmp)
+                    dest = cold/self.path.relative_to(self.root)
+                    dest.parent.mkdir()
+                    (cold/"control.db").write_bytes((self.root/"control.db").read_bytes())
+                    dest.write_bytes(base)
+                    wal = dest.with_suffix(".db-wal")
+                    wal.write_bytes(bad)
+                    run(cold,"checkpoint","x",rc=4)
+                    self.assertEqual((raw(dest),raw(wal)),(base,bad))
         writes = [s for s in lines if s.startswith("pwrite64(")]
-        self.assertEqual(len(writes),24)
+        self.assertEqual(len(writes),2*frames)
         self.assertTrue(all(f"/{self.wal.name}>" in s for s in writes))
         self.assertEqual(sum(s.startswith("fsync(") for s in lines),1)
         locks = [s for s in lines if s.startswith("fcntl(")]
         unlock, = [i+1 for i,s in enumerate(locks) if "F_UNLCK" in s and "l_start=120," in s]
-        cuts = [(f"pwrite64:signal=SIGKILL:when={i+1}",STEP*(i//2)+24*(i%2)) for i in range(24)]
-        cuts.extend([("pwrite64:error=ENOSPC:when=24",11*STEP+24),
-                     ("fsync:signal=SIGKILL:when=1",12*STEP),
-                     ("fsync:error=EIO:when=1",12*STEP),
-                     (f"fcntl:signal=SIGKILL:when={unlock}",12*STEP),
-                     (f"fcntl:error=EIO:when={unlock}",12*STEP)])
+        cuts = [(f"pwrite64:signal=SIGKILL:when={i+1}",STEP*(i//2)+24*(i%2)) for i in range(2*frames)]
+        cuts.extend([(f"pwrite64:error=ENOSPC:when={2*frames}",(frames-1)*STEP+24),
+                     ("fsync:signal=SIGKILL:when=1",frames*STEP),
+                     ("fsync:error=EIO:when=1",frames*STEP),
+                     (f"fcntl:signal=SIGKILL:when={unlock}",frames*STEP),
+                     (f"fcntl:error=EIO:when={unlock}",frames*STEP)])
         for fault,size in cuts:
             with self.subTest(fault=fault), TemporaryDirectory(dir=self.root) as tmp:
                 folder = Path(tmp)
                 _,image,log = attempt(folder,fault)
                 self.assertEqual(image,base)
                 self.assertEqual(log,complete[:len(prefix)+size])
-                expected = new if size == 12*STEP else old
+                expected = new if size == frames*STEP else old
                 # No resubmission. Independently cold-open both raw pairs.
                 cold = folder/"fresh"
                 (cold/"state").mkdir(parents=True)
@@ -277,7 +342,7 @@ class TestGroupedKV(unittest.TestCase):
 
     def test_memory(self):
         import select
-        for ops in (invoices(1),invoices(96),dense()):
+        for ops in (invoices(1),invoices(96),dense(),updates(62,1),updates(62)):
             n = len(ops)
             payload = batch(2,n,ops)
             with subprocess.Popen([*self.cmd[:-1],"raw-profile"],cwd=self.path.parent,env={},
@@ -298,7 +363,7 @@ class TestGroupedKV(unittest.TestCase):
                         p.wait()
             self.verify(self.db,snapshot(self.ref))
             frames = (self.wal.stat().st_size-32)//STEP
-            self.assertTrue(3 <= frames <= 12)
+            self.assertTrue(3 <= frames <= 64)
             self.assertLess(peak,16*1024)
             print("window ops",n,"peak KiB",peak,"frames",frames,"dirty bytes",frames*4096,flush=True)
             self.restart()

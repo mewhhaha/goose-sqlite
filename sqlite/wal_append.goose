@@ -57,12 +57,21 @@ fn append_frames(tx: const ChangeSet&, prefix: WalSeed, out: u8[>..]&) -> const 
 fn encode_suffix(tx: const ChangeSet&, pages: i64, salts: const u8[:], sum: WalSum&, out: u8[>..]&) {
     let count = tx.numbers.len;
     out.resize(count * FRAME_SIZE, 0);
-    for number, i in tx.numbers {
+    for i in count {
+        copy_from(out[i*FRAME_SIZE+24..(i+1)*FRAME_SIZE],tx.dirty[i*4096..(i+1)*4096]);
+    }
+    seal_frames(tx.numbers[..],pages,salts,sum,out[..]);
+}
+
+// The page numbers and dense extent have already been checked. Make
+// every commit word explicit, even if a header slot contains old bytes.
+fn seal_frames(numbers: const i64[:], pages: i64, salts: const u8[:], sum: WalSum&, out: u8[:]) {
+    let count = numbers.len;
+    for number, i in numbers {
         let frame = out[i*FRAME_SIZE..(i+1)*FRAME_SIZE];
         put32(frame, 0, number);
-        if i+1 == count { put32(frame, 4, pages); }
+        put32(frame,4,if i+1 == count { pages } else { 0 });
         copy_from(frame[8..16], salts);
-        copy_from(frame[24..], tx.dirty[i*4096..(i+1)*4096]);
         accumulate(sum, frame[..8]);
         accumulate(sum, frame[24..]);
         put32(frame, 16, sum.a);

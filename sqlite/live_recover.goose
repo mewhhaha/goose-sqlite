@@ -257,7 +257,8 @@ fn unfinished_append(log: const u8[:], pages: i64, mx: i64, target: sqlite::Targ
 fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: sqlite::Target, window: bool, allow_commit: bool = false) -> bool {
     let count = (tail.len+sqlite::FRAME_SIZE-1)/sqlite::FRAME_SIZE;
     let limit = if window { WINDOW_LIMIT } else { sqlite::MAX_PAGER_PAGES };
-    if count < 1 || count > sqlite::MAX_PAGER_PAGES { return false; }
+    let budget = if target == sqlite::Target.Cache { sqlite::CACHE_DIRTY } else { sqlite::WINDOW_DIRTY };
+    if count < 1 || count > sqlite::MAX_PAGER_PAGES || (window && count > budget) { return false; }
     var extent = pages;
     for i in count {
         let pos = i*sqlite::FRAME_SIZE;
@@ -267,6 +268,9 @@ fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: s
             return true;
         }
         let n: i64 = binary::u32be(frame,0);
+        // A window always needs the last slot for page one. Even a
+        // checksummed non-commit at that position cannot be our append.
+        if window && i+1 == budget && n != 1 { return false; }
         if !sqlite::live_page(n) || n > limit || n > sqlite::next_page(extent) { return false; }
         for j in i { if binary::u32be(tail,j*sqlite::FRAME_SIZE) == n { return false; } }
         if target == sqlite::Target.Control && n >= 6 && n <= 8 { return false; }

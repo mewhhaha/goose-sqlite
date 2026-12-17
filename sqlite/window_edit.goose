@@ -214,18 +214,16 @@ fn publish_window<S>(w: Window&, r: WalReader&, dir: const linux::Directory&,
     if !seal_space(w) || w.numbers.len >= w.budget { return sqlite::Outcome.Rejected; }
     let db,err = sqlite::parse_geometry(fetch(w,1),w.pages*4096,true);
     if err.len != 0 { return sqlite::Outcome.Rejected; }
-    // Freeze the bounded set before the shared WAL encoder takes over.
-    var tx = sqlite::ChangeSet { db: db, added: w.added, .. };
-    tx.numbers.append(w.numbers[..]);
-    tx.dirty.append(w.dirty[..]);
-    sqlite::bump_generation(tx);
+    // Append page one last. Nothing may grow or mutate the staged
+    // payloads between extent validation and the single commit seal.
+    append_slot(w,1,db.image);
+    let header = staged_payload(w,w.numbers.len-1);
+    sqlite::stamp_generation(header,w.pages+w.added);
     if w.ownership.len != 0 {
-        let header = sqlite::edit(tx,1);
         sqlite::put32(header,32,w.free_head);
         sqlite::put32(header,36,w.free_left);
     }
-    tx.ready = true;
-    let pages = sqlite::prepared_pages(tx,true);
+    let pages = sqlite::prepared_extent(db,w.added,w.numbers[..],w.frames[..],24);
     if pages == 0 { return sqlite::Outcome.Rejected; }
     if !confirm_slot(r) || w.mx != binary::u32le(r.header[..],16) { return sqlite::Outcome.Busy; }
     if w.mx == 0 {
@@ -241,8 +239,7 @@ fn publish_window<S>(w: Window&, r: WalReader&, dir: const linux::Directory&,
             || append_extent(r,w.mx) < 0 { return sqlite::Outcome.RecoveryRequired; }
     }
     var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };
-    var frames: u8[>..] = [];
-    sqlite::encode_suffix(tx,pages,w.head[16..24],sum,frames);
-    if w.mx == 0 { return publish_generation(r,dir,w.head[..],frames[..],observer); }
-    return publish_suffix(r,w.mx,frames[..],w.region,observer);
+    sqlite::seal_frames(w.numbers[..],pages,w.head[16..24],sum,w.frames[..]);
+    if w.mx == 0 { return publish_generation(r,dir,w.head[..],w.frames[..],observer); }
+    return publish_suffix(r,w.mx,w.frames[..],w.region,observer);
 }
