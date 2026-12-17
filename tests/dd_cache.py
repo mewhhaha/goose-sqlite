@@ -3,6 +3,7 @@ import base64
 from contextlib import closing, contextmanager
 import json
 from pathlib import Path
+import random
 import select
 import sqlite3
 import subprocess
@@ -12,7 +13,7 @@ import unittest
 
 from dd_oracle import result
 from dd_sql import CMD
-from dd_storage import run
+from dd_storage import CACHE, run
 
 
 READ = "SELECT status,headers_json,body,vary,expires_at_ms FROM cache_entries WHERE namespace=? AND cache_key=?"
@@ -298,3 +299,46 @@ class TestCache(unittest.TestCase):
             self.assertEqual(self.db.execute(READ,key).fetchone()[2],b"concurrent")
             self.db.execute("COMMIT")
         self.assertEqual(self.compare(key)[0][2],b"later")
+
+    def test_mixed(self):
+        # Keep SQLite's reference database independent of the candidate's
+        # row packing, rowid allocator and index edits. Every guest restarts.
+        rng = random.Random(0xCA6DFF2)
+        upsert = """INSERT INTO cache_entries VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(namespace,cache_key) DO UPDATE SET
+                    status=excluded.status, headers_json=excluded.headers_json,
+                    body=excluded.body, vary=excluded.vary,
+                    expires_at_ms=excluded.expires_at_ms, updated_at_ms=excluded.updated_at_ms"""
+        remove = "DELETE FROM cache_entries WHERE namespace=? AND cache_key=?"
+        rows = """SELECT rowid,namespace,cache_key,status,headers_json,body,vary,expires_at_ms
+                  FROM cache_entries ORDER BY rowid"""
+        with closing(sqlite3.connect(":memory:",isolation_level=None)) as twin:
+            twin.executescript("".join(CACHE))
+            for i in range(240):
+                key = (rng.choice(["ns","π","ABC"]),str(rng.randrange(6)))
+                action = rng.randrange(5)
+                with self.subTest(i=i,key=key,action=action):
+                    if action<=2:
+                        body = rng.randbytes(rng.randrange(128))
+                        status = rng.choice([200,206,301,404])
+                        expiry = rng.choice([1,FUTURE,None])
+                        record = (*key,status,'{"pairs":[],"__req_vary":{}}',body,"",expiry,1)
+                        if action==0:
+                            self.db.execute(upsert,record)
+                        else:
+                            data = payload(body,status=status,expires_at_ms=expiry or 0)
+                            self.assertEqual(self.cache("put",data,key=key),b"1\n")
+                        twin.execute(upsert,record)
+                    elif action==3:
+                        self.assertEqual(int(self.cache("delete",key=key)),twin.execute(remove,key).rowcount)
+                    else:
+                        expected = twin.execute(READ,key).fetchall()
+                        self.assertEqual(self.cache("raw",key=key),result(expected,5))
+                        if expected and expected[0][-1]==1:
+                            twin.execute(remove,key)
+                            expected = []
+                        self.assertEqual(self.cache("get",key=key)==b"null",not expected)
+                    self.assertEqual(self.db.execute(rows).fetchall(),twin.execute(rows).fetchall())
+                    self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+                    if i%40==39:
+                        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
