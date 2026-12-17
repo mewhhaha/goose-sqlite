@@ -653,6 +653,7 @@ fn observer_trace(path: const u8[:]) {
             if storage_checkpoint_json(g_storage,data) || data.len != 0 { abort("partial checkpoint"); }
             rc = -1;
         }
+        else if op == "revisions" { rc = read_revisions(db); }
         else if op == "floor" { rc = read_floor(db); }
         else if op == "close" {
             dd_db_close(db);

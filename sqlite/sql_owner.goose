@@ -45,6 +45,7 @@ struct Connection {
     failed: bool = false,
     changes: i64 = 0,
     slot: i64 = 0,
+    catalog: pager_linux::CatalogProof = pager_linux::CatalogProof {},
     prefix: pager_linux::ReadPrefix = pager_linux::ReadPrefix {},
     reader: pager_linux::WalReader = pager_linux::WalReader {},
     db: i64 = 0,
@@ -621,7 +622,7 @@ fn read_window(c: Connection&) -> i64 {
             let hit = named && pager_linux::restore_prefix(c.prefix,w,c.reader);
             if linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,1) != 0 { close(c.db); return -1; }
             var status = -1;
-            if hit && pager_linux::window_catalog(w,c.target) { status = window_query(c,w); }
+            if hit && pager_linux::checked_catalog(w,c.target,c.catalog) { status = window_query(c,w); }
             if linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
             if !named { close(c.db); return -1; }
             if hit { return status; }
@@ -639,7 +640,7 @@ fn read_window(c: Connection&) -> i64 {
                 var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
                 var before: u8[56] = [0;56];
                 let candidate = scoped_reads >= 0 && guarded && pager_linux::wal_stamp(c.reader,before[..]);
-                let status = if pager_linux::pinned_window(w,c.reader,c.target) { window_query(c,w) } else { -1 };
+                let status = if pager_linux::checked_window(w,c.reader,c.target,c.catalog) { window_query(c,w) } else { -1 };
                 if status >= 0 && candidate { pager_linux::remember_prefix(c.prefix,w,c.reader,before[..]); }
                 if guarded && linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
                 return status;

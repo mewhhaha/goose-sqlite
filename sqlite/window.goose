@@ -7,6 +7,7 @@ import sqlite.catalog;
 import sqlite.shard_audit;
 import sqlite.wal_index;
 import linux.file;
+import linux.shared;
 import linux.lock;
 import binary;
 import std;
@@ -175,11 +176,29 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
 
 // Only complete WAL catalogs qualify. A single sqlite_schema leaf is
 // compared by record to the same canonical roots as the image reader.
+struct CatalogProof {
+    kind: sqlite::Target = sqlite::Target.None,
+    leaf: u8[3996] = [0;3996],
+}
+
 fn window_catalog(w: Window&, target: sqlite::Target) -> bool {
+    var proof = CatalogProof {};
+    return checked_catalog(w,target,proof);
+}
+
+// Only the exact sqlite_schema leaf is memoized. Page one comes from
+// the current validated snapshot on every call. Always parse its header
+// and check the requested catalog and extent, even on a byte-for-byte hit.
+fn checked_catalog(w: Window&, target: sqlite::Target, proof: CatalogProof&) -> bool {
     let head = fetch(w,1);
     let parsed,err = sqlite::parse_geometry(head,w.pages*4096,true);
     if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
         || binary::u32be(head,52) != 0 || binary::u32be(head,64) != 0 { return false; }
+    if proof.kind != sqlite::Target.None && (target == sqlite::Target.None || target == proof.kind)
+        && w.pages >= sqlite::root_count(proof.kind) && head[100..] == proof.leaf[..] {
+        w.target = proof.kind;
+        return true;
+    }
     for kind in [sqlite::Target.Cache,sqlite::Target.Shard] {
         if target != sqlite::Target.None && target != kind { continue; }
         let roots = sqlite::root_count(kind);
@@ -190,6 +209,8 @@ fn window_catalog(w: Window&, target: sqlite::Target) -> bool {
         var db = parsed;
         db.pages = roots;
         if why.len == 0 && issue.len == 0 && sqlite::matches_schema(db,schema) {
+            copy_from(proof.leaf[..],head[100..]);
+            proof.kind = kind;
             w.target = kind;
             return true;
         }
@@ -198,9 +219,14 @@ fn window_catalog(w: Window&, target: sqlite::Target) -> bool {
 }
 
 fn pinned_window(w: Window&, r: const WalReader&, kind: sqlite::Target) -> bool {
+    var proof = CatalogProof {};
+    return checked_window(w,r,kind,proof);
+}
+
+fn checked_window(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&) -> bool {
     if !r.pinned || r.slot < 0 || r.slot > 4 { return false; }
     let mx: i64 = if r.slot == 0 { 0 } else { binary::u32le(r.header[..],16) };
-    return scan_window(w,mx,r.header[..]) && window_catalog(w,kind);
+    return scan_window(w,mx,r.header[..]) && checked_catalog(w,kind,proof);
 }
 
 // Store the descent as page numbers and child ordinals. Neither a range
@@ -388,9 +414,114 @@ fn window_floor(w: Window&) -> i64 {
     return row.values[1].integer;
 }
 
+// Cache the validated serial layout for one table scan, never values from
+// a previous row or snapshot. Same serial codes fix offsets, kinds and
+// literal 0/1 integers. Text and all variable-width integers still require
+// validation from THIS record. Overflow goes through the full row reader.
+root struct RevisionScan {
+    layout: sqlite::Value[>..] = [],
+    header: u8[81] = [0;81],
+    length: i64 = 0,
+    size: i64 = 0,
+}
+
+fn local_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i64) -> i64 {
+    if s.size != data.len || s.length == 0 || data[..s.length] != s.header[..s.length] {
+        s.length = 0;
+        if sqlite::decode_fields(data,s.layout).len != 0
+            || !sqlite::valid_record(root_page,s.layout[..],9223372036854775807,false) { return -1; }
+        let length = s.layout[0].start;
+        if length <= s.header.len {
+            copy_from(s.header[..length],data[..length]);
+            s.length = length;
+            s.size = data.len;
+        }
+        return s.layout[column].integer;
+    }
+    return reuse_revision(s,data,root_page,column);
+}
+
+fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i64) -> i64 {
+    for i in s.layout.len {
+        let v = s.layout[i];
+        if v.kind == sqlite::Kind.Text && !sqlite::valid_utf8(data[v.start..v.end]) { return -1; }
+        if v.kind == sqlite::Kind.Integer && v.start != v.end {
+            s.layout[i].integer = sqlite::signed_integer(data[v.start..v.end]);
+        }
+    }
+    if !sqlite::valid_record(root_page,s.layout[..],9223372036854775807,false) { return -1; }
+    return s.layout[column].integer;
+}
+
+// A transient read-only mapping for the current revision scan. It is
+// never shared across statements or used to source a WAL-shadowed page.
+// Use the same versioned Linux region tokens as the WAL-index, under the
+// database read mark and (for nonzero marks) shared checkpoint guard.
+const SCAN_PAGES: i64 = 256;
+root struct RevisionMap {
+    region: linux::Region = linux::Region {},
+    first: i64 = 0,
+    count: i64 = 0,
+    disabled: bool = false,
+    page: u8[4096] = [0;4096],
+}
+
+fn load_span(m: RevisionMap&, n: i64, lo: i64, hi: i64) -> bool {
+    let base = (n-m.first)*4096;
+    var pos = lo-lo%4;
+    while pos < hi {
+        let word = linux::load_acquire(m.region,base+pos);
+        if word < 0 { return false; }
+        for j in 4 { m.page[pos+j] = (word >> (8*j)) as! u8; }
+        pos += 4;
+    }
+    return true;
+}
+
+// A preceding row predicts offsets only. Prove this leaf has exactly
+// one packed local record with the same size and serial header, then
+// load all non-BLOB bytes. -2 requests normal full-page decoding.
+fn mapped_revision(w: Window&, m: RevisionMap&, s: RevisionScan&, n: i64,
+                   root_page: i64, column: i64, previous: i64&) -> i64 {
+    if m.disabled || s.length == 0 || root_page == 7 || !sqlite::live_page(n)
+        || n > w.size/4096 || latest_frame(w,n) != 0 { return -2; }
+    let blob = s.layout[column-3];
+    if blob.kind != sqlite::Kind.Blob || blob.end-blob.start < 2048 { return -2; }
+    if n < m.first || n-m.first >= m.count {
+        if m.region.token != 0 && linux::unmap(m.region) != 0 { return -1; }
+        m.first = n;
+        m.count = min(SCAN_PAGES,w.size/4096-n+1);
+        if linux::map_shared(w.db,(n-1)*4096,m.count*4096,false,m.region) != 0 {
+            m.disabled = true;
+            return -2;
+        }
+    }
+    if !load_span(m,n,0,10) { m.disabled = true; return -2; }
+    let data = m.page[..];
+    if data[0] != 13 || binary::u16be(data,3) != 1 || binary::u16be(data,5) < 10 { return -2; }
+    var pos: i64 = binary::u16be(data,8);
+    let start = 4096-s.size;
+    if pos < binary::u16be(data,5) || pos >= start || start-pos > 18 { return -2; }
+    if !load_span(m,n,pos,start+blob.start) { m.disabled = true; return -2; }
+    let size,ok = sqlite::read_varint(data[..start],pos);
+    let id,complete = sqlite::read_varint(data[..start],pos);
+    if !ok || !complete || id <= previous || pos != start || size != s.size
+        || data[pos..pos+s.length] != s.header[..s.length] { return -2; }
+    if !load_span(m,n,start+blob.end,4096) { m.disabled = true; return -2; }
+    previous = id;
+    return reuse_revision(s,data[start..],root_page,column);
+}
+
 // DD's explicit MAX queries still require an ordered scan. Retain
 // page numbers across eviction and reacquire the parent after each child.
 fn window_max(w: Window&, root_page: i64, column: i64) -> i64 {
+    var mapping = RevisionMap {};
+    let result = scan_revisions(w,root_page,column,mapping);
+    if mapping.region.token != 0 && linux::unmap(mapping.region) != 0 { return -1; }
+    return result;
+}
+
+fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&) -> i64 {
     var nodes: i64[32] = [0;32];
     var slots: i64[32] = [0;32];
     // A repeated nonempty subtree violates strict global rowid order.
@@ -399,27 +530,54 @@ fn window_max(w: Window&, root_page: i64, column: i64) -> i64 {
     nodes[0] = root_page;
     var top = 0;
     var row = sqlite::Row {};
+    var scan = RevisionScan {};
     var highest = 0;
     var previous = 0;
     while top >= 0 {
         let n = nodes[top];
+        if slots[top] == 0 {
+            visits += 1;
+            if visits > w.pages { return -1; }
+            for i in top { if nodes[i] == n { return -1; } }
+            let revision = mapped_revision(w,mapping,scan,n,root_page,column,previous);
+            if revision == -1 { return -1; }
+            if revision >= 0 {
+                highest = max(highest,revision);
+                top -= 1;
+                continue;
+            }
+        }
         let data = fetch(w,n);
         if data.len != 4096 || (data[0] != 13 && data[0] != 5) { return -1; }
         let leaf = data[0] == 13;
         let count = node_count(data,leaf);
         if count < 0 { return -1; }
         let slot = slots[top];
-        if slot == 0 {
-            visits += 1;
-            if visits > w.pages || (count == 0 && (!leaf || top != 0)) { return -1; }
-            for i in top { if nodes[i] == n { return -1; } }
-        }
+        if count == 0 && (!leaf || top != 0) { return -1; }
         if leaf {
+            var page = data;
             for i in count {
-                if !window_row(w,n,i,row) || row.rowid <= previous
-                    || !sqlite::valid_record(root_page,row.values[..],9223372036854775807,false) { return -1; }
-                previous = row.rowid;
-                highest = max(highest,row.values[column].integer);
+                var pos = cell_offset(page,true,i);
+                if pos < 0 { return -1; }
+                let size,ok = sqlite::read_varint(page,pos);
+                let id,complete = sqlite::read_varint(page,pos);
+                if !ok || !complete || size <= 0 || size > sqlite::MAX_MUTABLE_RECORD || id <= previous { return -1; }
+                previous = id;
+                if size <= 4061 {
+                    if size > 4096-pos { return -1; }
+                    let revision = local_revision(scan,page[pos..pos+size],root_page,column);
+                    if revision < 0 { return -1; }
+                    highest = max(highest,revision);
+                } else {
+                    if !window_row(w,n,i,row) || row.rowid != id
+                        || !sqlite::valid_record(root_page,row.values[..],9223372036854775807,false) { return -1; }
+                    highest = max(highest,row.values[column].integer);
+                    // Following overflow links may have evicted this leaf.
+                    if i+1 < count {
+                        page = fetch(w,n);
+                        if page.len != 4096 { return -1; }
+                    }
+                }
             }
             top -= 1;
         } else if slot > count { top -= 1; }

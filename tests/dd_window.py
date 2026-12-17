@@ -179,6 +179,95 @@ class TestWindow(unittest.TestCase):
         compare()
         self.assertEqual(run(self.root,"init","x").split()[-1],b"10")
 
+    def test_revision_map(self):
+        db = self.seed(self.state,1400,3072)
+        db.execute("UPDATE worker_kv SET version=95 WHERE key='k001388'")
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        log = self.root/"revision.trace"
+        def read(fault=None):
+            cmd = ["strace","-qq","-yy","-s","0","-o",log,"-e","trace=pread64,mmap,munmap"]
+            if fault:
+                cmd.extend(["-e",f"inject=mmap:error=ENOMEM:when={fault}"])
+            self.assertEqual(run(self.root,"init","x",trace=cmd).split()[-1],b"95")
+            lines = log.read_text().splitlines()
+            calls = [int(s.rsplit(" = ",1)[1]) for s in lines if s.startswith("pread64(") and f"<{self.state}>" in s]
+            maps = [(i,s) for i,s in enumerate((s for s in lines if s.startswith("mmap(")),1) if f"<{self.state}>" in s]
+            self.assertTrue(maps)
+            if fault:
+                self.assertEqual(len(maps),1)
+                self.assertIn("ENOMEM",maps[0][1])
+                self.assertGreaterEqual(len(calls),1400)
+            else:
+                self.assertLess(len(calls),100)
+                for _,s in maps:
+                    self.assertIn("PROT_READ, MAP_SHARED",s)
+                    self.assertLessEqual(int(s.split(", ")[1]),1048576)
+            print("revision scan fallback",bool(fault),"pread calls/bytes",len(calls),sum(calls),
+                  "mapping attempts",len(maps),flush=True)
+            return maps[0][0]
+        read(read())
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def test_revision_damage(self):
+        db = self.seed(self.state,450,3072)
+        db.execute("UPDATE worker_kv SET version=12 WHERE key<>'k'")
+        for change in ("version=-7","encoding=cast(x'ff6162' AS TEXT)","deleted=2"):
+            with self.subTest(change=change):
+                db.execute(f"UPDATE worker_kv SET {change} WHERE key='k000324'")
+                self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+                # An ample reservation would let the write through if
+                # the scan trusted the previous row's values or text.
+                p = subprocess.run([*CMD,"disposable-write",self.state.name,"raw"],
+                                   input=batch(99,1,[("k",b"new",0,0)]),cwd=self.state.parent,
+                                   capture_output=True,timeout=15)
+                self.assertEqual((p.returncode,p.stderr),(7,b""))
+                self.assertEqual(self.state.with_suffix(".db-wal").stat().st_size,0)
+                self.assertEqual(db.execute("SELECT version FROM state_floor").fetchone(),(2,))
+                db.execute("UPDATE worker_kv SET version=12,encoding='raw',deleted=0 WHERE key='k000324'")
+
+    def test_revisions(self):
+        from dd_observer import Observed
+        self.path = self.state
+        db = self.seed(self.state,1400,3072)
+        db.execute("UPDATE worker_kv SET version=12 WHERE key<>'k'")
+        db.execute("UPDATE worker_kv SET version=99 WHERE key='k001398'")
+        db.execute("UPDATE worker_kv SET value=zeroblob(5610),version=31 WHERE key='k000011'")
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        def expected():
+            return max(db.execute("SELECT version FROM state_floor").fetchone()[0],
+                       *(db.execute(f"SELECT coalesce(max({column}),0) FROM {table}").fetchone()[0]
+                         for table,column in (("worker_kv","version"),("memory_state","version"),("memory_meta","max_version"))))
+        def compare():
+            step("revisions",expected())
+            # A retained DB mapping would outlive its protecting read mark.
+            self.assertNotIn(str(self.state)+"\n",Path(f"/proc/{proc.pid}/maps").read_text())
+        with Observed.actor(self,mode="disposable-checkpoint") as (step,proc):
+            compare()
+            with closing(sqlite3.connect(self.state)) as old:
+                old.execute("BEGIN")
+                self.assertEqual(old.execute("SELECT MAX(version) FROM worker_kv").fetchone(),(99,))
+                # Same serial width, then smaller maximum and new widths.
+                for v in (118,14,128,32768,2**24,2**32,2**51):
+                    db.execute("UPDATE worker_kv SET version=? WHERE key='k001398'",(v,))
+                    compare()
+                self.assertEqual(old.execute("SELECT MAX(version) FROM worker_kv").fetchone(),(99,))
+            self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+            compare()
+            db.execute("UPDATE worker_kv SET version=1 WHERE key='k001398'")
+            db.execute("INSERT INTO memory_state VALUES('w','b','e','i',x'ff','bytes',0,143)")
+            compare()
+            db.execute("INSERT INTO memory_meta VALUES('w','b','e',301,0)")
+            compare()
+            step("checkpoint")
+            compare()
+            # A fresh catalog must be checked even with a warm owner.
+            db.execute("CREATE TABLE unexpected(x)")
+            step("floor",-1)
+            db.execute("DROP TABLE unexpected")
+            compare()
+        self.assertEqual(run(self.root,"init","x").split()[-1],str(expected()).encode())
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
     def test_large_kv(self):
         # Keep a fully populated copy at the same size for the stock
         # reservation and upsert. Closing the producer retires large SHM.

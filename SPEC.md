@@ -1046,3 +1046,23 @@ Health alone does not initialize the lazy shards. The first response
 includes their startup and the first query. Use the standalone DD trace
 marker to separate shard initialization from query work. Never use traced
 wall times as latency samples.
+
+Both profiles require [revision projection](PAGER.md#projecting-dd-revision-columns)
+in `dd-window`. In `revision_map`, require at most 1 MiB per read-only
+mapping, fewer than 100 base preads for the 1,400 large rows, and at least
+1,400 preads with the same result on injected ENOMEM. `revisions` reruns
+DD's pinned four-query startup fragment on a single real owner against a
+stock oracle. Include changing serial widths, decreasing maxima without a
+floor update, old stock readers, overflow, checkpoint and reopen. Check
+mapping retirement, schema invalidation and restoration. `revision_damage`
+requires write rejection before publication on a negative version,
+malformed UTF-8 or bad deletion flag.
+
+In the ordinary traced clone count DB mmap calls, sum of requested mapping
+lengths and largest mapping separately. These potentially overlapping
+ranges are neither bytes physically read nor resident memory. On the
+matched fixture require initial registered shard preads below 64 MiB, a
+nonempty mapping series bounded to 1 MiB per mapping and zero shard DB
+mappings on subsequent list requests. Preserve checkpoint, writer freshness
+and complete WAL validation. The 134,000-key comparison remains a diagnostic
+for elapsed time, with no absolute latency threshold.

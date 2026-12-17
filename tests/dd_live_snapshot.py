@@ -2,6 +2,7 @@
 from contextlib import ExitStack, closing
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -127,17 +128,37 @@ def populated_io(root,relative,first,expected,label,exe):
     trace.mkdir()
     shutil.copytree(root/"data",data)
     path = data/relative
+    def transfers(before):
+        # Mapping length describes virtual ranges, including possible
+        # overlap. Do not add mapped bytes to the pread transfer count.
+        mapped = []
+        for log,end in io.offsets(trace).items():
+            for line in log.read_bytes()[before.get(log,0):end].splitlines():
+                if not line.startswith(b"mmap(") or b"/state/shard-" not in line or b".db>" not in line:
+                    continue
+                if b" = -1 " in line:
+                    raise AssertionError(line)
+                match = re.match(rb'mmap\([^,]+, (\d+), PROT_READ, MAP_SHARED, ',line)
+                assert match,line
+                mapped.append(int(match[1]))
+        return io.io_counts(trace,before),[len(mapped),sum(mapped),max(mapped,default=0)]
     def sample(phase,value):
         before = io.offsets(trace)
         status,body = io.call(port,"read")
         expected[0]["value"] = value*3072
         assert status==200 and json.loads(body)==expected,(phase,status,body[:120])
-        counts = io.io_counts(trace,before)
-        print("IO populated",label,phase,"base calls/bytes WAL calls/bytes",counts,flush=True)
+        counts,maps = transfers(before)
+        print("IO populated",label,phase,"base calls/bytes WAL calls/bytes",counts,
+              "DB mapping count/extent/largest",maps,flush=True)
+        if label=="registered":
+            if phase=="first":
+                assert maps[0]>0 and maps[2]<=1048576
+            else:
+                assert maps[0]==0
         return counts
     with io.serve(exe,data,label=="stock",trace) as port:
         print("IO populated",label,"through-health base calls/bytes WAL calls/bytes",
-              io.io_counts(trace,{}),flush=True)
+              transfers({}),flush=True)
         cold = sample("first","A")
         warm = sample("warm","A")
         with closing(sqlite3.connect(path,isolation_level=None)) as writer:
@@ -153,7 +174,7 @@ def populated_io(root,relative,first,expected,label,exe):
                                   (b"D"*3072,first)).rowcount==1
             sample("recycled","D")
             if label=="registered":
-                assert cold[1]>128*1024*1024 and 0<warm[1]<2*1024*1024
+                assert 0<cold[1]<64*1024*1024 and 0<warm[1]<2*1024*1024
                 assert changed[3]>=4152
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]

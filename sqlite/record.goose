@@ -60,15 +60,25 @@ fn valid_utf8(s: const u8[:]) -> bool {
     return true;
 }
 
+// Nonempty SQLite integer body of one to eight bytes.
+fn signed_integer(data: const u8[:]) -> i64 {
+    var bits: u64 = if data[0] < 128 { 0 } else { (-1) as! u64 };
+    for b in data { bits = (bits << 8) | b; }
+    return bits as! i64;
+}
+
 fn decode(row: Row&) -> const u8[:] {
-    row.values.clear();
-    let data = row.payload[..];
+    return decode_fields(row.payload[..],row.values);
+}
+
+fn decode_fields(data: const u8[:], fields: Value[>..]&) -> const u8[:] {
+    fields.clear();
     var pos = 0;
     let header, ok = read_varint(data, pos);
     if !ok || header < pos || header > data.len { return "bad record header"; }
     var body = header;
     while pos < header {
-        if row.values.len >= 32767 { return "too many columns"; }
+        if fields.len >= 32767 { return "too many columns"; }
         let code, complete = read_varint(data[..header], pos);
         if !complete || code < 0 || code == 10 || code == 11 { return "bad serial type"; }
         let size = match code {
@@ -93,13 +103,10 @@ fn decode(row: Row&) -> const u8[:] {
             if code >= 8 {
                 v.integer = code - 8;
             } else {
-                // Extend the top sign bit before shifting in each big-endian byte.
-                var bits: u64 = if data[body] < 128 { 0 } else { (-1) as! u64 };
-                for b in data[body..v.end] { bits = (bits << 8) | b; }
-                v.integer = bits as! i64;
+                v.integer = signed_integer(data[body..v.end]);
             }
         }
-        row.values.push(v);
+        fields.push(v);
         body += size;
     }
     if body != data.len { return "extra record bytes"; }

@@ -28,6 +28,10 @@ source scripts/reference.sh
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 git -C "$linux" archive "$host" | tar -x -C "$stage"
+# Trace DB mapping ranges in the isolated Linux harness. No runner or
+# consumer source changes. Only the syscall filter of strace is extended.
+grep -Fq '"trace=pread64,read"' "$stage/integration/read_cost.py"
+sed -i 's/"trace=pread64,read"/"trace=pread64,read,mmap"/' "$stage/integration/read_cost.py"
 grep -Fx "CODECS = \"$codec\"" "$stage/integration/codec_registration.py"
 grep -Fx "HTTPS = \"$web\"" "$stage/integration/http_registration.py"
 # Linux checks the same hashes on cache hits and downloads.

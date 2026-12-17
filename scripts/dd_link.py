@@ -206,6 +206,9 @@ def guest(src, app):
         (ROOT/f"out/dd-{name}.sql").write_text(";\n".join(calls)+";\n")
     codec = storage[storage.index("// --- Parameterized SQL encoding ---"):storage.index("// --- Storage root state ---")]
     floor = storage[storage.index("    var floor_v: i64 = 0;"):]
+    revisions = floor[:floor.index("    st.shard_dbs[idx] = db;")]
+    if revisions.count("if sql_query(")!=4 or revisions.count("MAX(")!=3:
+        raise ValueError("DD revision queries changed")
     floor = floor[:floor.index("    sqlp_reset(p);",floor.index("if sql_query("))]
     helpers = "".join(re.search(r"^fn "+fn+r"\(.*?^}",storage,re.M|re.S)[0]+"\n"
                       for fn in ["kv_params","memory_version","sql_batch_add","kv_batch_begin","kv_batch_end","kv_write_params"])
@@ -217,6 +220,7 @@ def guest(src, app):
     helpers += "fn stale_batch(batch: u8[>..]&, floor: i64) {\n"+bench[start:end]+"}\n"
     (app/"dd_floor.goose").write_text(
         "import std;\nimport sqlite.host;\nimport dd_common;\n"+codec+helpers+
+        "fn read_revisions(db: i64) -> i64 {\n"+revisions+"    return floor_v;\n}\n"+
         "fn read_floor(db: i64) -> i64 {\n"+floor+
         "    if res.row_count != 1 { return -1; }\n    return floor_v;\n}\n")
 

@@ -340,3 +340,39 @@ wait budget across attempts. Never resume a failed rebuild or republish a
 transaction from the open loop. Preserve the distinction between cold
 recovery and live repair under other owners' leases. A future scheduler
 must also honor cancellation between attempts without retaining any lease.
+
+### Projecting DD revision columns
+
+**Current step.** Keep the three MAX queries and writer floor checks on the
+same ordered traversal. Stock can change a version without changing the
+floor, and checkpoints can remove the only WAL evidence. Persisting a
+maximum keyed by a header, timestamp or inode would allow stale results.
+Cache only the small serial layout during one scan. Reuse requires an
+identical payload length and exact record header. Validate all current text
+and integers, including deleted and revision fields. Ordinary local rows
+decode on borrowed bytes. Overflow always uses the full checked reader.
+
+While holding the normal database read mark and the checkpoint guard for
+nonzero marks, a read-only Linux region can cover up to 256 physical pages.
+Use it for single-record leaves with a local BLOB of at least 2048 bytes.
+Validate the page type, slot, offset, size, strict rowid order and serial
+header. Load the current data on both sides of the BLOB. Skip only opaque
+BLOB bytes. Consult the validated frame directory first and use the pager
+for every WAL overlay. A prediction miss takes the full-page path. Mapping
+or load refusal disables the optimization for the rest of this scan. Drop
+the token before releasing the snapshot and fail if unmapping fails.
+The SQLite locks and stable local file size are essential. Truncation
+outside SQLite locking or media faults can signal SIGBUS on mapped access.
+
+For repeated statements the owner keeps a 3996-byte copy of the verified
+sqlite_schema leaf. Always fetch current page one and check geometry,
+catalog kind and root capacity. Compare every byte from offset 100 before
+bypassing canonical schema construction. No result, maximum, data page or
+reader mark is reused by this optimization.
+
+**Next.** Measure an optional stock-maintained covering index for each MAX
+only after the pager can prove, update and recover all affected indexes in
+one transaction. Keep legacy schemas fully readable. Require equivalence on
+external updates and deletes, checkpoint, reset and interrupted commits
+before changing schema admission. Until then every maximum scans the
+current snapshot. Preserve the independent bounds on write sets and WALs.
