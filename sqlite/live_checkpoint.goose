@@ -1,4 +1,4 @@
-// Quiescent backfill only. No reset, truncation, growth or partial progress.
+// Same-size quiescent and reader-limited backfill. No resize or log reuse.
 // A recovered lease retains SHARED on the database and on the DMS byte.
 namespace pager_linux;
 import sqlite.live_recover;
@@ -12,17 +12,41 @@ import std;
 
 enum Checkpoint { Complete, Busy, Refused, Failed }
 
-fn write_back<S>(r: const WalReader&, image: const u8[:], region: const u8[:],
-                 mx: i64, observer: S&) -> Checkpoint {
+struct Backfill {
+    frames: i64,
+    prior: i64,
+    safe: i64,
+}
+
+// CKPT serializes progress. While prior < frames, no writer may reset
+// this generation. A stock writer may still publish a newer commit.
+fn same_generation(r: const WalReader&, plan: Backfill) -> bool {
+    var now: u8[48] = [0; 48];
+    return index_header(r.region,now[..]) && now[32..40] == r.header[32..40]
+        && binary::u32le(now[..],16) >= plan.frames
+        && linux::load_acquire(r.region,96) == plan.prior;
+}
+
+fn write_back<S>(r: const WalReader&, base: u8[:], image: const u8[:], region: const u8[:],
+                 plan: Backfill, observer: S&) -> Checkpoint {
     let pages = image.len/4096;
-    var dirty: u8[>..] = [];
-    dirty.resize(pages,0);
-    for i in mx {
+    var latest: i64[>..] = [];
+    latest.resize(pages,0);
+    for i in plan.frames {
         let page: i64 = binary::u32le(region,136+i*4);
         if page < 1 || page > pages { return Checkpoint.Refused; }
-        dirty[page-1] = 1;
+        latest[page-1] = i+1;
     }
-    if !publish_word(r,128,mx as u32) { return Checkpoint.Failed; }
+    // SQLite's iterator deduplicates through mxFrame BEFORE applying the
+    // reader limit. An older shadowed page must not be copied in its place.
+    for frame,i in latest {
+        let off = i*4096;
+        if frame <= plan.prior && base[off..off+4096] != image[off..off+4096] { return Checkpoint.Refused; }
+        if frame > plan.prior && frame <= plan.safe {
+            copy_from(base[off..off+4096],image[off..off+4096]);
+        }
+    }
+    if !same_generation(r,plan) || !publish_word(r,128,plan.safe as u32) { return Checkpoint.Failed; }
     linux::shared_barrier();
     observer.phase("attempt",0);
     if linux::sync(r.log) != 0 { return Checkpoint.Failed; }
@@ -31,7 +55,7 @@ fn write_back<S>(r: const WalReader&, image: const u8[:], region: const u8[:],
     // page. Finish with the database header and its change counter.
     for i in pages {
         let index = (i+1)%pages;
-        if dirty[index] == 0 { continue; }
+        if latest[index] <= plan.prior || latest[index] > plan.safe { continue; }
         let off = index*4096;
         let n,rc = linux::write_at(r.db,off,image[off..off+4096]);
         if rc != 0 || n != 4096 { return Checkpoint.Failed; }
@@ -40,11 +64,11 @@ fn write_back<S>(r: const WalReader&, image: const u8[:], region: const u8[:],
     if linux::sync(r.db) != 0 { return Checkpoint.Failed; }
     observer.phase("dbsync",0);
     var check: u8[>..] = [];
-    if !read_extent(r.db,image.len,check) || check[..] != image || !consistent(r,mx) {
+    if !read_extent(r.db,image.len,check) || check[..] != base || !same_generation(r,plan) {
         return Checkpoint.Failed;
     }
     linux::shared_barrier();
-    if !publish_word(r,96,mx as u32) { return Checkpoint.Failed; }
+    if !publish_word(r,96,plan.safe as u32) { return Checkpoint.Failed; }
     observer.phase("complete",0);
     return Checkpoint.Complete;
 }
@@ -64,7 +88,8 @@ fn checkpoint_locked<S>(r: const WalReader&, observer: S&) -> Checkpoint {
         || image.len != base.len || region[..48] != r.header[..] || !lookup_matches(r,region[..]) {
         return Checkpoint.Refused;
     }
-    return write_back(r,image[..],region[..],mx,observer);
+    let plan = Backfill { frames: mx, prior: 0, safe: mx };
+    return write_back(r,base[..],image[..],region[..],plan,observer);
 }
 
 // Zero-wait: acquire WRITE and CKPT together, then exclude every reader,

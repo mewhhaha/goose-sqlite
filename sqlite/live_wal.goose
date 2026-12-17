@@ -67,13 +67,14 @@ fn index_header(region: const linux::Region&, buf: u8[:]) -> bool {
         && binary::u32le(buf,44) == sum.b;
 }
 
-fn attach_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool, writer: bool) -> bool {
+fn attach_live(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool, writer: bool, backfill: bool) -> bool {
     // Require an existing DMS owner before attaching and after taking our
     // shared lock. A detached index may need stock crash recovery.
     var path: u8[>..] = [];
     path.append(name);
     path.append("-shm");
-    if linux::open_readonly(dir, name, r.db) != 0
+    let db_open = if backfill { linux::open_file(dir,name,r.db) } else { linux::open_readonly(dir,name,r.db) };
+    if db_open != 0
         || linux::lock_shared(r.db, 0x40000000, 1) != 0
         || linux::lock_shared(r.db, 0x40000002, 510) != 0
         || linux::unlock(r.db, 0x40000000, 1) != 0 { return false; }
@@ -170,7 +171,7 @@ fn pin_slot(r: WalReader&, allocate: bool) -> Pin {
 
 fn begin_read(r: WalReader&, dir: const linux::Directory&, name: const u8[:], allocate: bool = false, writer: bool = false) -> Pin {
     if r.db.handle != 0 || r.region.token != 0 || name.len > 251 || !linux::leaf(name) { return Pin.Refused; }
-    let status = if attach_read(r, dir, name, allocate, writer) { pin_slot(r, allocate) } else { Pin.Refused };
+    let status = if attach_live(r, dir, name, allocate, writer, false) { pin_slot(r, allocate) } else { Pin.Refused };
     if status != Pin.Pinned {
         if !end_read(r) { return Pin.Refused; }
         return status;

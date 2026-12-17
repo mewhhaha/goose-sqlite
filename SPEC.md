@@ -144,7 +144,7 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | Gate | Evidence now | Still required for adoption |
 | --- | --- | --- |
 | B1 | 32 routed files, six tables and five PK indexes | Automatic startup, deeper trees and overflow writes |
-| B2 | Online Backup to DELETE, frozen WAL and database-only pins and shared or allocated WAL marks, first-region append, exclusive recovery and quiescent backfill | Multi-region WAL, concurrent checkpoint progress and reset |
+| B2 | Online Backup to DELETE, frozen WAL and database-only pins and shared or allocated WAL marks, first-region append, exclusive recovery and reader-aware PASSIVE | Multi-region WAL, resizing and reset |
 | B3 | Reserved groups, command savepoints, monotonic floors, stale Memory checks | Async scheduling and restart repair of regressed floors |
 | B4 | Atomic Memory, replay and separate cache TTL | Worker integration and effect delivery lifecycle |
 | B5 | DELETE contention, timeouts and retries, read marks blocking reset and WAL writer exclusion | WAL retries, reset and worker behavior |
@@ -212,7 +212,7 @@ Both full profiles run `tests/gate.py wal-reader` after the DD and Linux builds.
 
 Both profiles trace the physical lock offsets. Carrying a loop counter across the host store in the initial fast build produced a wrong downgrade offset. The implementation derives the native address from the owned slot in a separate publication function. A matching row result alone cannot prove the exclusive lock was downgraded correctly.
 
-This test covers stock publication and checkpointing with a Goose reader at controlled scheduling points. Live WAL as a DD backend remains blocked. Remaining gaps include general attach, automated contention retries, multi-region index maintenance, general writes, concurrent backfill, reset, worker scheduling and DD restart.
+This test covers stock publication and checkpointing with a Goose reader at controlled scheduling points. Live WAL as a DD backend remains blocked. Remaining gaps include general attach, automated contention retries, multi-region index maintenance, general writes, checkpoint resizing, reset, worker scheduling and DD restart.
 
 The [live write and checkpoint plan](PAGER.md#live-wal-write-and-checkpoint-plan) separates the bounded append gate below from autonomous recovery, checkpoints and adoption. The replacement gate must stay nonzero.
 
@@ -334,4 +334,19 @@ Both direct profiles require `tests/gate.py wal-checkpoint`. [The checkpoint](sq
 | test_cuts | Kill before and after log sync, after every page, after database sync and around progress publication and release. Require exact nBackfill and nBackfillAttempted, stock recovery of interrupted copies, Goose retry and stock reopen. |
 | test_faults | Inject EIO at both syncs and ENOSPC at each page. A file-size limit forces a partial write within an existing page. Check actual bytes, unpublished backfill, intact WAL and successful recovery and retry. |
 
-This stage excludes active readers and writers during copying. It implements neither the full SQLite checkpoint mode API nor partial PASSIVE progress. Only stock performs reset. Process kills and syscall errors do not establish power-loss durability. The DD replacement gate must still exit 2.
+This stage excludes active readers and writers during copying. See the separate PASSIVE gate below. Only stock performs reset in this test. Process kills and syscall errors do not establish power-loss durability. The DD replacement gate must still exit 2.
+
+## Reader-aware PASSIVE · partial B2, B5 and B6
+
+Both profiles run `tests/gate.py wal-passive`. [The live checkpointer](sqlite/live_passive.goose) needs a trusted active owner and existing database, WAL and SHM files. The captured prefix must fit one region, with 4096-byte pages and an already complete, same-size base of at most 36 pages. Follow the [pager protocol](PAGER.md#recovery-checkpoint-and-reset). The fixture driver emits the SQLite PASSIVE status triple. A competing checkpointer returns `1 -1 -1`. A reader can limit progress to zero without a busy result. Even an interrupted writer’s physical tail stays out of the captured commit. Never acquire WRITE for PASSIVE.
+
+[The differential harness](tests/wal_passive.py) initializes two identical DD shards with pinned stock SQLite and applies the same commits and pins. Compare the status triple, base bytes, all read marks, completed and attempted progress, unchanged WAL bytes, old and fresh typed views, cross-process stock reopen and integrity.
+
+| Required test | Evidence |
+|---|---|
+| test_pins | With readers at frames 2, 4 and 6, the seven-frame log advances through 2, 2, 4, 6 and 7. A page shadowed beyond the safe end stays unchanged. Check the kernel lock trace. |
+| test_zero, test_competing | A database-only pin prevents all copying. Another Goose checkpointer and a stock checkpointer both report busy while CKPT is owned. |
+| test_writer, test_racing_commit | Checkpoint during a real stock spill. Separately let a writer commit between WAL sync and page copying. Publish only the captured progress, then finish at the new end. |
+| test_cuts, test_errors | Kill at seven barriers. Inject both sync failures, both page write failures and a real partial page write. Check attempted versus completed progress, pinned visibility and independent recovery, then require byte-exact retry against stock. |
+
+This covers a bounded PASSIVE operation. No implicit recovery on attachment, automatic checkpoint scheduling, wait policy, file growth, shrink, multi-region support or DD worker integration. Requiring database sync on partial progress is a conservative extra barrier.

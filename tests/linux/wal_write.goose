@@ -1,3 +1,4 @@
+import sqlite.live_passive;
 import sqlite.live_checkpoint;
 import sqlite.live_recover;
 import sqlite.live_write;
@@ -22,6 +23,7 @@ fn main() {
     var argv = args();
     let op = sqlite::Mutation { identity: sqlite::Key { worker: "w", binding: "b", key: "73" },
                                 value: "a\0b", encoding: "binary", .. };
+    if argv.len == 4 && argv[1] == "passive" { passive(argv[2],argv[3]); return; }
     if argv.len == 4 && (argv[1] == "recover" || argv[1] == "checkpoint") { recover(argv[2],argv[3],argv[1] == "checkpoint"); return; }
     if argv.len == 2 && argv[1] == "scan" { scan(); return; }
     if argv.len == 2 && argv[1] == "encode" { encode(op); return; }
@@ -91,4 +93,19 @@ fn recover(name: const u8[:], stop: const u8[:], backfill: bool) {
     if result == sqlite::Outcome.Rejected { exit(3); }
     if result == sqlite::Outcome.Busy { exit(7); }
     exit(6);
+}
+
+fn passive(name: const u8[:], stop: const u8[:]) {
+    var dir = linux::Directory {};
+    if linux::directory(".",dir) != 0 { exit(2); }
+    var observer = Pause { stop: stop };
+    var report = pager_linux::Progress {};
+    let result = pager_linux::passive(dir,name,report,observer);
+    if linux::close(dir) != 0 { exit(6); }
+    if result == pager_linux::Checkpoint.Busy { write_stdout("1 -1 -1\n"); return; }
+    if result == pager_linux::Checkpoint.Refused { exit(3); }
+    if result != pager_linux::Checkpoint.Complete { exit(6); }
+    var out: u8[>..] = [];
+    format(out,"0 ",report.frames," ",report.backfilled,"\n");
+    write_stdout(out[..]);
 }

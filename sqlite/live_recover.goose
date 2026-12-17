@@ -29,14 +29,8 @@ fn first_owner(r: WalReader&, dir: const linux::Directory&, name: const u8[:], w
     let shared = linux::lock_shared(r.db,0x40000002,510);
     if shared != 0 { return lock_status(shared); }
     if linux::unlock(r.db,0x40000000,1) != 0 { return sqlite::Outcome.Failed; }
+    if !journal_absent(dir,name) { return sqlite::Outcome.Rejected; }
     var path: u8[>..] = [];
-    path.append(name);
-    path.append("-journal");
-    var undo = linux::File {};
-    let journal = linux::open_readonly(dir,path[..],undo);
-    if journal == 0 { let _ = linux::close(undo); }
-    if journal != -2 { return sqlite::Outcome.Rejected; }
-    path.clear();
     path.append(name);
     path.append("-wal");
     if linux::open_readonly(dir,path[..],r.log) != 0 || !separate_files(r.db,r.log) {
@@ -134,4 +128,14 @@ fn copy_lookup(r: const WalReader&, region: const u8[:], start: i64, stop: i64) 
         if !publish_word(r,i*4,binary::u32le(region,i*4)) { return false; }
     }
     return true;
+}
+
+fn journal_absent(dir: const linux::Directory&, name: const u8[:]) -> bool {
+    var path: u8[>..] = [];
+    path.append(name);
+    path.append("-journal");
+    var undo = linux::File {};
+    let journal = linux::open_readonly(dir,path[..],undo);
+    if journal == 0 { let _ = linux::close(undo); }
+    return journal == -2;
 }

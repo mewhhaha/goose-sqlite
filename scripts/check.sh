@@ -25,5 +25,6 @@ timeout 60 /usr/bin/python3 -B tests/gate.py wal-append
 timeout 90 /usr/bin/python3 -B tests/gate.py wal-write
 timeout 90 /usr/bin/python3 -B tests/gate.py wal-recover
 timeout 90 /usr/bin/python3 -B tests/gate.py wal-checkpoint
+timeout 90 /usr/bin/python3 -B tests/gate.py wal-passive
 echo 'PARTIAL · DD rollback KV, Memory and cache tested. Gate B replacement remains BLOCKED'
 /usr/bin/python3 -B tests/metrics.py "${1:-release}"
