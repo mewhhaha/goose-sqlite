@@ -163,3 +163,29 @@ checks 426 complete prefixes on the first list and 42 on each subsequent
 list. The task counters cover the whole server process group. They cannot
 isolate guest object construction, which remains a separate Linux task.
 No new registration, shared state or lock lifetime is required.
+
+## First shard open handoff
+
+Keep the ordinary list on the 7951dc8 pin and existing scope policy.
+The [staged first-open experiment](SHARD_OPEN.md) at
+72a06836c68ebdfa9e72e37510ee2e126e6e0c62 retains a mark solely inside
+DD's synchronous ensure_state_shard. No new host registration is needed
+to reproduce it. Do not stage this policy in ordinary DD. A peer can
+commit between any two revision reads and a stock checkpoint can be
+delayed by the retained mark.
+
+The next useful host experiment is a versioned, descriptor-relative
+identity check for the three live names and journal absence. Preserve
+regular-file checks, no symlink following, descriptor ownership, error
+reporting and permissions. Compare against fresh open/fstat/close
+under the same WRITE and CKPT guards. Reject rename, unlink, replaced
+WAL or SHM, inaccessible paths, unexpected journal and stale directory
+owners. Never cache path results across statements. Reuse the Linux
+provider for any host change. There is no parallel SQLite ABI.
+
+The 33-frame release first request would need to recover about 7.6 ms
+of CPU, roughly 24 microseconds per recheck, just to match the control
+in this sample. This is a target for measurement. The one-frame case
+has less checksum work to save. Re-run both profiles and all three
+lengths before making a policy decision. Never merge the four reads
+into one SQL transaction or warm the shards ahead of the first request.

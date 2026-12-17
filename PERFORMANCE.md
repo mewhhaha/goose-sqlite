@@ -1,5 +1,10 @@
 # Matched DD read costs
 
+See the [first-shard follow-up](SHARD_OPEN.md) for the 7951dc8
+control, stock and staged read unit across checkpointed, one-frame
+and 33-frame WALs. It includes fresh-process response time, group CPU,
+memory and per-shard validation counts. Ordinary policy is unchanged.
+
 ## Retained list follow-up
 
 Use the [ordinary gate requirements](SPEC.md#ordinary-native-dd-gate)

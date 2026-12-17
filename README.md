@@ -12,6 +12,11 @@ A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DDâ
 
 ## DD read measurements
 
+The [cold shard experiment](SHARD_OPEN.md) cut first-request WAL
+validation from 426 scans to 106 at 33 frames. Median first response
+rose from 73.31 to 81.04 ms in release. The extra identity checks
+outweighed the savings. The experiment remains disabled by default.
+
 The [matched DD server comparison](PERFORMANCE.md) runs the same
 requests on stock DD and two registered Goose builds. The [readiness
 matrix](READINESS.md) covers all 62 pinned runtime SQL literals,
