@@ -118,6 +118,7 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         } else if !recovery_extent(r) || !rebuild_region(r,region[..],observer) {
             result = sqlite::Outcome.Failed;
         } else {
+            r.may_backfill = writable;
             observer.phase("ready",0);
             return sqlite::Outcome.Recovered;
         }

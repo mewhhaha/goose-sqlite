@@ -95,7 +95,10 @@ class Cold(Fixture):
             self.shm.write_bytes(stale)
 
     def start(self,stop="-",mode="recover",trace=None,inject=None):
-        cmd = [*CMD,mode,self.path.name,stop]
+        cmd = [*CMD,mode,self.path.name]
+        if mode == "disposable":
+            cmd.append("4")
+        cmd.append(stop)
         if trace:
             fault = ["-e","inject="+inject] if inject else []
             cmd = ["strace","-qq","-yy","-o",trace,"-e","trace=fcntl,fsync,pwrite64,ftruncate",
@@ -238,3 +241,24 @@ class TestRebuild(Cold):
                     self.assertEqual(state(db),expected)
                 if i%2:
                     self.finish(p)
+
+    def test_writer_crash(self):
+        for stop in ("frame1","header3","frame3","synced0","entry3","half48","half0","copy0"):
+            with self.subTest(stop=stop):
+                self.cold(stop)
+                owner = self.start("ready0")
+                writer = self.start(stop,mode="disposable")
+                self.kill(writer)
+                self.finish(self.start(),7)
+                self.kill(owner)
+                log = raw(self.wal)
+                expected,index = oracle(self.base,log)
+                self.assertEqual(expected,self.old if stop in ("frame1","header3") else self.new)
+                reopened = self.start("ready0")
+                self.assertEqual(raw(self.shm),index)
+                self.assertEqual(raw(self.wal),log)
+                with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
+                    self.assertEqual(state(db),expected)
+                    db.execute("UPDATE state_floor SET version=10")
+                    self.assertEqual(state(db),{**expected,"state_floor":[(1,1,10)]})
+                self.finish(reopened)

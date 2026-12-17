@@ -22,10 +22,12 @@ root struct WalReader {
     header: u8[48] = [0; 48],
     slot: i64 = -1, // 0 is held for a database-only snapshot
     pinned: bool = false,
+    may_backfill: bool = false,
 }
 
 fn end_read(r: WalReader&) -> bool {
     r.pinned = false;
+    r.may_backfill = false;
     var ok = true;
     if r.region.token != 0 && linux::unmap(r.region) != 0 { ok = false; }
     if r.slot >= 0 && linux::unlock(r.shm, WAL_READ+r.slot, 1) != 0 { ok = false; }

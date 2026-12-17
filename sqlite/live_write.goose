@@ -19,6 +19,10 @@ fn clean_index(r: const WalReader&, log: const u8[:], buf: u8[:]) -> bool {
         let page = binary::u32be(log,32+i*sqlite::FRAME_SIZE);
         if sqlite::index_entry(buf,i+1,page) < 0 { return false; }
     }
+    return lookup_matches(r,buf);
+}
+
+fn lookup_matches(r: const WalReader&, buf: const u8[:]) -> bool {
     for i in 34..8192 {
         if linux::load_acquire(r.region,i*4) != binary::u32le(buf,i*4) { return false; }
     }

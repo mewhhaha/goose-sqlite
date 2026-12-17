@@ -1,6 +1,6 @@
 # Pager and recovery design
 
-**Next slice.** Add overflow allocation to the journaled KV growth path. Test reclaim and interrupted recovery before allowing page reuse. For WAL, use the first-owner lease to start an uncontended same-size backfill before enabling concurrent checkpoints. Keep the actual DD WAL adoption gate separate.
+**Next slice.** Add overflow allocation to the journaled KV growth path. Test reclaim and interrupted recovery before allowing page reuse. For WAL, extend the quiescent checkpoint to respect live reader marks. First compare a pinned old reader and two newer revisions with stock PASSIVE, including failure before publishing partial progress. Keep the actual DD WAL adoption gate separate.
 
 **Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
 
@@ -88,7 +88,7 @@ After either path, fence and verify the mark, both headers, nBackfill and nBackf
 
 Keep a nonzero pin while stock writers append and checkpoints run. Serialize its base copy against the checkpoint lock at byte 121. Read the WAL only through mxFrame, require matching salts, commit size and rolling checksums, and materialize through the frozen scanner. Unmap, unlock and close before exposing the test result. Fail closed on a missing mark, lock conflict or inconsistent view. This interface assumes a trusted, active stock owner. Never truncate a mapped extent.
 
-The [reader gate](SPEC.md#live-wal-reader-gate--partial-b2-and-b5) exercises stock publication, a partial checkpoint and reset after release. Before enabling WAL, reverse roles with a Goose writer and stock reader. Interrupt writer and checkpointer processes at sync boundaries. Require newest complete commits and integrity on reopen with both engines. Neither the standalone file probe nor a frozen WAL scanner tests that contract.
+The [reader gate](SPEC.md#live-wal-reader-gate--partial-b2-and-b5) exercises stock publication, a partial checkpoint and reset after release. The bounded writer and checkpoint gates also reverse roles and interrupt publication. Before enabling WAL, exercise the same failures under DD worker scheduling and concurrent checkpoint progress. Require newest complete commits and integrity on reopen with both engines. Neither the standalone file probe nor a frozen WAL scanner tests that contract.
 
 ## Per-command savepoints
 
@@ -98,7 +98,7 @@ The outer transaction seals page one exactly once. A replay-only group has no di
 
 ## Live WAL write and checkpoint plan
 
-**Bounded append implemented, blocked for adoption.** Follow the [SQLite WAL file format](https://sqlite.org/fileformat2.html#wal_file_format), [shared index and locks](https://sqlite.org/walformat.html) and [checkpoint modes](https://sqlite.org/c3ref/wal_checkpoint_v2.html). Keep the same DD operations, transaction-local page views, savepoints, ordered reply buffering and change set. Select the snapshot source and publication policy at the pager boundary. Do not reinterpret WAL pages as DELETE images, write the base during append or use rename to simulate a transaction.
+**Bounded append, recovery and quiescent backfill implemented. Adoption remains blocked.** Follow the [SQLite WAL file format](https://sqlite.org/fileformat2.html#wal_file_format), [shared index and locks](https://sqlite.org/walformat.html) and [checkpoint modes](https://sqlite.org/c3ref/wal_checkpoint_v2.html). Keep the same DD operations, transaction-local page views, savepoints, ordered reply buffering and change set. Select the snapshot source and publication policy at the pager boundary. Do not reinterpret WAL pages as DELETE images, write the base during append or use rename to simulate a transaction.
 
 ### First independent atomic write test
 
@@ -121,7 +121,7 @@ Publish the native checksum-protected header with updated change sequence, end f
 
 [First-owner recovery](sqlite/live_recover.goose) takes database SHARED and exclusive DMS before acquiring WRITE, CKPT and RECOVER as bytes 120–122, then reader locks 1–4 at 124–127. DMS excludes all stock owners, including idle ones. Release the recovery bytes and downgrade DMS in place only after a verified pair. A process death releases kernel locks. The next first owner must reconstruct even when both old headers look valid. Rebuilding under a shared DMS would risk exposing an older cached snapshot or overwriting a concurrent publication.
 
-The first checkpoint stage targets an existing complete base of the same size, a clean WAL end and no other readers. Require exclusive CKPT, WRITE and reader bytes 0–4, revalidate the end, generation, checksums and lookup arrays, set nBackfillAttempted, sync the WAL, then copy each latest page once with page one last. Sync the database and publish nBackfill only after verification. Leave WAL bytes, salts, end frame and index intact. Any conflict must stop before changing data. An interrupted copy is recoverable through the unchanged WAL. Compare with separate stock checkpoint bytes. This conservative lock set excludes concurrent readers and writers. It does not implement SQLite PASSIVE progress.
+[The first checkpoint stage](sqlite/live_checkpoint.goose) targets an existing complete base of the same size, a clean WAL end and no other readers. Require exclusive CKPT, WRITE and reader bytes 0–4, revalidate the end, generation, checksums and lookup arrays, set nBackfillAttempted, sync the WAL, then copy each latest page once with page one last. Sync the database and publish nBackfill only after verification. Leave WAL bytes, salts, end frame and index intact. Any conflict must stop before changing data. An interrupted copy is recoverable through the unchanged WAL. Compare with separate stock checkpoint bytes. This conservative lock set excludes concurrent readers and writers. It does not implement SQLite PASSIVE progress.
 
 Only reset after confirmed full backfill under WRITE and exclusion of all nonzero readers. Advance the generation salts, reset the paired headers, checkpoint progress and read marks and delay reuse until the next valid WAL header is synchronized as required. A reader on slot zero must retain its prior database view. Keep destructive truncation, last-close teardown and concurrent reset disabled until separately exercised.
 
