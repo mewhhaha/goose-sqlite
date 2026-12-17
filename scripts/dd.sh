@@ -11,14 +11,27 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 tar -xzf "toolchain/$archive" --strip-components=1 -C "$stage" "dd-$rev/src"
 src="$stage/src"
-"$goosew" "$src/dd_storage_bench.goose" --target wasm-direct -O2 -o "$stage/native.wasm"
-if "$aot" "$stage/native.wasm" --backend x64 -o "$stage/native" 2>"$stage/probe.log"; then
-    echo "Unmodified DD probe now compiles. Reassess the blocked integration and run the native benchmark." >&2
-    exit 1
-fi
-cat "$stage/probe.log" >&2
-grep -Fq 'standalone executable import "env"::"sql_open"' "$stage/probe.log"
-echo 'BLOCKED · unmodified DD adapter, env.sql_open. Testing synchronous stock reference and opt-in rollback KV, Memory and cache separately.'
+# The same slice argument has different Wasm lowering by memory model.
+# The returned handle owns database state. Require the pinned link blocker
+# explicitly until a DD-compatible database owner is available.
+probe_dd_import() {
+    local mode=$1 params=$2 opt=$3
+    shift 3
+    local module="$stage/$mode.wasm" output="$stage/$mode" log="$stage/$mode.log"
+    "$goosew" "$src/dd_storage_bench.goose" --target wasm-direct "$opt" "$@" -o "$module"
+    test -s "$module"
+    local status=0
+    "$aot" "$module" --backend x64 -o "$output" 2>"$log" || status=$?
+    cat "$log" >&2
+    if [[ "$status" != 4 || -e "$output" ]] ||
+       ! grep -Fq "standalone executable import \"env\"::\"sql_open\" (FuncType { params: [$params], results: [I64] }) is not supported" "$log"; then
+        echo "Unexpected DD $mode link result. Reassess the blocker and run the native benchmark if linked." >&2
+        exit 1
+    fi
+    echo "BLOCKED · unmodified DD $mode env.sql_open. No candidate executable."
+}
+probe_dd_import memory32 I64 "${1:--O2}"
+probe_dd_import memory64 'I64, I64' "${1:--O2}" --wasm-memory64 --wasm-max-pages 65536
 
 # Test opt-in state integration in a fresh source tree. Reuse the pinned
 # storage struct, DD crypto, public wrappers and the exact same call trace.

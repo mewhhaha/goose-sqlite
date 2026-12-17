@@ -43,7 +43,7 @@ These are mandatory acceptance cases. **The combined replacement gate remains bl
 | B6 | Interrupt before and after commit, then verify reopen and integrity. Fault-inject writes, sync, truncation, journal recovery and WAL checkpoints. Require whole pre- or post-commit state and survival of acknowledged durable commits. A process kill alone cannot prove power-loss behavior. |
 | B7 | Run DD's actual opt-in storage path with no native SQLite dependency. Compare with the pinned stock baseline and revert to stock on the same disposable files. Verify operations, indexes and integrity after reopen. |
 
-Unmodified DD's direct Wasm build currently reaches an unsupported wtime-aot x64 import, env.sql_open. Capture this separately from the offline gate. An oracle adapter must never become a shipped dependency or a substitute for B7.
+The unmodified DD storage benchmark reaches unsupported wtime-aot x64 import `env.sql_open`. Both profiles run [scripts/dd.sh](scripts/dd.sh) with direct Wasm in memory32 and memory64 modes before staging the synchronous fixture. Require a fresh nonempty module, linker exit 4, the exact function signature and no native output. The memory32 type is `(i64) → i64`. The memory64 type is `(i64,i64) → i64`, matching goose-linux's reported full-server blocker. A changed diagnosis or successful link stops this negative control for review. See [the DD integration sequence](PAGER.md#dd-linkage-after-growth). An oracle adapter must never become a shipped dependency or a substitute for B7.
 
 ### DD reference harness
 
