@@ -1,0 +1,89 @@
+diff --git a/sqlite/window.goose b/sqlite/window.goose
+index f72c674..29667ad 100644
+--- a/sqlite/window.goose
++++ b/sqlite/window.goose
+@@ -629,2 +628,0 @@ fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i
+-    if s.literal >= 0 && ascii_keys(data[s.length..s.key_end])
+-        && ascii_keys(data[s.encoding..s.encoding_end]) { return s.literal; }
+@@ -648,0 +647,3 @@ fn ascii_keys(data: const u8[:]) -> bool {
++    if data.len >= 4 && data.len < 8 {
++        return ((binary::u32le(data,0)|binary::u32le(data,data.len-4))&0x80808080) == 0;
++    }
+@@ -762,3 +763,18 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
+-                let size,ok = sqlite::read_varint(page,pos);
+-                let id,complete = sqlite::read_varint(page,pos);
+-                if !ok || !complete || size <= 0 || size > sqlite::MAX_MUTABLE_RECORD || id <= previous { return -1; }
++                // Decode two short varints in place when both continuation
++                // bits and both terminators are present. A different width,
++                // including a nine-byte signed rowid, uses the full parser.
++                var size: i64 = 0;
++                var id: i64 = 0;
++                if pos <= 4092 && page[pos] >= 128 && page[pos+1] < 128
++                    && page[pos+2] >= 128 && page[pos+3] < 128 {
++                    size = ((page[pos] as i64-128) << 7) | page[pos+1];
++                    id = ((page[pos+2] as i64-128) << 7) | page[pos+3];
++                    pos += 4;
++                } else {
++                    let payload,ok = sqlite::read_varint(page,pos);
++                    let key,complete = sqlite::read_varint(page,pos);
++                    if !ok || !complete { return -1; }
++                    size = payload;
++                    id = key;
++                }
++                if size <= 0 || size > sqlite::MAX_MUTABLE_RECORD || id <= previous { return -1; }
+@@ -767,0 +784,9 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
++                    // A validated literal layout fixes every integer. The
++                    // header and all text still come from this exact cell.
++                    if scan.literal >= 0 && scan.length > 0 && scan.size == size
++                        && page[pos..pos+scan.length] == scan.header[..scan.length]
++                        && ascii_keys(page[pos+scan.length..pos+scan.key_end])
++                        && ascii_keys(page[pos+scan.encoding..pos+scan.encoding_end]) {
++                        highest = max(highest,scan.literal);
++                        continue;
++                    }
+diff --git a/tests/dd_window.py b/tests/dd_window.py
+index 8db77b5..a226189 100644
+--- a/tests/dd_window.py
++++ b/tests/dd_window.py
+@@ -288,0 +289,34 @@ class TestWindow(unittest.TestCase):
++    def test_revision_widths(self):
++        # Two-byte local cell pairs alternate with both shorter and wider
++        # encodings, changing header, text, and literal bodies in place.
++        db = self.seed(self.state,17500,151)
++        db.execute("UPDATE worker_kv SET encoding='text',version=1")
++        db.execute("UPDATE state_floor SET version=1")
++        for i,size in ((127,3),(128,151),(129,4000),(130,4500),(16383,151),(16384,151)):
++            db.execute("UPDATE worker_kv SET value=zeroblob(?) WHERE rowid=?",(size,i))
++        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
++        query = "SELECT max(version) FROM worker_kv"
++        with closing(sqlite3.connect(self.state)) as older:
++            older.execute("BEGIN")
++            self.assertEqual(older.execute(query).fetchone(),(1,))
++            for i in (127,128,129,130,16383,16384):
++                db.execute("UPDATE worker_kv SET version=?,deleted=1 WHERE rowid=?",(i,i))
++                answer = db.execute(query).fetchone()[0]
++                self.assertEqual(int(run(self.root,"init","x").split()[-1]),answer)
++                self.assertEqual(older.execute(query).fetchone(),(1,))
++                db.execute("UPDATE worker_kv SET version=1,deleted=0 WHERE rowid=?",(i,))
++        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
++        self.assertEqual(run(self.root,"init","x").split()[-1],b"1")
++        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
++        for n in range(4,8):
++            # Bad text of the same width at the last byte must still fail.
++            db.execute("UPDATE worker_kv SET encoding=?",("a"*n,))
++            db.execute("UPDATE worker_kv SET encoding=cast(? AS TEXT) WHERE rowid=333",
++                       (b"a"*(n-1)+b"\xff",))
++            self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
++            p = subprocess.run([*CMD,"disposable-write",self.state.name,"raw"],
++                               input=batch(99,1,[("k",b"new",0,0)]),cwd=self.state.parent,
++                               capture_output=True,timeout=15)
++            self.assertEqual((p.returncode,p.stderr),(7,b""))
++            self.assertEqual(self.state.with_suffix(".db-wal").stat().st_size,0)
++
+diff --git a/tests/gate.py b/tests/gate.py
+index 0c39481..0323970 100644
+--- a/tests/gate.py
++++ b/tests/gate.py
+@@ -15 +15 @@ REQUIRED = {
+-    "dd-window": ("dd_window", {"TestWindow": "cache_read kv_read shard_catalog ceiling siblings floor transition group_transition extent large_kv revision_map revision_dense revision_damage revisions revision_runs writer_prefix writer_growth high_offset space_limit space_refusal interrupt"}),
++    "dd-window": ("dd_window", {"TestWindow": "cache_read kv_read shard_catalog ceiling siblings floor transition group_transition extent large_kv revision_map revision_dense revision_widths revision_literals revision_damage revisions revision_runs writer_prefix writer_growth high_offset space_limit space_refusal interrupt"}),

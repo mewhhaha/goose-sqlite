@@ -1781,3 +1781,28 @@ the four [sidecar recordings](SIDECARS.md) against their respective
 profiles, schedules and binary pins. The filename patch is excluded
 from ordinary builds. Do not infer one-frame performance from a
 zero-byte WAL with live shared memory.
+
+### Revision decoder trial
+
+[Runtime acceptance](RUNTIME.md) applies to the ordinary DD path.
+The [experimental diff](benchmarks/dd-reads/runtime-revision.patch)
+is relative to `21bf9ab7b35576c990462f8b0d32d1aee63c95c5`.
+It must produce Git tree `dc51b62553863c340a7e36c4815b0ee21db770ae`.
+Keep it out of shipped code pending repeatable runtime evidence.
+
+The trial reads table leaf cells under the existing statement mark.
+When both the payload size and positive rowid have two-byte varints,
+check all four continuation bits and the remaining page width before
+decoding them together. The general parser still handles every other
+width. Require strict increasing rowids, payload bounds, correct overflow
+handling and complete header equality before using a zero-width
+integer. Validate text in the current record, including separate UTF-8
+checks when any key byte has its high bit set. Nothing survives unlock.
+
+The patch extends `dd-window` with stock-generated mixed cell sizes at
+rowids 127, 128, 129, 130, 16383 and 16384. Require exact MAX under an
+older reader, a later lower maximum, stock checkpoint and integrity.
+For malformed final bytes of four through seven byte encodings require
+the write to fail before appending to the empty WAL. Use the writer
+guard to check refusal because DD startup can return a stored floor
+when querying a table fails. Do not treat a floor as proof of a scan.
