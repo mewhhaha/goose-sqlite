@@ -23,7 +23,7 @@ def measure(stock,baseline,candidate):
     import dd_matched
     import read_cost as io
     pins=[sha256(p.read_bytes()).hexdigest() for p in (stock,baseline,candidate)]
-    assert pins[0]==io.STOCK==STOCK and tuple(pins[1:]) in OPEN.values()
+    assert pins[0]==io.STOCK==STOCK and any(pins[1]==old and pins[2] in new for old,*new in OPEN.values())
     assert sqlite3.sqlite_version=="3.46.1"
     print("SHORT",*pins,flush=True)
     executables={"baseline":baseline,"open":candidate}
@@ -44,7 +44,8 @@ def measure(stock,baseline,candidate):
 def report(path):
     head,*rows=path.read_text().splitlines()
     profile=path.stem.split("-")[-1]
-    assert head.split()==["SHORT",STOCK,*OPEN[profile]]
+    assert head.split()[:3]==["SHORT",STOCK,OPEN[profile][0]]
+    assert len(head.split())==4 and head.split()[3] in OPEN[profile][1:]
     samples={}
     for (f,t,tag),line in zip(schedule(),rows,strict=True):
         marker,frames,trial,provider,*wall=line.split()

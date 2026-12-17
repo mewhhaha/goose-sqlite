@@ -1592,3 +1592,13 @@ new host import or change to reader marks. The independent byte path
 remains in use for other pager operations. The DD range checksum
 test flips each of the 3,996 bytes separately, checks wrong lengths,
 then reuses the buffer for independent rolling checksum comparisons.
+
+Use `DD_MATCHED_READS=words` for the cumulative ordinary DD server
+comparison and `DD_LIST_PHASES=words` for the separate timed storage
+probe. The original `open` pair remains reproducible. Both use identical
+`4c71271` control binaries. Preserve the 12 fresh starts per provider
+and WAL setting, six CPU runs, and independent 20-pair zero/one-frame
+retest. The [release data](benchmarks/dd-reads/b93fcd4-release.dat)
+includes a high 33-frame CPU observation. The [short-WAL
+retest](benchmarks/dd-reads/b93fcd4-short-release.dat) includes two
+slow first requests at one frame. Do not infer a worst-case bound.

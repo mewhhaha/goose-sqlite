@@ -115,7 +115,7 @@ def timers(app):
     change(owner,"        if i == pool.len {","        let tick = clock_ns();\n        if i == pool.len {")
     change(owner,'        if linux::directory(".", pool[i].dir)', '''        slot_ns += clock_ns()-tick;
         if linux::directory(".", pool[i].dir)''')
-    if os.getenv("DD_LIST_PHASES")=="open":
+    if os.getenv("DD_LIST_PHASES") in ("open","words"):
         wrap(owner,"attach","r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:], writable: bool, target: sqlite::Target","r,dir,path,writable,target","bool","attach_ns")
         wrap(app/"sqlite/live_bootstrap.goose","prepare_catalog","dir: linux::Directory&, path: const u8[:], target: sqlite::Target","dir,path,target","bool","prepare_ns")
         change(w,'var max_ns: i64 = 0;', 'var max_ns: i64 = 0;\nvar transfer_ns: i64 = 0;')
@@ -144,7 +144,7 @@ def timers(app):
                 print(queries);''')
 
 
-    if os.getenv("DD_LIST_PHASES")=="open":
+    if os.getenv("DD_LIST_PHASES") in ("open","words"):
         trace.write_text("import sqlite.live_bootstrap;\n"+trace.read_text())
         change(trace,"            ddsql::slot_ns = 0;", """            ddsql::attach_ns = 0;
             pager_linux::prepare_ns = 0;
@@ -164,7 +164,7 @@ def sample(exe,folder,trial,unit):
     identity=os.getenv("DD_LIST_PHASES")=="identity"
     detail=identity or os.getenv("DD_LIST_PHASES")=="bootstrap"
     width=16 if identity else 9
-    step=15 if os.getenv("DD_LIST_PHASES")=="open" else 12
+    step=15 if os.getenv("DD_LIST_PHASES") in ("open","words") else 12
     *values,body=p.stdout.split(b'\n',32*(12+width if detail else step))
     if detail:
         counts=values[32*12:]
@@ -199,7 +199,7 @@ def measure(stock,executables):
     with TemporaryDirectory() as tmp:
         root=Path(tmp)
         files=io.prepare(root,stock,"list",100000)
-        if os.getenv("DD_LIST_PHASES")=="open":
+        if os.getenv("DD_LIST_PHASES") in ("open","words"):
             print("provider trial index total slots attach prepare open_other prefix schema transfer revision_walk rows guards rest",flush=True)
         else:
             print("provider trial index total slots open_io prefix schema maxima rows guards rest",flush=True)

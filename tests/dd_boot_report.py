@@ -11,9 +11,11 @@ UNITS={"release":"4ff960b190a22714b7fae4ab8cc9955e0f9b8ab7bdf5f9cfbef7c08c7a3e22
        "fast":"7d52dd3edb712df07d927b666bdef578a92950db2864dfe7cbb9d110123c8b64"}
 OPEN={
     "release":("99c8c5c610a95b0af67f49ed3f367e9d8a84036963dbe41e24c6293dd4432685",
-               "a3a957f64ab8eebdd99d92668071cdc2826e1411fdb0f3916323efc2e5248cd3"),
+               "a3a957f64ab8eebdd99d92668071cdc2826e1411fdb0f3916323efc2e5248cd3",
+               "a036e6a1f4d07d118796396cf909c254367000bfcca1a2f02ccc5cc9d129ef5b"),
     "fast":("f5b9f6988d5f41a7ecdd6b5035b87bc4dbb16a035fbf2978a40414b26290cc87",
-               "840110985cdcfa73d12bd5737d35fa7cccc684b268ba150f1136cae114e42602"),
+               "840110985cdcfa73d12bd5737d35fa7cccc684b268ba150f1136cae114e42602",
+               "99e91c40ee82a50f98e322c1cff6679ece2e42c34795e766a1a7959be7619034"),
 }
 TAGS=("stock","baseline","unit")
 IDENTITY={"fast":"5513497271583793ed30b989a1ef732f2d9f8058d4c846239ed9b17fe4af0569","release":"bf06487a385df02628ef0805a8af845bdee9f0d20fdb1d7a7db32f32387aba1d"}
@@ -70,7 +72,7 @@ def report(path):
     fixed=(ROOT/f"7951dc8-{profile}.txt").read_text().splitlines()
     assert bins["stock"]==fixed[0].split()[-1]
     if "open" in tags:
-        assert (bins["baseline"],bins["open"])==OPEN[profile]
+        assert bins["baseline"]==OPEN[profile][0] and bins["open"] in OPEN[profile][1:]
     else:
         assert bins["baseline"]==fixed[2].split()[-1] and bins["unit"]==UNITS[profile]
     if "identity" in tags:
@@ -127,8 +129,13 @@ def report(path):
 
 def opening_report(header,rows):
     assert header=="provider trial index total slots attach prepare open_other prefix schema transfer revision_walk rows guards rest"
-    providers=("4c7127135403798895d977941f8895771c30d966","8d62601d3f75c81b1bba1dbef679a79d9b0ea6ed")
+    rows=list(rows)
+    candidate=rows[32].split()[0]
+    assert candidate in ("8d62601d3f75c81b1bba1dbef679a79d9b0ea6ed","b93fcd40bdbc5d16be0dd9a2d2162c6e3da7760d")
+    providers=("4c7127135403798895d977941f8895771c30d966",candidate)
+    rows=iter(rows)
     first={p:[] for p in providers}
+    warm={p:[] for p in providers}
     for t in range(4):
         for p in providers[::1 if t%2==0 else -1]:
             for j in range(32):
@@ -139,10 +146,14 @@ def opening_report(header,rows):
                 assert all((values[k]==0)==(j>0) for k in (1,2,3,4,7,8))
                 if j==0:
                     first[p].append(values)
+                else:
+                    warm[p].append(values)
     assert next(rows,None) is None
     print("First storage request, median ms",*header.split()[3:])
     for tag,samples in first.items():
         print(tag[:7],*(f"{median(v)/1e6:.3f}" for v in zip(*samples)))
+        print("Warm total and schema ms",tag[:7],
+              *(f"{median(row[k] for row in warm[tag])/1e6:.3f}" for k in (0,6)))
 
 
 def phase_report(path):
