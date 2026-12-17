@@ -334,8 +334,48 @@ class TestWindow(unittest.TestCase):
                 f.seek((trunk-1)*4096)
                 f.write(struct.pack(f">{2+len(leaves)}I",nxt,len(leaves),*leaves).ljust(4096,b"\0"))
                 trunk = nxt
-        self.assertLess(self.cache.stat().st_blocks*512,16*1024*1024)
+        # Allow the stock catalog and one physical trunk per 1017 pages.
+        self.assertLess(self.cache.stat().st_blocks*512,(512+last//1017)*4096)
         return last-original-1
+
+    def test_space_limit(self):
+        self.check_space(0)
+
+    def test_space_refusal(self):
+        self.check_space(1)
+
+    def check_space(self,extra):
+        # The ownership bound applies only when lending or retiring pages.
+        # Replacing the last row in place must work on both sides of it.
+        pages = 4194304+extra
+        free = self.sparse_cache(pages)
+        with closing(sqlite3.connect(self.cache,isolation_level=None)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            self.assertEqual(db.execute("PRAGMA freelist_count").fetchone(),(free,))
+            self.assertEqual(run(self.root,"cache","put","ns","k7",payload(b"s"*2400)),b"1\n")
+            self.assertEqual(db.execute(READ,("ns","k7")).fetchone()[2],b"s"*2400)
+            wal = self.cache.with_suffix(".db-wal")
+            before = wal.read_bytes()
+            ack = run(self.root,"cache","put","ns","k8",payload(b"t"*3072))
+            after = wal.read_bytes()
+            print("pages",pages,"bytes",self.cache.stat().st_size,"allocated bytes",self.cache.stat().st_blocks*512,
+                  "WAL before/after split",len(before),len(after),"result",ack,flush=True)
+            if extra:
+                self.assertEqual(ack,b"0\n")
+                self.assertEqual(after,before)
+                self.assertEqual(db.execute(READ,("ns","k8")).fetchall(),[])
+            else:
+                self.assertEqual(ack,b"1\n")
+                self.assertEqual(db.execute(READ,("ns","k8")).fetchone()[2],b"t"*3072)
+            self.assertEqual(db.execute("PRAGMA freelist_count").fetchone(),(free-1+extra,))
+            run(self.root,"checkpoint")
+            self.assertEqual(wal.stat().st_size,0)
+        with closing(sqlite3.connect(self.cache)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            self.assertEqual(db.execute("SELECT count(*) FROM cache_entries").fetchone(),(9-extra,))
+            self.assertEqual(db.execute(READ,("ns","k7")).fetchone()[2],b"s"*2400)
+            self.assertEqual(db.execute("PRAGMA page_count").fetchone(),(pages,))
+            self.assertEqual(db.execute("PRAGMA freelist_count").fetchone(),(free-1+extra,))
 
     def test_high_offset(self):
         pages = 2**20+17

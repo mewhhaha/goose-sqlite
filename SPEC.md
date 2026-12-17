@@ -873,6 +873,12 @@ Both direct profiles require the following cases in `dd-window`.
   counts, pinned visibility, frame numbers and commit size, bounded base
   and WAL transfers, a fresh process below 64 MiB VmHWM and restart. A
   deliberately aliased lock page must then fail mutation.
+* `space_limit` and `space_refusal` use stock-checked sparse caches at 16 GiB
+  and one page above. Both must permit a local replacement. At the limit a
+  split must reuse one free page. Above it the same split must be rejected
+  with a byte-identical WAL. Checkpoint, reopen and verify stock integrity,
+  row, page and freelist counts in both cases. These fixtures occupy about
+  17 MB each on the tested filesystem. Use a sparse-file-capable test volume.
 * `ceiling` rejects a mismatched physical extension. Larger sparse files
   alone do not establish populated workload performance.
 
