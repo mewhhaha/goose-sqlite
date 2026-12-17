@@ -412,9 +412,15 @@ common validator and WAL encoder. Only the final frame carries a commit
 size. Discard private staging on any refusal. If publication loses its
 outcome, retire the owner and reconcile through recovery.
 
-**Next.** Exercise every frame and synchronization cut in a full batch.
-Keep the twelve-frame recovery lookback and dirty budget coupled. Measure
-both write amplification and peak memory before extending capacity.
+The [group gate](SPEC.md#grouped-kv-writes-on-bounded-windows) covers a
+full set of twelve frames through sync and unlock. Before publication
+the window holds up to eleven 4096-byte images. Freezing into the common
+change set uses up to twelve more including the header. The encoded WAL
+suffix uses at most 49440 bytes. These are logical buffer lengths, with
+allocator capacity, the clean cache, freelist map and frame map separate.
+
+**Next.** Keep the twelve-frame recovery lookback and dirty budget
+coupled. Measure write amplification and peak memory at each new limit.
 Larger sets require a matching recovery bound, staged overflow ownership
 and fault coverage at the new edge. Keep Memory command savepoints and
 outbox atomicity on the same eventual pager, with no per-command commit.

@@ -520,7 +520,16 @@ fn write_batch(path: const u8[:], mode: const u8[:]) {
     if mode == "evidence" { inspect_revision(db); return; }
     if mode == "grouped" { grouped_inbox(db); return; }
     if mode == "stale" { stale_batch(batch,7); }
-    else if mode == "raw" {
+    else if mode == "raw-profile" {
+        // Length framing leaves stdin available for the post-commit probe.
+        var line: u8[>..] = [];
+        if !read_line(line) { abort("missing length"); }
+        let n,valid = parse_int(line[..]);
+        if !valid || n < 1 || n > 262144 { abort("invalid length"); }
+        while batch.len < n && read_stdin(batch,n) {}
+        if batch.len != n { abort("short input"); }
+    }
+    else if mode == "raw" || mode == "raw-uncertain" {
         while batch.len <= 262144 && read_stdin(batch,262145) {}
         if batch.len > 262144 { exit(2); return; }
     }
@@ -549,10 +558,11 @@ fn write_batch(path: const u8[:], mode: const u8[:]) {
     } else {
         ok = run_job(BatchJob { db: db, write: true, batch: batch[..] },rows);
     }
-    if mode == "uncertain" {
+    if mode == "raw-profile" && ok { pause(); }
+    if mode == "uncertain" || mode == "raw-uncertain" {
         if ok || rows.len != 0 || sql_prepare(db,FLOOR) != -1 { abort("uncertain loan reused"); }
         dd_db_close(db);
-        pause();
+        if mode == "uncertain" { pause(); }
     }
     dd_db_close(db);
     if !ok {

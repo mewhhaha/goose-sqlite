@@ -916,10 +916,38 @@ and queue supervision require separate composed evidence.
   with intervening stock commits against independent stock transactions.
 * `limits` requires byte-identical WAL on dirty overflow (128 dispersed
   inserts), oversize final record, invalid order, unfinished batch or
-  257 reservations. Require success for 256 edits to eight nearby keys.
+  257 reservations. Require success for 256 edits to eight nearby keys
+  at 65536 parameter bytes and refusal one byte beyond.
 * `space` retires and reuses split leaves inside one transaction and
   reuses the published freelist after restart. Check integrity and page
   accounting on every outcome.
+
+* `competing` observes actual writer-byte contention behind a stock
+  transaction. Re-read the floor on acquisition, preserve a pinned
+  reader, reject a stale reservation after an external row-only change
+  and admit the updated hint.
+* `cuts` interrupts the 96-operation publication after a stock WAL
+  prefix. Exercise all 24 frame header/payload syscall entries, disk
+  full, sync interruption and error, and writer unlock interruption and
+  error. Compare exact WAL prefixes and old and new live readers, then
+  cold recovery on independent stock and DD copies without resubmission.
+  An ambiguous failure requires an empty reply and retired handle.
+  A complete commit can be recoverable even when live readers still
+  observe the prior revision. These process tests exclude device failure.
+* `memory` reads the direct worker's post-commit Linux VmHWM after 1,
+  96 and 256 operations. Require less than 16 MiB per process on this
+  fixture, record final frame counts and compare the stock outcome.
+* `dd-window` also requires `group_transition` to cross from 128 to
+  130 pages under one two-key reservation, then checkpoint and reopen.
+
+For optional latency measurements, build the release profile at fd7d2a4
+and the candidate in separate directories. Source `scripts/reference.sh`
+and run `/usr/bin/python3 -B tests/dd_grouped_perf.py /path/to/previous/out/dd-sql out/dd-sql`.
+Alternate 31 pairs on fresh copies for single-key update and insert.
+Run the 96-operation split and 256-operation repeated-key case on the
+candidate. Verify identical ordered contents, floor, integrity and
+stable frame counts. Timings include process launch and worker commit,
+exclude fixture setup and verification, and carry no wall-time threshold.
 
 ### Ordinary native DD gate
 

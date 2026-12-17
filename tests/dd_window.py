@@ -326,6 +326,24 @@ class TestWindow(unittest.TestCase):
                 self.assertEqual(actual,expected)
         self.assertEqual(run(self.root,"init","x").split()[-1],b"3")
 
+    def test_group_transition(self):
+        db = self.seed(self.state,449,900,128)
+        ops = [("k000012",b"r"*3200,0,1),("k000024",b"r"*3200,0,0)]
+        with closing(sqlite3.connect(":memory:",isolation_level=None)) as ref:
+            db.backup(ref)
+            result = apply(ref,2,2,ops)
+            p = subprocess.run([*CMD,"disposable-write",self.state.name,"raw"],
+                               input=batch(2,2,ops),cwd=self.state.parent,capture_output=True,timeout=15)
+            self.assertEqual((p.returncode,p.stdout,p.stderr),(0,result,b""))
+            self.assertEqual(self.state.stat().st_size,128*4096)
+            self.assertEqual(db.execute("PRAGMA page_count").fetchone(),(130,))
+            run(self.root,"checkpoint","x")
+            db.close()
+            with closing(sqlite3.connect(self.state)) as reopened:
+                for sql in ("SELECT rowid,* FROM worker_kv ORDER BY rowid","SELECT * FROM state_floor",
+                            "PRAGMA integrity_check"):
+                    self.assertEqual(reopened.execute(sql).fetchall(),ref.execute(sql).fetchall())
+
     def test_transition(self):
         # Stock packs 4 values per leaf. Fill the adapter to its exact end
         # with a partial last leaf. The second refresh needs another leaf.

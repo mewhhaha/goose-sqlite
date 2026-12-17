@@ -31,6 +31,13 @@ def invoices(n):
             for i,k in enumerate(INVOICES[:n])]
 
 
+def dense():
+    # worker, binding and encoding use six bytes total. Exercise the
+    # exact 64 KiB aggregate payload limit over the 256 reserved slots.
+    return [(INVOICES[i%8],bytes([i])*(250-len(INVOICES[i%8])),0,255-i)
+            for i in range(256)]
+
+
 def snapshot(db):
     return (db.execute("SELECT version FROM state_floor").fetchone()[0],
             db.execute("SELECT rowid,* FROM worker_kv ORDER BY rowid").fetchall())
@@ -177,7 +184,169 @@ class TestGroupedKV(unittest.TestCase):
         self.write(2,257,[(k,b"oops",0,0)],True)
         # 256 alternating mutations revisit a few pages without exhausting
         # the dirty budget. Check the independently assigned final versions.
-        ops = [(INVOICES[i%8],bytes([i])*48,0,255-i) for i in range(256)]
+        ops = dense()
+        self.assertEqual(sum(len(k)+len(v)+6 for k,v,_,_ in ops),65536)
+        k,v,d,r = ops[-1]
+        self.write(2,256,[*ops[:-1],(k,v+b"!",d,r)],True)
         frames = self.write(2,256,ops)
         print("window group 256 operations, distinct WAL frames",frames,flush=True)
+        self.restart()
+
+    def test_cuts(self):
+        for db in (self.db,self.ref):
+            db.execute("UPDATE state_floor SET version=2")
+        old = snapshot(self.db)
+        payload = batch(2,96,invoices(96))
+        reply = apply(self.ref,2,96,invoices(96))
+        new = snapshot(self.ref)
+        base,prefix = raw(self.path),raw(self.wal)
+        self.assertEqual(len(prefix),32+STEP)
+
+        def attempt(folder,fault=None):
+            dest = folder/self.path.relative_to(self.root)
+            dest.parent.mkdir()
+            dest.write_bytes(base)
+            wal = dest.with_suffix(".db-wal")
+            wal.write_bytes(prefix)
+            (folder/"control.db").write_bytes((self.root/"control.db").read_bytes())
+            trace = folder/"calls"
+            flags = ["strace","-qq","-yy","-s","0","-o",trace,"-e","trace=fcntl,pwrite64,fsync"]
+            cmd = list(self.cmd)
+            if fault:
+                flags.extend(["-e","inject="+fault])
+                if "error=" in fault:
+                    cmd[-1] = "raw-uncertain"
+            with closing(sqlite3.connect(dest,isolation_level=None)) as pin:
+                pin.execute("BEGIN")
+                self.assertEqual(snapshot(pin),old)
+                proc = subprocess.run([*flags,*cmd],input=payload,cwd=dest.parent,env={},
+                                      capture_output=True,timeout=15)
+                lines = trace.read_text().splitlines()
+                expected = 0 if not fault else (7 if "error=" in fault else -9)
+                self.assertEqual((proc.returncode,proc.stdout,proc.stderr),
+                                 (expected,b"" if fault else reply,b""),fault)
+                if expected == 7:
+                    self.assertTrue(any("INJECTED" in line for line in lines))
+                self.assertEqual(snapshot(pin),old)
+                # Until both headers publish, other attached readers may
+                # see the old revision even with a complete commit on disk.
+                with closing(sqlite3.connect(dest,isolation_level=None,timeout=0)) as live:
+                    self.verify(live,new if not fault or fault.startswith("fcntl") else old)
+                    live.execute("BEGIN IMMEDIATE")
+                    live.rollback()
+                return lines,raw(dest),raw(wal)
+
+        with TemporaryDirectory(dir=self.root) as tmp:
+            lines,image,complete = attempt(Path(tmp))
+        self.assertEqual(image,base)
+        self.assertEqual(len(complete),len(prefix)+12*STEP)
+        self.assertTrue(complete.startswith(prefix))
+        writes = [s for s in lines if s.startswith("pwrite64(")]
+        self.assertEqual(len(writes),24)
+        self.assertTrue(all(f"/{self.wal.name}>" in s for s in writes))
+        self.assertEqual(sum(s.startswith("fsync(") for s in lines),1)
+        locks = [s for s in lines if s.startswith("fcntl(")]
+        unlock, = [i+1 for i,s in enumerate(locks) if "F_UNLCK" in s and "l_start=120," in s]
+        cuts = [(f"pwrite64:signal=SIGKILL:when={i+1}",STEP*(i//2)+24*(i%2)) for i in range(24)]
+        cuts.extend([("pwrite64:error=ENOSPC:when=24",11*STEP+24),
+                     ("fsync:signal=SIGKILL:when=1",12*STEP),
+                     ("fsync:error=EIO:when=1",12*STEP),
+                     (f"fcntl:signal=SIGKILL:when={unlock}",12*STEP),
+                     (f"fcntl:error=EIO:when={unlock}",12*STEP)])
+        for fault,size in cuts:
+            with self.subTest(fault=fault), TemporaryDirectory(dir=self.root) as tmp:
+                folder = Path(tmp)
+                _,image,log = attempt(folder,fault)
+                self.assertEqual(image,base)
+                self.assertEqual(log,complete[:len(prefix)+size])
+                expected = new if size == 12*STEP else old
+                # No resubmission. Independently cold-open both raw pairs.
+                cold = folder/"fresh"
+                (cold/"state").mkdir(parents=True)
+                (cold/"control.db").write_bytes((self.root/"control.db").read_bytes())
+                for goose in (False,True):
+                    dest = cold/self.path.relative_to(self.root) if goose else folder/"stock.db"
+                    dest.write_bytes(image)
+                    dest.with_suffix(".db-wal").write_bytes(log)
+                    if goose:
+                        run(cold,"checkpoint","x")
+                        self.assertEqual(dest.with_suffix(".db-wal").stat().st_size,0)
+                    with closing(sqlite3.connect(dest)) as reopened:
+                        self.verify(reopened,expected)
+        print("group interruptions",len(cuts),"WAL prefix and single reservation verified",flush=True)
+
+    def test_memory(self):
+        import select
+        for ops in (invoices(1),invoices(96),dense()):
+            n = len(ops)
+            payload = batch(2,n,ops)
+            with subprocess.Popen([*self.cmd[:-1],"raw-profile"],cwd=self.path.parent,env={},
+                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+                try:
+                    p.stdin.write(str(len(payload)).encode()+b"\n"+payload)
+                    p.stdin.flush()
+                    self.assertTrue(select.select([p.stderr],[],[],8)[0])
+                    self.assertEqual(p.stderr.readline(),b"ready\n")
+                    status = Path(f"/proc/{p.pid}/status").read_text()
+                    peak, = [int(s.split()[1]) for s in status.splitlines() if s.startswith("VmHWM:")]
+                    expected = apply(self.ref,2,n,ops)
+                    self.assertEqual(p.communicate(b"go\n",timeout=10),(expected,b""))
+                    self.assertEqual(p.returncode,0)
+                finally:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait()
+            self.verify(self.db,snapshot(self.ref))
+            frames = (self.wal.stat().st_size-32)//STEP
+            self.assertTrue(3 <= frames <= 12)
+            self.assertLess(peak,16*1024)
+            print("window ops",n,"peak KiB",peak,"frames",frames,"dirty bytes",frames*4096,flush=True)
+            self.restart()
+
+    def test_competing(self):
+        import time
+        old = snapshot(self.db)
+        reader = self.connect(self.path)
+        reader.execute("BEGIN")
+        self.verify(reader,old)
+        self.db.execute("BEGIN IMMEDIATE")
+        for db in (self.ref,self.db):
+            db.execute("UPDATE state_floor SET version=70")
+            db.execute("UPDATE worker_kv SET version=70,value=x'0102' WHERE rowid=1")
+        ops = [(ACCOUNTS[0],b"",1,3),(INVOICES[0],b"test",0,0)]
+        trace = self.root/"wait"
+        with subprocess.Popen(["strace","-qq","-o",trace,"-e","trace=fcntl",*self.cmd],
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                              cwd=self.path.parent,env={}) as proc:
+            try:
+                proc.stdin.write(batch(2,4,ops))
+                proc.stdin.close()
+                proc.stdin = None
+                deadline = time.monotonic()+4
+                while time.monotonic() < deadline:
+                    if trace.exists() and any("l_start=120," in line and "F_WRLCK" in line and
+                                              "EAGAIN" in line for line in trace.read_text().splitlines()):
+                        break
+                    self.assertIsNone(proc.poll())
+                    time.sleep(.005)
+                else:
+                    self.fail("did not observe WAL_WRITE contention")
+                self.verify(reader,old)
+                self.db.commit()
+                self.assertEqual(proc.communicate(timeout=10),(apply(self.ref,2,4,ops),b""))
+                self.assertEqual(proc.returncode,0)
+            finally:
+                self.db.rollback()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        self.verify(reader,old)
+        reader.rollback()
+        reader.close()
+        self.verify(self.db,snapshot(self.ref))
+        self.assertEqual(snapshot(self.db)[0],74)
+        for db in (self.db,self.ref):
+            db.execute("UPDATE worker_kv SET version=90 WHERE rowid=2")
+        self.write(74,4,ops,True)
+        self.write(90,4,ops)
         self.restart()
