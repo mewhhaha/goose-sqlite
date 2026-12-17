@@ -76,3 +76,9 @@ The composed gate requires authenticated warm rotation with bound workers. Check
 
 
 The next integration gate should cut a bound deployment inside commit, after sync but before publication, with an independent reader pin. Require a supervised return through the ordinary launcher, a new generation watch and evidence checks before admitting a retry. Verify that an unresolved WAL tail and an unavailable receipt cannot authorize another write. The current scheduler tests prove failure detection and externally driven restart. They leave autonomous supervisor replacement, hung but live children and device-level durability open.
+
+### Control overflow handoff
+
+Use the [composed gate with --stock-dd](SPEC.md#oversized-deployment-differential) when re-pinning. Keep the same 22 SQL bindings. The memory64 owner copies the history source before returning from bind. The requester may release the buffer immediately. No new host import or file sidecar is needed. The 5610-byte HTTPS source reaches the ordinary authenticated deploy and rollback endpoints. A 12289-byte source fails persistence and leaves the active version intact.
+
+For these interruption schedules only, the staged test process reads a private startup barrier from stdin before forking. Normal tests supply EOF. No request parameter exposes the selector. Kill and reap the process group, compare a stock copy without SHM and restart the native image on the original files. The ordinary host must still supervise process loss and reconcile uncertain requests. A surviving WAL record alone cannot prove HTTP delivery or device durability.

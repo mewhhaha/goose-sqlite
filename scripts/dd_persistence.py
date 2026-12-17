@@ -81,3 +81,36 @@ fn check_sql_workers() {
     entry.write_text(replace(entry.read_text(),"        let _n = tcp::wait(poll, fetch_wait_ms(250));",
                              """        let _n = tcp::wait(poll, fetch_wait_ms(25));
         check_sql_workers();"""))
+
+    # Only the disposable full native test image gets these barriers.
+    # Server startup reads EOF for ordinary runs. No endpoint controls a
+    # barrier, and all locks and writes still go through the real pager.
+    app.write_text(replace(app.read_text(),"    start_local_sql_pool();",
+        "    let _ = read_line(ddsql::test_cut);\n    start_local_sql_pool();"))
+    sql = tree/"src/sqlite"
+    owner = sql/"sql_owner.goose"
+    owner.write_text(replace(owner.read_text(),"fn phase(h: Recovery&, label: const u8[:], n: i64) {}",r'''
+var test_cut: u8[>..] = [];
+var test_armed = false;
+fn test_barrier(scope: const u8[:], label: const u8[:], n: i64) {
+    if !test_armed || test_cut.len == 0 { return; }
+    var point: u8[>..] = [];
+    format(point,scope,label,n);
+    if point[..] == test_cut[..] {
+        write_stdout("cut\n");
+        flush_stdout();
+        var line: u8[>..] = [];
+        let _ = read_line(line);
+        abort("lost supervisor");
+    }
+}
+
+fn phase(h: Recovery&, label: const u8[:], n: i64) {
+    test_barrier("wal-",label,n);
+}'''))
+    tx = sql/"sql_write.goose"
+    tx.write_text(replace(tx.read_text(),"        var monitor = Recovery {};",
+        "        test_armed = tx.history_end > 4096;\n        var monitor = Recovery {};"))
+    ck = sql/"sql_checkpoint.goose"
+    ck.write_text(replace(ck.read_text(),"fn phase(h: CheckpointHook&, label: const u8[:], n: i64) {}",
+        'fn phase(h: CheckpointHook&, label: const u8[:], n: i64) { test_barrier("db-",label,n); }'))

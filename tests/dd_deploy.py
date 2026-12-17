@@ -349,3 +349,54 @@ class TestDeployment(unittest.TestCase):
                 self.assertEqual(p.returncode,-9)
                 self.assertEqual(self.invoke("restore",path=path),result(self.db.execute(RESTORE).fetchall(),9))
                 self.assertEqual(self.check(path),expected)
+
+    def test_record_bound(self):
+        # Let stock compute the encoded size. Keep the serial-type width
+        # constant while moving exactly one byte past the record bound.
+        sql = "INSERT INTO deployments VALUES('d','fixture',?,?,'[]','[]',NULL,101,0,NULL)"
+        size = "SELECT mx_payload FROM dbstat WHERE name='deployments' AND pageno=2"
+        body = "雪"*4096
+        with closing(sqlite3.connect(":memory:")) as oracle:
+            self.db.backup(oracle)
+            oracle.execute(sql,(body," "*4000))
+            pad = 4000+16384-oracle.execute(size).fetchone()[0]
+        for delta in (0,1):
+            path = self.root/f"bound{delta}.db"
+            with closing(sqlite3.connect(path,isolation_level=None)) as db:
+                self.db.backup(db)
+                db.execute(sql,(body,"{}"+" "*(pad+delta-2)))
+                self.assertEqual(db.execute(size).fetchone(),(16384+delta,))
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                if delta:
+                    before = raw(path)
+                    self.invoke("save","bad",path=path,rc=3)
+                    self.assertEqual((raw(path),raw(path.with_suffix(".db-wal"))),(before,b""))
+                else:
+                    self.assertEqual(self.invoke("rollback","d",path=path),b"1\n")
+                    self.assertEqual(self.check(path)["deployments"][0][3],body)
+
+    def test_mixed_growth(self):
+        # Alternate inserts through an independently split stock tree.
+        # Keep the oracle on a live WAL, including across a reset.
+        expected = {}
+        for i,n in enumerate((5610,12288,5520,7200,4097,6500,8000,5000,8070,3950)):
+            key = f"m{9-i}"
+            source = chr(65+i)*n
+            if i%2 == 0 or i<3:
+                self.db.execute("BEGIN IMMEDIATE")
+                self.db.execute("INSERT INTO deployments VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                (key,"fixture",source,CONFIG,"[]","[]",None,101+i,0,None))
+                self.db.execute("INSERT INTO active_deployments VALUES('fixture',?,?) ON CONFLICT(worker_name) "
+                                "DO UPDATE SET deployment_id=excluded.deployment_id,updated_at_ms=excluded.updated_at_ms",
+                                (key,101+i))
+                self.db.execute("COMMIT")
+            else:
+                self.assertEqual(self.invoke("save",key,"fixture",source),b"1\n")
+            expected[key] = source
+            current = self.check()
+            self.assertEqual([(r[0],r[1],r[3]) for r in current["deployments"]],
+                             [(j,k,v) for j,(k,v) in enumerate(expected.items(),1)])
+            self.assertEqual(current["active_deployments"][0][2],key)
+            if i==4:
+                self.assertEqual(self.invoke("checkpoint"),b"0\n")
+        self.assertGreater(self.db.execute("PRAGMA page_count").fetchone()[0],12)

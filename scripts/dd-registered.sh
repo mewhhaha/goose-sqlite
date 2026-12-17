@@ -57,12 +57,11 @@ for opt in -O0 -O2; do
     export DD_STOCK_TEST="$oracle/tests/dd_mutations.py"
     GOOSE_OPT="$opt" GOOSEW_DAEMON=0 /usr/bin/python3 -B "$stage/integration/full_dd_native.py" "${mode[@]}" "$PWD" "$@"
     if [[ -n ${DD_OVERFLOW_STOCK:-} ]]; then
-        test -f "$oracle/tests/overflow-blocked"
+        test -f "$oracle/tests/overflow-verified"
     fi
 done
 if [[ -n ${DD_OVERFLOW_STOCK:-} ]]; then
-    echo "BLOCKED both profiles rejected the stock overflow deployment" >&2
-    exit 2
+    echo "PASS overflow deployment differential in both native profiles"
 elif [[ $selector == dd_composed ]]; then
     echo "NOT RUN overflow deployment differential requires --stock-dd /path/to/pinned/dd_server" >&2
 fi

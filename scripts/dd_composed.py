@@ -28,7 +28,11 @@ def configure(root):
     # L59 checks the lifetime of the Scriptw core and two encoders. Keep
     # that exact check, independently accounting for the four SQL workers
     # created before the listeners and before any guest or encoder.
-    change(live, "def launch(elf, root):", "def launch(elf, root, *, restored_js=False):")
+    change(live, "def launch(elf, root):", "def launch(elf, root, *, restored_js=False, cut=None):")
+    change(live, "stdin=subprocess.DEVNULL,stdout=", "stdin=subprocess.PIPE if cut else subprocess.DEVNULL,stdout=")
+    change(live,"            assert select.select([p.stderr],[],[],15)[0]",r"""            if cut:
+                p.stdin.write(cut.encode()+b"\n")
+            assert select.select([p.stderr],[],[],15)[0]""")
     change(live, "            def post(path,obj):", """            startup = set(children(p))
             # Restoring a default-runtime JS worker also starts one JS
             # process. Never mistake it for an identifiable SQL worker.
@@ -84,7 +88,7 @@ def workers(proc):''')
             outcome = subprocess.run(["bash","-ec",'source scripts/reference.sh && /usr/bin/python3 -uB "$@"',
                         "overflow",test,binary,env["DD_OVERFLOW_STOCK"],env["DD_OVERFLOW_HTTPS"]],
                         cwd=work,env=env,timeout=120)
-            if outcome.returncode != 2 or not (test.parent/"overflow-blocked").is_file():
+            if outcome.returncode != 0 or not (test.parent/"overflow-verified").is_file():
                 raise RuntimeError(("review overflow compatibility",outcome.returncode))
 
 
