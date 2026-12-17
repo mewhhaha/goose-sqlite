@@ -57,7 +57,22 @@ export fn owned_sql_bind_number(stmt: i64, index: i64, tag: i64, v: i64) -> i64 
 
 export fn owned_sql_bind_bytes(stmt: i64, index: i64, tag: i64, ptr: i64, n: i64) -> i64 {
     let i = parameter_slot(stmt,index);
-    if i < 0 || (tag != 3 && tag != 4) || n < 0 || n > 4096 { return -1; }
+    if i < 0 || (tag != 3 && tag != 4) || n < 0 { return -1; }
+    // History owns the empty transaction arena until the encoded row
+    // is materialized. Borrow its tail only for a large source binding.
+    if n > 4096 {
+        if pool[i].plan != Plan.History || tag != 3 || index != 3 || n > sqlite::MAX_SOURCE
+            || writes[i].used != 0 { return -1; }
+        let start = writes[i].data.len-n;
+        var source: u8[>..] = [];
+        source.resize(n,0);
+        copy_in(source[..],ptr);
+        if !sqlite::valid_utf8(source[..]) { return -1; }
+        copy_from(writes[i].data[start..],source[..]);
+        writes[i].scratch = max(n,writes[i].scratch);
+        pool[i].params[index-1] = Parameter { tag: tag, length: n, .. };
+        return 0;
+    }
     if n > 256 && pool[i].plan == Plan.MemoryVersion { return -1; }
     var param = Parameter { tag: tag, length: n, .. };
     if n > 0 { copy_in(param.text[..n],ptr); }

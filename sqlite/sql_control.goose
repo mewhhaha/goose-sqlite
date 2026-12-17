@@ -22,10 +22,17 @@ fn bind_deployment(c: Connection&, tx: Pending&) -> i64 {
     }
     record[0] = record.len as u8;
     for i in n {
-        if c.params[i].tag == 3 { record.append(c.params[i].text[..c.params[i].length]); }
+        if c.params[i].tag == 3 {
+            let len = c.params[i].length;
+            if len > c.params[i].text.len {
+                if !history || i != 2 || len > sqlite::MAX_SOURCE { return -1; }
+                record.append(tx.data[tx.data.len-len..]);
+            } else { record.append(c.params[i].text[..len]); }
+        }
         if c.params[i].tag == 1 { sqlite::positive_body(record,c.params[i].number); }
     }
-    if record.len > 4061 || record.len > tx.data.len-tx.used { return -1; }
+    let limit = if history { sqlite::MAX_HISTORY_RECORD } else { 4061 };
+    if record.len > limit || record.len > tx.data.len-tx.used { return -1; }
     var row = sqlite::Row {};
     row.payload.append(record[..]);
     if sqlite::decode(row).len != 0

@@ -4,7 +4,7 @@ import binary;
 import std;
 
 // Bound the mutable working set independently of the offline reader. All
-// pages above the eleven DD roots belong to a single level of KV leaves.
+// clients validate ownership of every page beyond their fixed catalog roots.
 const MAX_SHARD_PAGES: i64 = 36;
 
 fn state_size(n: i64) -> bool {
@@ -45,6 +45,19 @@ fn allocate_page(tx: ChangeSet&) -> i64 {
     var blank: u8[PAGE_SIZE] = [0; PAGE_SIZE];
     tx.dirty.append(blank[..]);
     return n;
+}
+
+// Allocate the entire suffix before lending any dirty slice. A split
+// may retry cell insertion, but must never allocate its overflow twice.
+fn allocate_chain(tx: ChangeSet&, suffix: const u8[:]) -> i64 {
+    if tx.db.page_size != PAGE_SIZE || tx.db.usable != PAGE_SIZE || suffix.len == 0 { return 0; }
+    let count = spill_pages(suffix.len);
+    let first = tx.db.pages+tx.added+1;
+    if count > MAX_SHARD_PAGES-first+1 { return 0; }
+    let offset = tx.dirty.len;
+    for i in count { if allocate_page(tx) != first+i { return 0; } }
+    fill_chain(tx.dirty[offset..],first,suffix);
+    return first;
 }
 
 fn bump_generation(tx: ChangeSet&) {

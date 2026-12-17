@@ -148,12 +148,14 @@ fn read_leaf(c: Cursor&, cell: const u8[:], row: Row&) -> const u8[:] {
     c.last = key;
     row.rowid = key;
     row.payload.clear();
+    row.overflow = 0;
     let local = local_size(db.usable, size);
     if local > cell.len - pos { return "short local payload"; }
     row.payload.append(cell[pos..pos + local]);
     if local < size {
         let first, present = binary::read_u32be(cell, pos + local);
         if !present { return "missing overflow pointer"; }
+        row.overflow = first;
         var link: i64 = first;
         while row.payload.len < size {
             if !claim(c, link) { return "bad or repeated overflow page"; }

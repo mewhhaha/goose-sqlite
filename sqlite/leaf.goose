@@ -70,6 +70,7 @@ fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
         arena.append(row.payload[..]);
         keys.push(pk(arena[pos..],row.values[..],number,row.rowid,keys.len,control));
     }
+    if control && number == 4 && keys.len > 2048/9 { return false; }
     if history {
         for visited in cursor.seen { if visited == 0 { return false; } }
     }
@@ -175,6 +176,7 @@ fn max_revision(db: Database, root_page: i64, column: i64) -> i64 {
 
 struct Cell {
     rowid: i64,
+    overflow: i64,
     payload: const u8[:],
 }
 
@@ -224,8 +226,8 @@ root struct Revisions {
     entries: Revision[>..] = [],
 }
 
-fn append_change(changes: Revisions&, record: const u8[:], action: Action) -> bool {
-    if record.len < 1 || record.len > PAGE_SIZE - 35 || changes.entries.len >= 256 { return false; }
+fn append_change(changes: Revisions&, record: const u8[:], action: Action, limit: i64 = PAGE_SIZE-35) -> bool {
+    if record.len < 1 || record.len > limit || changes.entries.len >= 256 { return false; }
     let start = changes.buf.len;
     changes.buf.append(record);
     changes.entries.push(Revision { start, changes.buf.len, action });
@@ -291,9 +293,10 @@ fn pk(payload: const u8[:], v: const Value[:], root_page: i64, id: i64, slot: i6
 // rowids on upsert. Deleting the highest rowid permits SQLite-style reuse.
 fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i64) -> const u8[:] {
     if changes.entries.len == 0 { return ""; }
-    let control = (number == 4 || (number == 2 && tx.db.pages != 3));
+    let control = number == 4 || (number == 2 && tx.db.pages != 3);
+    let history = control && number == 2;
     if control {
-        if !control_layout(tx.db) || (number == 2 && tx.db.pages != CONTROL_ROOTS) { return "invalid control root"; }
+        if !control_layout(tx.db) { return "invalid control root"; }
     } else if (number == 2 && tx.db.pages != 3)
         || (number != 2 && (!state_size(tx.db.pages) || number < 3 || number > 11 || number % 2 == 0)) {
         return "invalid table root";
@@ -312,7 +315,7 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         let more, issue = next(cur, row);
         if issue.len != 0 { return issue; }
         if !more { break; }
-        if row.rowid <= 0 || row.payload.len > PAGE_SIZE - 35
+        if row.rowid <= 0 || (!history && row.payload.len > PAGE_SIZE - 35)
             || !valid_edit(control, number, row.values[..], ceiling, false) {
             return "invalid record or version";
         }
@@ -320,7 +323,7 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         let p = arena.len;
         arena.append(row.payload[..]);
         keys.push(pk(arena[p..], row.values[..], number, last, cells.len, control));
-        cells.push(Cell { rowid: last, payload: arena[p..] });
+        cells.push(Cell { rowid: last, overflow: row.overflow, payload: arena[p..] });
     }
     sort(keys[..]) { a, b => index_less(a, b) };
     var layout = KvLayout {};
@@ -335,6 +338,8 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         row.payload.append(payload);
         if decode(row).len != 0 || !valid_edit(control, number, row.values[..], 9223372036854775807,
             change.action == Action.Remove) { return "invalid staged row"; }
+        if history && (change.action != Action.Insert || payload.len > MAX_HISTORY_RECORD
+            || bytes(row,row.values[2]).len > MAX_SOURCE) { return "invalid history insert"; }
         var item = pk(payload, row.values[..], number, 0, cells.len, control);
         let pos = lower_bound(keys[..], item);
         let exists = pos < keys.len && !index_less(item, keys[pos]);
@@ -366,10 +371,14 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         var j = keys.len - 1;
         while j > pos { keys[j] = keys[j-1]; j -= 1; }
         keys[pos] = item;
-        cells.push(Cell { rowid: last, payload: payload });
+        cells.push(Cell { rowid: last, overflow: 0, payload: payload });
+    }
+    if history {
+        if !history_leaves(db,layout.tables) { return "invalid history tree"; }
+        return pack_table(tx,number,cells[..],layout.tables[..]);
     }
     if number == 3 {
-        let err = pack_kv(tx, cells[..], layout.tables[..]);
+        let err = pack_table(tx,number,cells[..],layout.tables[..]);
         if err.len != 0 || !rebuild { return err; }
         return pack_index(tx, keys[..], layout.indexes[..]);
     }
@@ -394,38 +403,60 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
     return "";
 }
 
-// KV edits are upserts or tombstones. Preserve each rowid, the root and
+// SQLite encodes the full payload size even for an overflow cell.
+// Repacking may relocate a cell without changing an immutable chain.
+fn place_cell(data: u8[:], cell: Cell, first: i64) -> const u8[:] {
+    if first == 0 { return insert_leaf(data,0,cell.rowid,cell.payload); }
+    let size = cell.payload.len;
+    let local = local_size(PAGE_SIZE,size);
+    if local == size { return "unexpected overflow"; }
+    var prefix: u8[>..] = [];
+    write_varint(prefix,size);
+    write_varint(prefix,cell.rowid);
+    prefix.append(cell.payload[..local]);
+    var link: u8[4] = [0;4];
+    put32(link[..],0,first);
+    return insert_encoded(data,0,binary::u16be(data,3),prefix[..],link[..]);
+}
+
+// KV upserts, tombstones and history inserts preserve the root and
 // the PK index. Reuse existing leaves before growing the file. Reserve one
 // row per remaining old leaf so smaller replacements never orphan pages.
-fn pack_kv(tx: ChangeSet&, cells: const Cell[:], leaves: const i64[:]) -> const u8[:] {
+fn pack_table(tx: ChangeSet&, root_page: i64, cells: const Cell[:], leaves: const i64[:]) -> const u8[:] {
     let old = leaves.len;
     if cells.len < old { return "cannot retire KV pages"; }
-    var leaf = if old == 0 { 3 } else { leaves[0] };
+    var leaf = if old == 0 { root_page } else { leaves[0] };
     clear_leaf(edit(tx, leaf), 13);
     var nodes: Child[>..] = [];
     for cell, i in cells {
+        var first = cell.overflow;
+        let local = local_size(PAGE_SIZE,cell.payload.len);
+        if local < cell.payload.len && first == 0 {
+            first = allocate_chain(tx,cell.payload[local..]);
+            if first == 0 { return "overflow page limit"; }
+        }
         let reserve = i > 0 && cells.len-i == old-nodes.len-1;
         let err = if reserve { LEAF_FULL } else {
-            insert_leaf(edit(tx, leaf), 0, cell.rowid, cell.payload)
+            place_cell(edit(tx,leaf),cell,first)
         };
         if err.len == 0 { continue; }
         if err != LEAF_FULL || i == 0 { return err; }
-        if leaf == 3 {
+        if leaf == root_page {
             leaf = allocate_page(tx);
             if leaf == 0 { return "KV page limit"; }
-            copy_from(edit(tx, leaf), edit(tx, 3));
+            copy_from(edit(tx, leaf), edit(tx, root_page));
         }
         nodes.push(Child { number: leaf, maximum: cells[i-1].rowid });
         leaf = if nodes.len < old { leaves[nodes.len] } else { allocate_page(tx) };
         if leaf == 0 { return "KV page limit"; }
         let data = edit(tx, leaf);
         clear_leaf(data, 13);
-        let why = insert_leaf(data, 0, cell.rowid, cell.payload);
+        let why = place_cell(data,cell,first);
         if why.len != 0 { return why; }
     }
     if nodes.len != 0 {
         nodes.push(Child { number: leaf, maximum: cells[cells.len-1].rowid });
-        if !table_interior(edit(tx, 3), nodes[..]) { return "invalid KV branch"; }
+        if !table_interior(edit(tx, root_page), nodes[..]) { return "invalid KV branch"; }
     }
     return "";
 }

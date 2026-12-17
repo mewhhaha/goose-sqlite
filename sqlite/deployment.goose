@@ -43,12 +43,15 @@ fn encode_frames(op: Deployment, image: const u8[:], prefix: const u8[:],
             || bytes(d,d.values[0]) != bytes(a,a.values[1]) || bytes(d,d.values[1]) != bytes(a,a.values[0])
             || d.values[7].integer != a.values[2].integer { return "unmatched deployment pointer"; }
         var history = Revisions {};
-        if !append_change(history,op.history,Action.Insert) { return "deployment requires overflow"; }
+        if !append_change(history,op.history,Action.Insert,MAX_HISTORY_RECORD) { return "history record limit"; }
         let issue = stage_rows(tx,2,history,0);
         if issue.len != 0 { return issue; }
     }
     let why = stage_rows(tx,4,active,0);
     if why.len != 0 { return why; }
+    // Validate the prospective view before publishing any frame. The
+    // base extent and header remain unchanged until the final commit.
+    if !control_layout(local_view(tx)) { return "invalid prospective catalog"; }
     bump_generation(tx);
     tx.ready = true;
     return append_frames(tx,prefix,out);

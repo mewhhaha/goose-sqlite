@@ -195,10 +195,60 @@ class TestDeployment(unittest.TestCase):
                 self.assertEqual(raw(path),damaged)
                 self.assertEqual(raw(path.with_suffix(".db-wal")),b"")
 
+    def test_growth(self):
+        with closing(sqlite3.connect(":memory:")) as oracle:
+            self.db.backup(oracle)
+            for i,size in enumerate((1510,5610,3950,4010,4097,12288,4800,10240)):
+                key = f"version-{i}"
+                body = "a"*(size-3)+"雪"
+                if i==1:
+                    self.db.execute("BEGIN")
+                    pinned = snapshot(self.db)
+                self.assertEqual(self.invoke("save",key,"fixture",body),b"1\n")
+                current = self.check()
+                if i==1:
+                    self.assertEqual(snapshot(self.db),pinned)
+                    self.assertEqual(self.invoke("checkpoint"),b"-2\n")
+                    self.db.rollback()
+                stamp = current["deployments"][-1][8]
+                oracle.execute("INSERT INTO deployments VALUES(?,?,?,?,?,?,?,?,?,?)",
+                               (key,"fixture",body,CONFIG,"[]","[]",None,stamp,0,None))
+                oracle.execute("INSERT INTO active_deployments VALUES('fixture',?,?) ON CONFLICT(worker_name) "
+                               "DO UPDATE SET deployment_id=excluded.deployment_id,updated_at_ms=excluded.updated_at_ms",
+                               (key,stamp))
+                self.assertEqual(snapshot(oracle),current)
+                if i==1:
+                    # Compare complete bytes, including the SQLite varints,
+                    # header, pointer array, overflow link and terminal page.
+                    got,expected = self.db.serialize(),oracle.serialize()
+                    self.assertEqual(len(got),9*4096)
+                    for n in (2,3,9):
+                        self.assertEqual(got[(n-1)*4096:n*4096],expected[(n-1)*4096:n*4096])
+                self.assertEqual(json.loads(self.invoke("get",key))["deployment"]["source"],body)
+            self.assertEqual(self.invoke("checkpoint"),b"0\n")
+            self.assertEqual(snapshot(oracle),self.check())
+            self.assertEqual(self.invoke("rollback","version-1"),b"1\n")
+            self.assertEqual(self.check()["active_deployments"][0][2],"version-1")
+            self.assertGreater(len(raw(self.path)),12*4096)
+
+    def test_capacity(self):
+        for i in range(32):
+            before = raw(self.path),raw(self.wal)
+            rc = self.invoke("save",str(i),"fixture","z"*12288)
+            if rc == b"0\n":
+                self.assertGreater(i,4)
+                self.assertEqual((raw(self.path),raw(self.wal)),before)
+                self.assertEqual(len(self.check()["deployments"]),i)
+                self.assertEqual(self.invoke("checkpoint"),b"0\n")
+                self.assertLessEqual(len(raw(self.path)),36*4096)
+                return
+            self.assertEqual(rc,b"1\n")
+        self.fail("pager extent cap not enforced")
+
     def test_failure(self):
         self.assertEqual(self.invoke("save","one"),b"1\n")
         before = self.check(),raw(self.path),raw(self.wal)
-        for key,body in [("one","duplicate"),("two","x"*4097),("two","x"*4010),("two","x"*3950)]:
+        for key,body in [("one","duplicate"),("two","x"*12289),("two","雪"*4097),("i"*1024,"body")]:
             with self.subTest(size=len(body)):
                 self.assertEqual(self.invoke("save",key,"new",body),b"0\n")
                 self.assertEqual((self.check(),raw(self.path),raw(self.wal)),before)
@@ -223,6 +273,13 @@ class TestDeployment(unittest.TestCase):
         self.assertEqual(len(self.check()["deployments"]),2)
 
     def test_interrupted(self):
+        self.interrupt("body",5)
+
+    def test_overflow_cuts(self):
+        self.interrupt("雪"*1870,6)
+        self.interrupt("x"*10500,7)
+
+    def interrupt(self,body,frames):
         # Stock holds the initial WAL open. The new worker touches both
         # primary indexes, both table leaves and page one in a single commit.
         self.db.execute("UPDATE deploy_tokens SET uses=1")
@@ -231,7 +288,7 @@ class TestDeployment(unittest.TestCase):
         def write(path,inject=None):
             flags = ["-e","inject="+inject] if inject else []
             return subprocess.run(["strace","-qq","-o",trace,"-e","trace=fcntl,fsync,pwrite64",
-                *flags,*arguments(path,"save","new")],cwd=self.root,capture_output=True,timeout=8)
+                *flags,*arguments(path,"save","new","fixture",body)],cwd=self.root,capture_output=True,timeout=8)
         # First-owner recovery adds fcntl calls. Calibrate on the same
         # cold file pair used for each fault, with no live stock opener.
         baseline_path = self.root/"baseline.db"
@@ -242,12 +299,12 @@ class TestDeployment(unittest.TestCase):
         loan, = [i for i,s in enumerate(lines) if "l_start=120," in s and "F_WRLCK" in s and "l_len=1}" in s]
         pre = sum(s.startswith("pwrite64(") for s in lines[:loan])
         sizes = [int(s.split(" = ")[-1]) for s in lines[loan:] if s.startswith("pwrite64(")]
-        self.assertEqual(sizes,[24,4096]*5)
+        self.assertEqual(sizes,[24,4096]*frames)
         unlock, = [i for i,s in enumerate(lines) if "l_start=120," in s and "F_UNLCK" in s and "l_len=1}" in s]
         n = sum(s.startswith("fcntl(") for s in lines[:unlock+1])
-        cuts = [(f"pwrite64:signal=SIGKILL:when={pre+i}",0) for i in range(1,11)]
+        cuts = [(f"pwrite64:signal=SIGKILL:when={pre+i}",0) for i in range(1,2*frames+1)]
         cuts += [("fsync:signal=SIGKILL:when=1",1),(f"fcntl:signal=SIGKILL:when={n}",1),
-                 ("fsync:error=EIO:when=1",1),(f"pwrite64:error=ENOSPC:when={pre+10}",0)]
+                 ("fsync:error=EIO:when=1",1),(f"pwrite64:error=ENOSPC:when={pre+2*frames}",0)]
         for i,(fault,visible) in enumerate(cuts):
             with self.subTest(fault=fault):
                 path = self.root/f"cut{i}.db"
@@ -263,13 +320,22 @@ class TestDeployment(unittest.TestCase):
                     rows = snapshot(stock)
                     self.assertEqual([len(rows[t]) for t in TABLES[1:3]],[visible,visible])
                     if visible:
+                        self.assertEqual(rows["deployments"][0][3],body)
                         self.assertEqual(rows["active_deployments"][0][1:],("fixture","new",rows["deployments"][0][8]))
                     self.assertEqual(stock.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
     def test_checkpoint_cuts(self):
-        self.assertEqual(self.invoke("save","one"),b"1\n")
+        self.assertEqual(self.invoke("save","one","fixture","s"*5610),b"1\n")
         expected = self.check()
-        for point in ("page2","dbsync0","half48","counters0","half0","truncated0"):
+        base,final = raw(self.path),self.db.serialize()
+        self.assertEqual((len(base),len(final)),(8*4096,9*4096))
+        for n in (1,2048,4095):
+            path = self.root/f"partial{n}.db"
+            pair(path,base+final[len(base):len(base)+n],raw(self.wal))
+            self.assertEqual(self.invoke("checkpoint",path=path),b"0\n")
+            self.assertEqual(self.check(path),expected)
+            self.assertEqual(raw(path),final)
+        for point in ("page1","page2","page9","dbsync0","half48","counters0","half0","truncated0"):
             path = self.root/(point+".db")
             pair(path,raw(self.path),raw(self.wal))
             with self.subTest(point=point),subprocess.Popen([*CMD,"disposable-cut",path.name,point],

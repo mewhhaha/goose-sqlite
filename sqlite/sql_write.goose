@@ -21,6 +21,7 @@ struct Item {
 struct Pending {
     control: bool = false,
     reactivate: bool = false,
+    scratch: i64 = 0,
     history_end: i64 = 0,
     initial: i64 = 0,
     floor: i64 = 0,
@@ -37,6 +38,8 @@ var writes: Pending[>..] = [];
 
 fn discard(tx: Pending&) {
     for i in tx.used { tx.data[i] = 0; }
+    for i in tx.scratch { tx.data[tx.data.len-1-i] = 0; }
+    tx.scratch = 0;
     tx.control = false;
     tx.reactivate = false;
     tx.history_end = 0;

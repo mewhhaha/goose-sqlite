@@ -28,6 +28,7 @@ struct Value {
 // Offsets into the current row's payload survive buffer growth.
 root struct Row {
     rowid: i64 = 0,
+    overflow: i64 = 0,
     values: Value[>..] = [],
     payload: u8[>..] = [],
 }

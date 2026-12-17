@@ -223,24 +223,34 @@ fn finish_tree(image: u8[>..]&, root_page: i64, nodes: Child[>..]&) -> const u8[
     return "";
 }
 
+// Both allocators supply a contiguous, zero-filled run of new pages.
+// The bytes are relative to the run, the links are absolute page numbers.
+fn spill_pages(bytes: i64) -> i64 {
+    return (bytes+PAGE_SIZE-5)/(PAGE_SIZE-4);
+}
+
+fn fill_chain(run: u8[:], first: i64, suffix: const u8[:]) {
+    let count = spill_pages(suffix.len);
+    for i in count {
+        let data = page_buffer(run,i+1);
+        put32(data,0,if i+1 < count { first+i+1 } else { 0 });
+        let start = i*(PAGE_SIZE-4);
+        let take = min(PAGE_SIZE-4,suffix.len-start);
+        copy_from(data[4..4+take],suffix[start..start+take]);
+    }
+}
+
 // Reserve the entire chain before writing links. The record is scratch
 // space. Replace its copied suffix with the first overflow page number.
 // The leaf prefix still contains the full payload length across all pages.
 fn spill_record(image: u8[>..]&, record: u8[:]) -> i64 {
     let local = local_size(PAGE_SIZE, record.len);
     if local == record.len { return local; }
-    let capacity = PAGE_SIZE - 4;
-    let count = (record.len - local + capacity - 1) / capacity;
+    let count = spill_pages(record.len-local);
     if count > (MAX_IMAGE - image.len) / PAGE_SIZE { return 0; }
     let first = image.len / PAGE_SIZE + 1;
     image.resize(image.len + count * PAGE_SIZE, 0);
-    for i in count {
-        let data = page_buffer(image[..], first+i);
-        if i+1 < count { put32(data, 0, first+i+1); }
-        let start = local + i*capacity;
-        let take = min(capacity, record.len-start);
-        copy_from(data[4..4+take], record[start..start+take]);
-    }
+    fill_chain(image[(first-1)*PAGE_SIZE..],first,record[local..]);
     put32(record, local, first);
     return local+4;
 }
