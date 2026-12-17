@@ -1,5 +1,7 @@
 """Grow an existing DD shard using the same direct-AOT pager as rollback mode."""
 from contextlib import closing
+import resource
+import signal
 import sqlite3
 import struct
 import subprocess
@@ -7,6 +9,7 @@ import subprocess
 import dd_oracle
 from wal_append import CMD, STEP, raw, state, recover, checksum
 from wal_live import PinChecks
+from wal_passive import PASSIVE, progress
 from wal_recover import Cold, oracle, pair
 
 PAGE = 4096
@@ -149,3 +152,266 @@ class TestGrowthWrite(Growth):
                     self.assertEqual(db.execute("PRAGMA page_count").fetchone(),
                                      (self.final if size==8*STEP else self.original,))
                 self.finish(p)
+
+
+SPLIT = """BEGIN IMMEDIATE; UPDATE state_floor SET version=5;
+    INSERT INTO worker_kv VALUES('w','b','73',x'610062','binary',0,5); COMMIT;"""
+
+
+class TestResize(Growth):
+    def prepare(self,index=True,stock=False):
+        self.seed(index)
+        if stock:
+            self.db.executescript(SPLIT)
+        else:
+            self.finish(self.start(mode="disposable"),output=b"committed\n")
+            self.validate(raw(self.wal))
+        self.shape(self.db)
+        self.prefix = raw(self.wal)
+        self.count = (len(self.prefix)-32)//STEP
+        self.assertEqual(raw(self.path),self.base)
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(FULL)").fetchone(),(0,self.count,self.count))
+        self.expected = raw(self.path)
+        self.assertEqual(len(self.expected),self.final*PAGE)
+        self.assertEqual(raw(self.wal),self.prefix)
+        self.db.close()
+
+    def check(self):
+        self.assertEqual(raw(self.path),self.expected)
+        self.assertEqual(raw(self.wal),self.prefix)
+        shm = raw(self.shm)
+        self.assertEqual([struct.unpack_from("<I",shm,i)[0] for i in (16,20,96,128)],
+                         [self.count,self.final,self.count,self.count])
+        self.reopen()
+
+    def full(self,index,stock):
+        self.prepare(index,stock)
+        self.cold("candidate")
+        inode = self.path.stat().st_ino
+        trace = self.ref.root/"checkpoint.trace"
+        self.finish(self.start(mode="checkpoint",trace=trace),output=b"checkpointed\n")
+        self.assertEqual(inode,self.path.stat().st_ino)
+        io = [l for l in trace.read_text().splitlines()
+              if l.startswith(("fsync(","pwrite64(","ftruncate(")) and "db-shm>" not in l]
+        self.assertRegex(io[0],r"^fsync\(.*db-wal>\) += 0")
+        for i in (1,2):
+            self.assertRegex(io[-3-i],rf"^pwrite64\(.*db>.*4096, {(self.final-i)*PAGE}\) += 4096")
+        self.assertRegex(io[-3],r"^pwrite64\(.*db>.*4096, 0\) += 4096")
+        self.assertRegex(io[-2],rf"^ftruncate\(.*db>, {self.final*PAGE}\) += 0")
+        self.assertRegex(io[-1],r"^fsync\(.*db>\) += 0")
+        self.check()
+
+    def test_stock_table(self):
+        self.full(False,True)
+
+    def test_stock_index(self):
+        self.full(True,True)
+
+    def test_goose_table(self):
+        self.full(False,False)
+
+    def test_goose_index(self):
+        self.full(True,False)
+
+    def retry(self,done=False):
+        self.assertEqual(raw(self.wal),self.prefix)
+        self.assertEqual(struct.unpack_from("<I",raw(self.shm),96),(self.count if done else 0,))
+        # Stock restarts directly on a sibling, including the stale SHM.
+        # Goose retries the original partial file without stock intervention.
+        twin = self.ref.root/"interrupted.db"
+        pair(twin,raw(self.path),self.prefix)
+        twin.with_suffix(".db-shm").write_bytes(raw(self.shm))
+        with closing(sqlite3.connect(twin)) as db:
+            self.shape(db)
+            self.assertEqual(db.execute(TRUNCATE).fetchone(),(0,0,0))
+        self.assertEqual(raw(twin),self.expected)
+        self.finish(self.start(mode="checkpoint"),output=b"checkpointed\n")
+        self.check()
+
+    def test_kill(self):
+        self.prepare()
+        for stop in ("attempt0","logsync0","page2","page4","page14","page15","page16",
+                     "page1","sizing0","sized0","dbsync0","complete0","backfilled0"):
+            with self.subTest(stop=stop):
+                self.cold(stop)
+                self.kill(self.start(stop,mode="checkpoint"))
+                pages = 14 if stop in ("attempt0","logsync0","page2","page4","page14") else 15 if stop=="page15" else 16
+                self.assertEqual(self.path.stat().st_size,pages*PAGE)
+                self.retry(stop in ("complete0","backfilled0"))
+
+    def test_faults(self):
+        self.prepare()
+        cases = ["fsync:error=EIO:when=1","ftruncate:error=EIO:when=1","fsync:error=EIO:when=2"]
+        cases.extend(f"pwrite64:error=ENOSPC:when={n}" for n in range(1,self.count+1))
+        for i,fault in enumerate(cases):
+            with self.subTest(fault=fault):
+                self.cold(str(i),stale=bytes(32768))
+                trace = self.ref.root/"io.trace"
+                self.finish(self.start(mode="checkpoint",trace=trace,inject=fault),6)
+                self.assertRegex(trace.read_text(),r"db(?:-wal)?>.*INJECTED")
+                if i==0:
+                    self.assertEqual(raw(self.path),self.base)
+                self.retry()
+
+    def test_short(self):
+        self.prepare()
+        for limit in (14*PAGE+1,14*PAGE+2199,16*PAGE-1):
+            with self.subTest(limit=limit):
+                self.cold(str(limit),stale=bytes(32768))
+                def constrain():
+                    signal.signal(signal.SIGXFSZ,signal.SIG_IGN)
+                    resource.setrlimit(resource.RLIMIT_FSIZE,(limit,limit))
+                p = subprocess.run([*CMD,"checkpoint",self.path.name,"-"],cwd=self.path.parent,
+                                   preexec_fn=constrain,capture_output=True,timeout=5)
+                self.assertEqual((p.returncode,p.stdout,p.stderr),(6,b"",b""))
+                self.assertEqual(raw(self.path),self.base[:PAGE]+self.expected[PAGE:limit])
+                self.retry()
+
+    def test_missing(self):
+        self.prepare()
+        # Recompute the WAL checksum so only the coverage check can
+        # distinguish a missing new page from a legitimate duplicate.
+        pos = next(p for p in range(32,len(self.prefix),STEP)
+                   if struct.unpack_from(">I",self.prefix,p)==(15,))
+        bad = bytearray(self.prefix)
+        struct.pack_into(">I",bad,pos,16)
+        self.cold("missing",checksum(bad),bytes(32768))
+        partial = self.base+b"partial"
+        self.path.write_bytes(partial)
+        self.finish(self.start(mode="checkpoint"),3)
+        self.assertEqual(raw(self.path),partial)
+        self.assertEqual(raw(self.shm),bytes(32768))
+
+
+class TestGrowthPassive(Growth):
+    def status(self,end,safe):
+        self.finish(self.start(mode="passive"),output=f"0 {end} {safe}\n".encode())
+        self.assertEqual(progress(self.path)[:2],(end,safe))
+
+    def test_pinned(self):
+        self.seed()
+        # Start both owners from cold copies. A reused stock writer may
+        # legitimately use a different page-one change counter.
+        self.db.close()
+        self.cold("candidate")
+        self.cmd[-1] = self.path.name
+        self.db = self.ref.connect(self.path)
+        twin = self.ref.root/"independent.db"
+        pair(twin,self.base,self.prefix)
+        stock = self.ref.connect(twin)
+        for db in (self.db,stock):
+            db.executescript("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;")
+            self.assertEqual(state(db),self.old)
+        def pin_pair(expected):
+            pair = [self.ref.connect(path) for path in (self.path,twin)]
+            for db in pair:
+                db.execute("BEGIN")
+                self.assertEqual(state(db),expected)
+            return pair
+
+        def compare(safe,physical):
+            self.assertEqual(stock.execute(PASSIVE).fetchone(),(0,8,safe))
+            self.status(8,safe)
+            self.assertEqual(self.path.stat().st_size,physical*PAGE)
+            self.assertEqual(raw(self.path),raw(twin))
+            self.assertEqual(progress(self.path),progress(twin))
+            self.assertEqual(state(self.db),state(stock))
+
+        older = pin_pair(self.old)
+        first = self.pin()
+        for db in (self.db,stock):
+            db.executescript(SPLIT)
+            self.shape(db)
+        newer = pin_pair(self.new)
+        second = self.pin()
+        # A later version of page 14 prevents copying that page at mark
+        # 7. This leaves the physical base at 13 while page one names 14.
+        for db in (self.db,stock):
+            db.execute("UPDATE worker_kv SET value=x'010203' WHERE key='73'")
+        self.assertEqual(struct.unpack_from(">I",raw(self.wal),32+7*STEP),(14,))
+        compare(1,12)
+        for db in older:
+            self.assertEqual(state(db),self.old)
+            db.close()
+        self.status(8,1)
+        self.read(first,self.old,"older.db")
+        compare(7,13)
+        for db in newer:
+            self.assertEqual(state(db),self.new)
+            db.close()
+        self.read(second,self.new,"newer.db")
+        compare(8,14)
+        expected = state(stock)
+        for db in (self.db,stock):
+            self.assertEqual(db.execute(TRUNCATE).fetchone(),(0,0,0))
+            db.close()
+        for path in (self.path,twin):
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(state(db),expected)
+
+    def test_zero(self):
+        self.seed(True,True)
+        reader = self.ref.connect(self.path)
+        reader.execute("BEGIN")
+        self.assertEqual(state(reader),self.old)
+        pinned = self.pin()
+        self.finish(self.start(mode="disposable"),output=b"committed\n")
+        self.status(8,0)
+        self.assertEqual(state(reader),self.old)
+        reader.close()
+        self.status(8,0)
+        self.assertEqual(raw(self.path),self.base)
+        self.read(pinned,self.old,"before-index.db")
+        self.status(8,8)
+        self.assertEqual(self.path.stat().st_size,16*PAGE)
+        self.db.close()
+        self.reopen()
+
+    def test_race(self):
+        self.seed()
+        self.finish(self.start(mode="disposable"),output=b"committed\n")
+        log = raw(self.wal)
+        twin = self.ref.root/"capture.db"
+        pair(twin,self.base,log)
+        with closing(sqlite3.connect(twin,isolation_level=None)) as db:
+            self.assertEqual(db.execute(PASSIVE).fetchone(),(0,7,7))
+            captured = raw(twin)
+        self.db.execute("BEGIN IMMEDIATE")
+        self.db.execute("UPDATE state_floor SET version=6")
+        trace = self.ref.root/"race.trace"
+        p = self.start("logsync0",mode="passive",trace=trace)
+        self.db.commit()
+        self.finish(p,output=b"0 7 7\n")
+        self.assertNotIn("ftruncate(",trace.read_text())
+        self.assertEqual(raw(self.path),captured)
+        self.assertEqual(progress(self.path)[:2],(8,7))
+        self.status(8,8)
+        self.db.close()
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(state(db),{**self.new,"state_floor":[(1,1,6)]})
+
+    def test_partial(self):
+        self.seed()
+        self.finish(self.start(mode="disposable"),output=b"committed\n")
+        reader = self.ref.connect(self.path)
+        reader.execute("BEGIN")
+        self.shape(reader)
+        pinned = self.pin()
+        size = 12*PAGE+701
+        def constrain():
+            signal.signal(signal.SIGXFSZ,signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE,(size,size))
+        p = subprocess.run([*CMD,"passive",self.path.name,"-"],cwd=self.path.parent,
+                           preexec_fn=constrain,capture_output=True,timeout=5)
+        self.assertEqual((p.returncode,p.stdout,p.stderr),(6,b"",b""))
+        self.assertEqual(self.path.stat().st_size,size)
+        self.assertEqual(progress(self.path)[:2],(7,0))
+        self.assertEqual(progress(self.path)[-1],7)
+        self.read(pinned,self.new,"partial.db")
+        self.shape(reader)
+        self.shape(self.db)
+        self.status(7,7)
+        self.shape(reader)
+        reader.close()
+        self.db.close()
+        self.reopen()

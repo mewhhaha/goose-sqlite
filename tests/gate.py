@@ -4,7 +4,11 @@ import sys
 import unittest
 
 REQUIRED = {
-    "wal-growth": ("wal_growth", {"TestGrowthWrite": "table index first interrupt"}),
+    "wal-growth": ("wal_growth", {
+        "TestGrowthWrite": "table index first interrupt",
+        "TestResize": "stock_table stock_index goose_table goose_index kill faults short missing",
+        "TestGrowthPassive": "pinned zero race partial",
+    }),
     "wal-regions": ("wal_regions", {
         "TestRegionRecovery": "rebuild space backfill",
         "TestRegionWriter": "second third bound interrupt space remap_failure",

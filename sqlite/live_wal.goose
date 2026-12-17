@@ -222,7 +222,7 @@ fn read_pinned(r: const WalReader&, out: u8[>..]&, log: u8[>..]&, guarded: bool)
         || binary::u32le(h, 28) != binary::u32be(log[..], checksum+4) { return false; }
     var end = sqlite::WalBoundary {};
     var snapshot: u8[>..] = [];
-    if sqlite::wal_snapshot(base[..], log[..], snapshot, end).len != 0
+    if sqlite::wal_snapshot(base[..], log[..], snapshot, end, false, true).len != 0
         || end.width != 4096 || end.frames != mx || end.commit != mx { return false; }
     out.append(snapshot[..]);
     return true;

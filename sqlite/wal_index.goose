@@ -76,7 +76,7 @@ fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
         }
         image.append(base);
     } else {
-        let issue = wal_snapshot(base,log,image,end,true);
+        let issue = wal_snapshot(base,log,image,end,true,true);
         if issue.len != 0 { return issue; }
         if end.width != 4096 { return "unsupported WAL geometry"; }
     }

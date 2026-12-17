@@ -1,4 +1,4 @@
-// Same-size quiescent and reader-limited backfill. No resize or log reuse.
+// Quiescent and reader-limited backfill. Never shrink or recycle the WAL.
 // A recovered lease retains SHARED on the database and on the DMS byte.
 namespace pager_linux;
 import sqlite.live_recover;
@@ -20,16 +20,25 @@ struct Backfill {
 
 // CKPT serializes progress. While prior < frames, no writer may reset
 // this generation. A stock writer may still publish a newer commit.
-fn same_generation(r: const WalReader&, plan: Backfill) -> bool {
+fn backfill_end(r: const WalReader&, plan: Backfill) -> i64 {
     var now: u8[48] = [0; 48];
-    return index_header(r.region,now[..]) && now[32..40] == r.header[32..40]
-        && binary::u32le(now[..],16) >= plan.frames
-        && linux::load_acquire(r.region,96) == plan.prior;
+    if !index_header(r.region,now[..]) || now[32..40] != r.header[32..40]
+        || linux::load_acquire(r.region,96) != plan.prior { return -1; }
+    let frames: i64 = binary::u32le(now[..],16);
+    return if frames >= plan.frames { frames } else { -1 };
 }
 
-fn write_back<S>(r: const WalReader&, base: u8[:], image: const u8[:], region: const u8[:],
+fn backfill_extent(base: const u8[:], image: const u8[:]) -> bool {
+    if image.len == base.len { return true; }
+    // Initial creation and shrink are outside the mutable DD contract.
+    return base.len >= 12*4096 && base.len < image.len
+        && sqlite::state_size(image.len/4096);
+}
+
+fn write_back<S>(r: const WalReader&, base: u8[>..]&, image: const u8[:], region: const u8[:],
                  plan: Backfill, observer: S&) -> Checkpoint {
     let pages = image.len/4096;
+    let previous = base.len;
     var latest: i64[>..] = [];
     latest.resize(pages,0);
     for i in plan.frames {
@@ -41,12 +50,18 @@ fn write_back<S>(r: const WalReader&, base: u8[:], image: const u8[:], region: c
     // reader limit. An older shadowed page must not be copied in its place.
     for frame,i in latest {
         let off = i*4096;
-        if frame <= plan.prior && base[off..off+4096] != image[off..off+4096] { return Checkpoint.Refused; }
-        if frame > plan.prior && frame <= plan.safe {
+        if frame <= plan.prior {
+            if off+4096 > previous || base[off..off+4096] != image[off..off+4096] {
+                return Checkpoint.Refused;
+            }
+        } else if frame <= plan.safe {
+            // Predict the actual extent of positional writes. A newer
+            // version past the safe mark may leave a hole until catch-up.
+            if off+4096 > base.len { base.resize(off+4096,0); }
             copy_from(base[off..off+4096],image[off..off+4096]);
         }
     }
-    if !same_generation(r,plan) || !publish_word(r,128,plan.safe as u32) { return Checkpoint.Failed; }
+    if backfill_end(r,plan) < 0 || !publish_word(r,128,plan.safe as u32) { return Checkpoint.Failed; }
     linux::shared_barrier();
     observer.phase("attempt",0);
     if linux::sync(r.log) != 0 { return Checkpoint.Failed; }
@@ -61,10 +76,24 @@ fn write_back<S>(r: const WalReader&, base: u8[:], image: const u8[:], region: c
         if rc != 0 || n != 4096 { return Checkpoint.Failed; }
         observer.phase("page",index+1);
     }
+    // Match SQLite's final size adjustment only at the current end.
+    // New pages have already been written. Never pad a missing page,
+    // truncate a newer extent, or size a partial copy to the latest end.
+    if previous < image.len && plan.safe == plan.frames {
+        let current = backfill_end(r,plan);
+        if current < 0 || base.len != image.len { return Checkpoint.Failed; }
+        if current == plan.frames {
+            var info = linux::FileStat {};
+            if linux::stat(r.db,info) != 0 || info.size != image.len { return Checkpoint.Failed; }
+            observer.phase("sizing",0);
+            if linux::truncate(r.db,image.len) != 0 { return Checkpoint.Failed; }
+            observer.phase("sized",0);
+        }
+    }
     if linux::sync(r.db) != 0 { return Checkpoint.Failed; }
     observer.phase("dbsync",0);
     var check: u8[>..] = [];
-    if !read_extent(r.db,image.len,check) || check[..] != base || !same_generation(r,plan) {
+    if !read_extent(r.db,image.len,check) || check[..] != base[..] || backfill_end(r,plan) < 0 {
         return Checkpoint.Failed;
     }
     linux::shared_barrier();
@@ -85,11 +114,11 @@ fn checkpoint_locked<S>(r: const WalReader&, observer: S&) -> Checkpoint {
     if !read_extent(r.db,4096*sqlite::MAX_SHARD_PAGES,base)
         || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log)
         || sqlite::recover_index(base[..],log[..],image,region).len != 0
-        || image.len != base.len || region[..48] != r.header[..] || !lookup_matches(r,region[..]) {
+        || !backfill_extent(base[..],image[..]) || region[..48] != r.header[..] || !lookup_matches(r,region[..]) {
         return Checkpoint.Refused;
     }
     let plan = Backfill { frames: mx, prior: 0, safe: mx };
-    return write_back(r,base[..],image[..],region[..],plan,observer);
+    return write_back(r,base,image[..],region[..],plan,observer);
 }
 
 // Zero-wait: acquire WRITE and CKPT together, then exclude every reader,

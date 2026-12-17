@@ -102,7 +102,7 @@ fn passive_locked<S>(r: WalReader&, report: Progress&, observer: S&) -> Checkpoi
     if rc != 0 || n != log.len || !commit_boundary(log[..],prior)
         || !read_extent(r.db,4096*sqlite::MAX_SHARD_PAGES,base)
         || sqlite::recover_index(base[..],log[..],image,region).len != 0
-        || image.len != base.len || !prefix_matches(r,region[..],mx) {
+        || !backfill_extent(base[..],image[..]) || !prefix_matches(r,region[..],mx) {
         return Checkpoint.Refused;
     }
     observer.phase("captured",0);
@@ -113,7 +113,7 @@ fn passive_locked<S>(r: WalReader&, report: Progress&, observer: S&) -> Checkpoi
     if linux::lock_busy(zero) { return Checkpoint.Complete; }
     if zero != 0 { return Checkpoint.Failed; }
     let plan = Backfill { frames: mx, prior: prior, safe: safe };
-    let result = write_back(r,base[..],image[..],region[..],plan,observer);
+    let result = write_back(r,base,image[..],region[..],plan,observer);
     if linux::unlock(r.shm,WAL_READ,1) != 0 { return Checkpoint.Failed; }
     if result == Checkpoint.Complete { report.backfilled = safe; }
     return result;

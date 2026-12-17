@@ -77,17 +77,24 @@ fn scan_wal(log: const u8[:], boundary: WalBoundary&, recovery: bool = false) ->
 
 // Copy only through the last commit. Multiple versions of a page can appear
 // in a single log. Never consult a later transaction for missing base pages.
-fn wal_snapshot(base: const u8[:], log: const u8[:], out: u8[>..]&, end: WalBoundary&, recovery: bool = false) -> const u8[:] {
+fn wal_snapshot(base: const u8[:], log: const u8[:], out: u8[>..]&, end: WalBoundary&, recovery: bool = false, live_base: bool = false) -> const u8[:] {
     if out.len != 0 || base.len < 100 || base.len > MAX_IMAGE || base[..16] != "SQLite format 3\0"
         || base[18] != 2 || base[19] != 2 { return "expected immutable WAL database copy"; }
     let err = scan_wal(log, end, recovery);
     if err.len != 0 { return err; }
     let raw: i64 = binary::u16be(base, 16);
     let width = if raw == 1 { 65536 } else { raw };
-    if end.width != width || base.len % width != 0 { return "WAL geometry mismatch"; }
+    if end.width != width { return "WAL geometry mismatch"; }
+    // A short write extending the base can leave an incomplete page.
+    // Only live readers or first-owner recovery may ignore that fragment.
+    // Every byte of every missing page must come from the committed WAL.
+    let partial = base.len % width != 0;
+    if partial && (!live_base || width != 4096 || base.len < 12*width || end.commit == 0) {
+        return "WAL geometry mismatch";
+    }
     let original = base.len / width;
     let count = if end.commit > 0 { end.pages } else { original };
-    if count < original { return "WAL shrink unsupported"; }
+    if count*width < base.len { return "WAL shrink unsupported"; }
     var last: i64[>..] = [];
     last.resize(count, 0);
     for i in end.commit {
@@ -96,6 +103,7 @@ fn wal_snapshot(base: const u8[:], log: const u8[:], out: u8[>..]&, end: WalBoun
         if page_no > count { return "WAL page past end"; }
         last[page_no-1] = pos + 24;
     }
+    if partial && last[0] == 0 { return "missing size change"; }
     var image: u8[>..] = [];
     for pos, i in last {
         if pos != 0 { image.append(log[pos..pos+width]); }
