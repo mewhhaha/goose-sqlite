@@ -149,7 +149,7 @@ guest later selects.
 
 ## Retained-list first response and tail
 
-Use SQLite `fb86ea6cc5822205a1b24ab641d0720575287c00` for both the
+Use SQLite `7951dc83b8bf7b4ebf55a0f2392c7f5987250f7f` for both the
 62-literal contract and the [retained list measurements](PERFORMANCE.md#retained-list-follow-up).
 Keep Linux `1d0d203a643abe5cec465d19d623fd67ed24c137`,
 codecs `eda743b860182a4c4433940cc51680aa1b00bca0` and HTTPS

@@ -6,6 +6,7 @@ import sys
 from dd_read_report import parse, ranks
 
 PINS = {"61de324ca4b111727ff335e993e2d7828b74c340":"baseline",
+        "7951dc83b8bf7b4ebf55a0f2392c7f5987250f7f":"candidate",
         "fb86ea6cc5822205a1b24ab641d0720575287c00":"candidate"}
 
 
@@ -36,12 +37,14 @@ def cold_io(path):
 def records(path,phases):
     providers = set(PINS.values()) if phases else {"stock","baseline","candidate"}
     rows = {p:{} for p in providers}
+    revisions = set()
     for line in Path(path).read_text().splitlines():
         if not line:
             continue
         provider,*data = line.split()
         if provider not in (PINS if phases else providers):
             continue
+        revisions.add(provider)
         tag = PINS[provider] if phases else provider
         trial,index,*values = map(int,data)
         assert (trial,index) not in rows[tag] and min(values)>=0 and values[0]>0
@@ -53,8 +56,10 @@ def records(path,phases):
             # No interval with incomplete accounting belongs in the report.
             assert len(values)==8 and values[1]>0 and values[5]>0 and values[6:]==[0,0]
         rows[tag][trial,index] = values
+    assert len(revisions)==len(providers)
+    trials = 4 if phases else 12
     for provider in sorted(providers):
-        assert set(rows[provider])=={(i,j) for i in range(4) for j in range(32)}
+        assert set(rows[provider])=={(i,j) for i in range(trials) for j in range(32)}
         first = [v for (_,j),v in rows[provider].items() if j==0]
         warm = sorted(v for (_,j),v in rows[provider].items() if j!=0)
         p50,p95 = ranks([v[0] for v in warm])

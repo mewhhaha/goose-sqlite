@@ -17,9 +17,13 @@ git -C "$linux" archive 1d0d203a643abe5cec465d19d623fd67ed24c137 |tar -x -C "$st
 before=26f7194c581551af34bb733bb960e7582a379db6
 after=61de324ca4b111727ff335e993e2d7828b74c340
 probe=tests/dd_read_phases.py
-if [[ ${DD_LIST_PHASES:-0} == 1 ]]; then
-    before=$after
-    after=fb86ea6cc5822205a1b24ab641d0720575287c00
+case ${DD_LIST_PHASES:-0} in
+    0) ;;
+    1|controls) before=$after; after=7951dc83b8bf7b4ebf55a0f2392c7f5987250f7f ;;
+    arena|arena-controls) before=$after; after=fb86ea6cc5822205a1b24ab641d0720575287c00 ;;
+    *) echo 'DD_LIST_PHASES must be 0, 1, controls, arena or arena-controls' >&2; exit 2 ;;
+esac
+if [[ ${DD_LIST_PHASES:-0} == 1 || ${DD_LIST_PHASES:-0} == arena ]]; then
     probe=tests/dd_list_phases.py
 fi
 for rev in "$before" "$after"; do

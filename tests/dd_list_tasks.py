@@ -1,5 +1,6 @@
 """Separate schedstat diagnostic for unmodified L80 executables on Linux."""
 from hashlib import sha256
+from itertools import permutations
 import os
 from pathlib import Path
 import sqlite3
@@ -83,6 +84,8 @@ if __name__=="__main__":
         folder=Path(tmp)
         files=io.prepare(folder,stock,"list",100000)
         print("provider trial index elapsed cpu runqueue minor major stable added lost",flush=True)
-        for trial in range(4):
-            for tag,exe in providers[::1 if trial%2==0 else -1]:
+        # All six orders twice to balance process position and to give
+        # the tail more than seven samples per provider.
+        for trial,order in enumerate(list(permutations(providers))*2):
+            for tag,exe in order:
                 profile(folder,exe,tag,files,trial)

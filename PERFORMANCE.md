@@ -4,15 +4,44 @@
 
 Use the [ordinary gate requirements](SPEC.md#ordinary-native-dd-gate)
 and [exact provider pins](LINUX_ABI.md#retained-list-first-response-and-tail).
-The baseline is 61de324. The new SQLite provider is fb86ea6, including
-the six deploy-token storage operations. The candidate allocates field
-descriptors as results grow, keeps offsets stable across overlapping
-statements and repairs them on release. That avoids allocating 3,075
-descriptors per opened shard for a ten-key request. It bulk-initializes
-revision scan buffers, reads two-byte varints directly and avoids copying
-field metadata during MAX. Short WALs and mapping fallback now use the
-same word checksum as mapped reads. No new visibility, lock, checksum,
-checkpoint, commit or durability assumptions apply.
+The baseline is 61de324. The final SQLite provider is 7951dc8, including
+all six deploy-token storage operations. It loans each live statement
+one bounded result block. Opening 32 shards no longer allocates 32 ×
+3,075 field descriptors. A single outstanding statement uses one block.
+A distinct statement ticket owns each block until finish or close.
+The plan fixes its projected column count once at prepare. Each column
+access still validates its owner, state, range and any byte lengths.
+The pager bulk-initializes revision scan buffers, decodes two-byte
+varints directly and avoids copying field metadata during MAX.
+Short WALs and pread fallback use the same word checksum as mapped
+reads. Each fresh mark still verifies every frame. The pager retains
+the same lock, checkpoint and durability requirements.
+
+### Intermediate projection experiment
+
+We kept the [release](benchmarks/dd-reads/fb86ea6-release.txt) and
+[fast](benchmarks/dd-reads/fb86ea6-fast.txt) runs at fb86ea6. This
+version grew a global field array per materialized column. Release list
+p50 / p95 was 7.274 / 11.282 ms versus 8.869 / 10.852 for stock.
+First responses included 208.432 ms. One trial included two warm
+requests above 70 ms. Neither was dropped. The separate
+[task diagnostic](benchmarks/dd-reads/fb86ea6-profile.dat) found
+median first server CPU of 69.361 ms versus 78.442 before and 44.806
+on stock. Its [storage probe](benchmarks/dd-reads/fb86ea6-storage.dat)
+found a 4.433 ms first slot allocation cost versus 5.979 before.
+
+The [control probe](benchmarks/dd-reads/fb86ea6-phases.tsv) also
+measured a regression in the 212,025-byte Memory snapshot. With 33
+frames, the median bound query work outside the window rose from
+1.313 to 2.210 ms. Direct storage time rose from 3.982 to 5.152 ms.
+Reverting only to fixed arrays in a statement pool left a 2.343 ms
+outside-window cost in a development probe. The column ABI was
+recomputing the projected width for every type, size and copy call.
+Keeping it on the statement reduced that cost to 0.689 ms in the next
+probe. The pool avoids per-field growth while keeping the cold allocation
+benefit. These development probes motivated the final paired rerun.
+For the intermediate version use `DD_MATCHED_READS=arena`,
+`DD_LIST_PHASES=arena` and `DD_LIST_PHASES=arena-controls`.
 
 ### Reproduction
 
@@ -30,14 +59,15 @@ uninstrumented HTTP comparison.
 DD_MATCHED_READS=tail scripts/dd-ordinary.sh release "$linux" "$codecs" "$https" "$stock_dd" > release.log
 DD_MATCHED_READS=tail scripts/dd-ordinary.sh fast "$linux" "$codecs" "$https" "$stock_dd" > fast.log
 DD_LIST_PHASES=1 scripts/dd-read-phases.sh "$linux" "$stock_dd" > storage.log
+DD_LIST_PHASES=controls scripts/dd-read-phases.sh "$linux" "$stock_dd" > controls.log
 /usr/bin/python3 -B tests/dd_read_report.py release.log fast.log
-grep -E '^(Profile binary|provider trial index|((stock|baseline|candidate) [0-3] [0-9]+ ))' release.log > tasks.log
+grep -E '^(Profile binary|provider trial index|((stock|baseline|candidate) [0-9]+ [0-9]+ ))' release.log > tasks.log
 /usr/bin/python3 -B tests/dd_list_report.py release.log tasks.log storage.log
 ```
 
 The [task diagnostic](tests/dd_list_tasks.py) reads Linux schedstat and
 fault counters for the disposable process group immediately outside each
-HTTP interval. The report requires four fresh processes per provider,
+HTTP interval. The report requires 12 fresh processes per provider (each order twice),
 all tasks stable at interval endpoints, matched executable hashes and all
 32 samples per trial. CPU and runqueue deltas sum across tasks and can
 overlap. A thread still running at sample time may have pending accounting.
@@ -56,7 +86,7 @@ The final residual includes DD calls outside the window. Each sample
 sums to its elapsed time. Independent medians need not add. Do not
 subtract these measurements from the HTTP trials.
 
-## Ordinary late list
+## Earlier ordinary late list at 61de324
 
 Release 61de324 won the warm median against both stock DD and the
 previous Goose build in all four paired 33-frame trials. Its pooled p95

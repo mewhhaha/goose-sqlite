@@ -21,9 +21,11 @@ case ${DD_MATCHED_READS:-0} in
     0) ;;
     1) rev=61de324ca4b111727ff335e993e2d7828b74c340
        baseline=26f7194c581551af34bb733bb960e7582a379db6 ;;
-    tail) rev=fb86ea6cc5822205a1b24ab641d0720575287c00
+    tail) rev=7951dc83b8bf7b4ebf55a0f2392c7f5987250f7f
           baseline=61de324ca4b111727ff335e993e2d7828b74c340 ;;
-    *) echo "DD_MATCHED_READS must be 0, 1 or tail" >&2; exit 2 ;;
+    arena) rev=fb86ea6cc5822205a1b24ab641d0720575287c00
+          baseline=61de324ca4b111727ff335e993e2d7828b74c340 ;;
+    *) echo "DD_MATCHED_READS must be 0, 1, arena or tail" >&2; exit 2 ;;
 esac
 git cat-file -e "$rev^{commit}"
 host=1d0d203a643abe5cec465d19d623fd67ed24c137
@@ -63,7 +65,7 @@ if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
     echo "Comparing SQLite $baseline and $rev with the same scope policy"
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$baseline" "$codecs" "$https" ""
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_matched.py" "$stock" "$stage/$baseline" "$stage/$rev"
-    if [[ $DD_MATCHED_READS == tail && $GOOSE_OPT == -O2 ]]; then
+    if [[ $DD_MATCHED_READS != 1 && $GOOSE_OPT == -O2 ]]; then
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_list_tasks.py" "$stock" "$stage/$baseline" "$stage/$rev"
     fi
 fi
