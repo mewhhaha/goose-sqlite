@@ -9,7 +9,7 @@ REQUIRED = {
     "dd-reuse": ("dd_reuse", {"TestRestart": "tail reset refuse cuts window append cycles restart_cuts sync regions"}),
     "dd-survivor": ("dd_survivor", {"TestSurvivor": "append zero busy repeat damage io split locked split_damage repair_exit stock_writer capacity long_exit invalid_base"}),
     "dd-raw": ("dd_raw", {"TestRaw": "single group mixed guard interrupted"}),
-    "dd-split": ("dd_split", {"TestSplit": "compact window bad_compact bad_window snapshot snapshot_limit prefix prefix_binding prefix_limit prefix_revision"}),
+    "dd-split": ("dd_split", {"TestSplit": "compact window bad_compact bad_window snapshot snapshot_limit rowid_order prefix prefix_binding prefix_limit prefix_revision"}),
     "dd-tree": ("dd_tree", {"TestTree": "rowid index limit kv deep_kv promoted split_cuts merge_cuts floor_cuts growth_io"}),
     "dd-ranges": ("dd_ranges", {"TestRanges": "reads generation damage bounds busy cancel"}),
     "dd-window": ("dd_window", {"TestWindow": "cache_read kv_read ceiling siblings floor transition group_transition extent large_kv revision_map revision_dense revision_damage revisions revision_runs writer_prefix writer_growth high_offset space_limit space_refusal interrupt"}),

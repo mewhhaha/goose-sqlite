@@ -354,6 +354,23 @@ fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
 }
 
 fn table_seek(w: Window&, loc: Location&, append: bool) -> bool {
+    return descend_table(w,loc,append,false);
+}
+
+// Only a single immutable range statement may resume a descent. A key
+// ordered index need not have ordered rowids. Restart at the root for
+// every switch backwards. The previous slot is an inclusive lower bound
+// while the rowid increases and the descent still shares its ancestors.
+// Reread that slot and validate all new cells. Never borrow evictable data.
+fn range_seek(w: Window&, loc: Location&, id: i64) -> bool {
+    let forward = loc.id > 0 && id > loc.id && loc.leaf != 0;
+    loc.id = id;
+    return descend_table(w,loc,false,forward);
+}
+
+fn descend_table(w: Window&, loc: Location&, append: bool, forward: bool) -> bool {
+    var shared = forward;
+    let last = loc.rows.depth;
     let roots = sqlite::root_count(w.target);
     var n = loc.table;
     for depth in 32 {
@@ -364,7 +381,10 @@ fn table_seek(w: Window&, loc: Location&, append: bool) -> bool {
         if count < 0 || (count == 0 && depth != 0) { return false; }
         var previous = 0;
         var slot = count;
-        for i in count {
+        shared = shared && depth <= last && loc.rows.pages[depth] == n;
+        let start = if shared { loc.rows.slots[depth] } else { 0 };
+        if start > count { return false; }
+        for i in start..count {
             let off = cell_offset(data,leaf,i);
             if off < 0 { return false; }
             var pos = off;
@@ -381,6 +401,7 @@ fn table_seek(w: Window&, loc: Location&, append: bool) -> bool {
                 break;
             }
         }
+        shared = shared && slot == start;
         loc.rows.depth = depth;
         loc.rows.pages[depth] = n;
         loc.rows.slots[depth] = slot;

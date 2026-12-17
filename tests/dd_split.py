@@ -173,6 +173,28 @@ class TestSplit(unittest.TestCase):
         sql, = [r["sql"] for r in queries if "dd_storage.goose:1196" in r["sites"]]
         return sql
 
+    def test_rowid_order(self):
+        # BINARY order runs forward, jumps across children and falls back
+        # across an earlier divider. Force cache eviction between revisits.
+        db = self.seed()
+        ids = list(range(1,1000))
+        blocks = [ids[i:i+37] for i in range(0,len(ids),37)]
+        random.Random(4120).shuffle(blocks)
+        db.execute("BEGIN")
+        db.executemany("INSERT INTO memory_state VALUES('worker','binding','entity',?,?,'text',0,1)",
+                       [(f"k{i:04d}",str(i).zfill(220).encode()) for block in blocks for i in block])
+        db.commit()
+        self.assertEqual(len(self.snapshot(db)["items"]),1000)
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        db.executescript("""BEGIN;
+            UPDATE memory_state SET rowid=rowid+4000;
+            UPDATE memory_state SET rowid=6000-rowid;
+            UPDATE state_floor SET version=2;
+            UPDATE memory_meta SET max_version=2;
+            COMMIT;""")
+        self.assertEqual(len(self.snapshot(db)["items"]),1000)
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
     def test_prefix_binding(self):
         db = self.seed()
         db.executemany("INSERT INTO memory_state VALUES('worker','binding','entity',?,?,'v1',0,1)",

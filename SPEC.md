@@ -1130,6 +1130,18 @@ There is no separate upper-bound or cursor parameter.
   Empty-prefix SQL is tested directly. Materializing all 1,000 values in JS
   can exhaust the stock Scriptw fuel budget even with a small result limit.
 
+### Pinned range descent
+
+KV list, Memory item, prefix and snapshot scans carry the last table
+descent inside the current immutable statement. For increasing rowids,
+start at the prior validated slot only along the common ancestor path.
+Check the slot again and validate every newly traversed separator and
+leaf cell. Restart from the first slot after changing children or moving
+backwards. The cursor retains no page slices, never crosses a read mark
+and is unavailable to table mutation. `dd-split` rowid_order compares
+1,000 exact stock rows across shuffled runs, eviction, checkpoint and
+reversed rowids. Keep the full WAL and record checks intact.
+
 ### DD raw Memory transactions
 
 Run `tests/gate.py dd-raw` after `scripts/dd.sh`. The disposable owner

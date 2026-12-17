@@ -846,8 +846,7 @@ fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
             let item = sqlite::bytes(idx,idx.values[3]);
             if item.len < part.len || item[..part.len] != part { break; }
         }
-        loc.id = idx.rowid;
-        if !pager_linux::table_seek(w,loc,false) || !pager_linux::window_row(w,loc.leaf,loc.slot,row)
+        if !pager_linux::range_seek(w,loc,idx.rowid) || !pager_linux::window_row(w,loc.leaf,loc.slot,row)
             || row.rowid != loc.id || !sqlite::valid_record(root,row.values[..],9223372036854775807,false) { return -1; }
         for i in key.arity {
             if sqlite::bytes(idx,idx.values[i]) != sqlite::bytes(row,row.values[i]) { return -1; }
