@@ -431,6 +431,7 @@ fn pin_image(c: Connection&,image: u8[>..]&) -> i64 {
         let pin = statement_pin(c);
         if pin == pager_linux::Pin.Pinned {
             c.reader.pinned = true;
+            if pager_linux::large_snapshot(c.reader) { return -1; }
             let status = pager_linux::copy_pinned(c.reader,image,log,false);
             if status == pager_linux::Snapshot.Ready { break; }
             if status == pager_linux::Snapshot.UnlockFailed {
@@ -488,22 +489,45 @@ fn evidence_image(id: i64, image: u8[>..]&) -> bool {
     return exact;
 }
 
-fn reconcile(id: i64, key: sqlite::Key, prior: Revision, published: Revision) -> Evidence {
-    var image: u8[>..] = [];
-    if prior.version < 0 || prior.version > prior.floor || prior.floor >= published.version
-        || published.version > published.floor || !evidence_image(id,image) { return Evidence.Unavailable; }
-    let db,err = sqlite::parse_header(image[..],true);
-    if err.len != 0 || !sqlite::shard_layout(db) { return Evidence.Unavailable; }
-    let floor = sqlite::persisted_floor(db);
-    var version = 0;
-    var value: u8[>..] = [];
-    var encoding: u8[>..] = [];
-    let hit = sqlite::read_kv(db,key,value,encoding,version);
-    if floor < 0 || hit < 0 || version > floor || version < 0 { return Evidence.Unavailable; }
-    if hit == 0 { return Evidence.Diverged; }
-    if matches(prior,floor,version,value[..],encoding[..]) { return Evidence.Prior; }
-    if matches(published,floor,version,value[..],encoding[..]) { return Evidence.Published; }
+// Hold both guards through comparison. A close may compact the shared
+// projection arena, so retire the handle only after consuming all borrows.
+fn pinned_evidence(c: Connection&, k: sqlite::Key, prior: Revision, published: Revision) -> Evidence {
+    if statement_pin(c) != pager_linux::Pin.Pinned { return Evidence.Unavailable; }
+    c.reader.pinned = true;
+    let mx: i64 = binary::u32le(c.reader.header[..],16);
+    if !(if mx == 0 { pager_linux::empty_extent(c.reader) }
+        else { pager_linux::exact_length(c.reader,mx) }) { return Evidence.Unavailable; }
+    var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+    if !pager_linux::pinned_window(w,c.reader,sqlite::Target.Shard) { return Evidence.Unavailable; }
+    let floor = pager_linux::window_floor(w);
+    let key = sqlite::IndexKey { parts: [k.worker,k.binding,k.key,""], arity: 3, rowid: 0, slot: 0 };
+    var loc = pager_linux::Location {};
+    var row = sqlite::Row {};
+    let hit = pager_linux::locate(w,key,loc,row);
+    if floor < 0 || hit < 0 { return Evidence.Unavailable; }
+    if hit == 0 || row.values[5].integer != 0 { return Evidence.Diverged; }
+    let version = row.values[6].integer;
+    if version < 0 || version > floor { return Evidence.Unavailable; }
+    let value = sqlite::bytes(row,row.values[3]);
+    let encoding = sqlite::bytes(row,row.values[4]);
+    if matches(prior,floor,version,value,encoding) { return Evidence.Prior; }
+    if matches(published,floor,version,value,encoding) { return Evidence.Published; }
     return Evidence.Diverged;
+}
+
+fn reconcile(id: i64, key: sqlite::Key, prior: Revision, published: Revision) -> Evidence {
+    let i = owner(id);
+    if prior.version < 0 || prior.version > prior.floor || prior.floor >= published.version
+        || published.version > published.floor || i < 0 || pool[i].stmt != 0 || pool[i].active
+        || pool[i].observer.pending != 0 || pool[i].observer.failed || pool[i].target != sqlite::Target.None
+        || linux::lock_shared(pool[i].reader.shm,pager_linux::WAL_WRITE,2) != 0 { return Evidence.Unavailable; }
+    let evidence = pinned_evidence(pool[i],key,prior,published);
+    let released = pager_linux::release_pin(pool[i].reader);
+    if linux::unlock(pool[i].reader.shm,pager_linux::WAL_WRITE,2) != 0 || !released {
+        close(id);
+        return Evidence.Unavailable;
+    }
+    return evidence;
 }
 
 // Only consecutive, newly allocated revisions for a known group of
@@ -612,7 +636,9 @@ fn read_window(c: Connection&) -> i64 {
 }
 
 fn read(c: Connection&) -> i64 {
-    if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || pager_linux::large_base(c.reader.db) {
+    var hint: u8[48] = [0;48];
+    if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || pager_linux::large_base(c.reader.db)
+        || (pager_linux::index_header(c.reader.region,hint[..]) && binary::u32le(hint[..],20) > sqlite::MAX_PAGER_PAGES) {
         return read_window(c);
     }
     var image: u8[>..] = [];

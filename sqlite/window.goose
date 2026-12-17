@@ -35,6 +35,13 @@ fn large_base(file: const linux::File&) -> bool {
     return linux::stat(file,info) == 0 && info.size > sqlite::MAX_PAGER_PAGES*4096;
 }
 
+// nPage can cross the image adapter's boundary while the base is
+// unchanged. The first sample only selects a reader. Writers and reset
+// decide under their locks and every path validates the pinned extent.
+fn large_snapshot(r: const WalReader&) -> bool {
+    return binary::u32le(r.header[..],20) > sqlite::MAX_PAGER_PAGES || large_base(r.db);
+}
+
 fn read_exact(file: const linux::File&, offset: i64, buf: u8[:]) -> bool {
     let n,rc = linux::read_at(file,offset,buf);
     return rc == 0 && n == buf.len;

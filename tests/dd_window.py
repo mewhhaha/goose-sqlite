@@ -22,7 +22,7 @@ class TestWindow(unittest.TestCase):
         self.cache = self.root/"cache.db"
         self.state = shard(self.root,"x")
 
-    def seed(self,path,count,size):
+    def seed(self,path,count,size,exact=None):
         db = sqlite3.connect(path,isolation_level=None,timeout=0)
         self.addCleanup(db.close)
         db.execute("PRAGMA wal_autocheckpoint=0")
@@ -37,7 +37,10 @@ class TestWindow(unittest.TestCase):
             db.execute("UPDATE state_floor SET version=2")
         db.commit()
         self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
-        self.assertGreater(path.stat().st_size,128*4096)
+        if exact is None:
+            self.assertGreater(path.stat().st_size,128*4096)
+        else:
+            self.assertEqual(path.stat().st_size,exact*4096)
         return db
 
     def trace(self,path,*command,stdin=b""):
@@ -165,3 +168,37 @@ class TestWindow(unittest.TestCase):
         self.addCleanup(db.close)
         compare()
         self.assertEqual(run(self.root,"init","x").split()[-1],b"10")
+
+    def test_transition(self):
+        # Stock packs 4 values per leaf. Fill the adapter to its exact end
+        # with a partial last leaf. The second refresh needs another leaf.
+        for path,rows in ((self.cache,485),(self.state,449)):
+            db = self.seed(path,rows,900,128)
+            body = b"r"*3200
+            for key in ("k000012","k000024"):
+                if path==self.cache:
+                    self.assertEqual(run(self.root,"cache","put","ns",key,payload(body)),b"1\n")
+                else:
+                    p = subprocess.run([*CMD,"disposable-write",path.name,"raw"],
+                        input=batch(2,1,[(key,body,0,0)]),cwd=path.parent,capture_output=True,timeout=15)
+                    self.assertEqual((p.returncode,p.stderr),(0,b""))
+            self.assertEqual(path.stat().st_size,128*4096)
+            self.assertEqual(db.execute("PRAGMA page_count").fetchone(),(129,))
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            # Detach an exact cold copy before stock can close and backfill.
+            dest = self.root/path.stem
+            dest.mkdir()
+            run(dest,"init","x")
+            new = dest/path.relative_to(self.root)
+            for suffix in (".db",".db-wal"):
+                new.with_suffix(suffix).write_bytes(path.with_suffix(suffix).read_bytes())
+            run(dest,"checkpoint","x")
+            self.assertEqual(new.stat().st_size,129*4096)
+            with closing(sqlite3.connect(new)) as ref:
+                self.assertEqual(ref.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+                query = "SELECT body FROM cache_entries WHERE cache_key=?" if path==self.cache else (
+                    "SELECT value FROM worker_kv WHERE key=?")
+                self.assertEqual(ref.execute(query,(key,)).fetchall(),[(body,)])
+            run(self.root,"checkpoint","x")
+            self.assertEqual(path.stat().st_size,129*4096)
+            db.close()

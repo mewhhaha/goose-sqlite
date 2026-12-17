@@ -90,6 +90,17 @@ fn share_owner(r: const WalReader&) -> bool {
     return linux::lock_shared(r.shm,WAL_DMS,1) == 0;
 }
 
+// Under exclusive DMS, inspect the last frame only to choose a scanner.
+// Validate the complete checksum chain before trusting any supplied size.
+fn large_commit(file: const linux::File&) -> bool {
+    var info = linux::FileStat {};
+    var size: u8[4] = [0;4];
+    return linux::stat(file,info) == 0 && info.size >= 32+sqlite::FRAME_SIZE
+        && info.size <= sqlite::LIVE_WAL_LIMIT && (info.size-32)%sqlite::FRAME_SIZE == 0
+        && read_exact(file,info.size-sqlite::FRAME_SIZE+4,size[..])
+        && binary::u32be(size[..],0) > sqlite::MAX_PAGER_PAGES;
+}
+
 // On success the caller owns a live DMS lease, released with end_read.
 // It must acquire a fresh reader pin before performing any new reads.
 fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:],
@@ -103,7 +114,7 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         var log: u8[>..] = [];
         var image: u8[>..] = [];
         var region: u8[>..] = [];
-        if large_base(r.db) {
+        if large_base(r.db) || large_commit(r.log) {
             var info = linux::FileStat {};
             var w = Window { db: r.db, wal: r.log, .. };
             if linux::stat(r.log,info) != 0 || info.size < 0 || info.size > sqlite::LIVE_WAL_LIMIT

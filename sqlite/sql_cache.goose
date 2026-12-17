@@ -52,31 +52,11 @@ fn cache_mutation(c: Connection&) -> i64 {
         action = sqlite::CacheAction.Expire;
     } else if c.plan != Plan.CacheDelete { return -1; }
 
-    if pager_linux::large_base(c.reader.db) {
-        let lock = lock_writer(c);
-        if lock != 0 { return lock; }
-        var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
-        var record: u8[>..] = [];
-        var dirty = sqlite::ChangeSet { db: sqlite::Database { image: "", .. }, .. };
-        var outcome = sqlite::Outcome.Rejected;
-        var changed = 0;
-        if names_match(c) && sqlite::valid_utf8(key.ns) && sqlite::valid_utf8(key.key)
-            && pager_linux::pinned_window(w,c.reader,c.target)
-            && (action != sqlite::CacheAction.Put || sqlite::cache_record(record,key,value,action)) {
-            changed = pager_linux::mutate_window(w,dirty,bound_key(c,true),record[..],
-                action == sqlite::CacheAction.Expire,cutoff);
-            if changed == 0 { outcome = sqlite::Outcome.Committed; }
-            if changed == 1 {
-                var monitor = Recovery {};
-                outcome = pager_linux::publish_window(w,dirty,c.reader,c.dir,monitor);
-            }
-        }
-        let done = finish_implicit(c,outcome);
-        if done == 0 { c.changes = changed; }
-        return done;
-    }
+    let lock = lock_writer(c);
+    if lock != 0 { return lock; }
+    if pager_linux::large_snapshot(c.reader) { return window_cache(c,key,value,action,cutoff); }
     var image: u8[>..] = [];
-    let rc = writer_image(c,image);
+    let rc = locked_image(c,image);
     if rc != 0 { return rc; }
     let db,err = sqlite::parse_header(image[..],true);
     var tx = sqlite::ChangeSet { db: db, .. };
@@ -84,6 +64,9 @@ fn cache_mutation(c: Connection&) -> i64 {
     var changes: i64 = 0;
     if err.len == 0 && sqlite::catalog_prefix(db,c.target) && names_match(c) {
         changes = sqlite::stage_cache(tx,key,value,action,cutoff);
+        if changes < 0 && db.pages == sqlite::MAX_PAGER_PAGES && action == sqlite::CacheAction.Put {
+            return window_cache(c,key,value,action,cutoff);
+        }
         if changes == 0 { status = sqlite::Outcome.Committed; }
         if changes == 1 {
             var hook = Recovery {};
@@ -93,4 +76,27 @@ fn cache_mutation(c: Connection&) -> i64 {
     let result = finish_implicit(c,status);
     if result == 0 { c.changes = changes; }
     return result;
+}
+
+fn window_cache(c: Connection&, key: sqlite::CacheKey, value: sqlite::CacheValue,
+                action: sqlite::CacheAction, cutoff: i64) -> i64 {
+    var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+    var record: u8[>..] = [];
+    var dirty = sqlite::ChangeSet { db: sqlite::Database { image: "", .. }, .. };
+    var outcome = sqlite::Outcome.Rejected;
+    var changed = 0;
+    if names_match(c) && sqlite::valid_utf8(key.ns) && sqlite::valid_utf8(key.key)
+        && pager_linux::pinned_window(w,c.reader,c.target)
+        && (action != sqlite::CacheAction.Put || sqlite::cache_record(record,key,value,action)) {
+        changed = pager_linux::mutate_window(w,dirty,bound_key(c,true),record[..],
+            action == sqlite::CacheAction.Expire,cutoff);
+        if changed == 0 { outcome = sqlite::Outcome.Committed; }
+        if changed == 1 {
+            var monitor = Recovery {};
+            outcome = pager_linux::publish_window(w,dirty,c.reader,c.dir,monitor);
+        }
+    }
+    let done = finish_implicit(c,outcome);
+    if done == 0 { c.changes = changed; }
+    return done;
 }

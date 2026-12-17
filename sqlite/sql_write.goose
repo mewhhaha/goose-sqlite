@@ -21,6 +21,7 @@ struct Item {
 
 struct Pending {
     window: bool = false,
+    at_limit: bool = false,
     control: bool = false,
     reactivate: bool = false,
     scratch: i64 = 0,
@@ -44,6 +45,7 @@ fn discard(tx: Pending&) {
     tx.scratch = 0;
     tx.control = false;
     tx.window = false;
+    tx.at_limit = false;
     tx.reactivate = false;
     tx.history_end = 0;
     tx.size = 0;
@@ -110,20 +112,24 @@ fn lock_writer(c: Connection&) -> i64 {
 fn writer_image(c: Connection&, image: u8[>..]&) -> i64 {
     let rc = lock_writer(c);
     if rc != 0 { return rc; }
+    return locked_image(c,image);
+}
+
+fn locked_image(c: Connection&, image: u8[>..]&) -> i64 {
     var log: u8[>..] = [];
     let mx: i64 = binary::u32le(c.reader.header[..],16);
     let valid = if mx == 0 { c.reader.slot == 0 && pager_linux::empty_extent(c.reader) }
         else { c.reader.slot > 0 && pager_linux::exact_length(c.reader,mx) };
-    if valid && pager_linux::read_pinned(c.reader,image,log,true) { return 0; }
+    if valid && !pager_linux::large_snapshot(c.reader) && pager_linux::read_pinned(c.reader,image,log,true) { return 0; }
     let _ = release_writer(c);
     return -1;
 }
 
 fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
-    if !catalog && pager_linux::large_base(c.reader.db) {
-        let rc = lock_writer(c);
-        if rc != 0 { return rc; }
-        discard(tx);
+    let rc = lock_writer(c);
+    if rc != 0 { return rc; }
+    discard(tx);
+    if !catalog && pager_linux::large_snapshot(c.reader) {
         var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
         if pager_linux::pinned_window(w,c.reader,sqlite::Target.Shard) {
             tx.window = true;
@@ -135,9 +141,8 @@ fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
         return -1;
     }
     var image: u8[>..] = [];
-    let status = writer_image(c,image);
+    let status = locked_image(c,image);
     if status != 0 { return status; }
-    discard(tx);
     let db, err = sqlite::parse_header(image[..],true,catalog);
     if catalog && err.len == 0 && sqlite::catalog_prefix(db,c.target) {
         tx.control = true;
@@ -146,6 +151,7 @@ fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
     }
     if !catalog && err.len == 0 && sqlite::control_layout(db) { tx.control = true; return 0; }
     if !catalog && err.len == 0 && sqlite::shard_layout(db) {
+        tx.at_limit = db.pages == sqlite::MAX_PAGER_PAGES;
         tx.initial = sqlite::persisted_floor(db);
         tx.floor = tx.initial;
         if tx.floor >= 0 { return 0; }
@@ -281,7 +287,12 @@ fn publish(c: Connection&, tx: const Pending&) -> sqlite::Outcome {
     }
     let batch = sqlite::Batch { ops: ops[..], floor: tx.hint, positions: tx.positions[..tx.size], .. };
     var hook = Recovery {};
-    return pager_linux::append_locked(c.reader,c.dir,batch,hook);
+    let result = pager_linux::append_locked(c.reader,c.dir,batch,hook);
+    // Rejected precedes all writes. Never retry an uncertain append.
+    if result == sqlite::Outcome.Rejected && tx.at_limit && ops.len == 1 {
+        return publish_kv_window(c,tx,ops[0]);
+    }
+    return result;
 }
 
 // DD rollback checks the worker first. The standalone active-pointer

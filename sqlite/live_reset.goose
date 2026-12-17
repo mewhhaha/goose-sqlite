@@ -116,7 +116,7 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) ->
         || (mx == 0 && !empty_extent(r)) || (mx > 0 && !exact_length(r,mx)) {
         return sqlite::Outcome.Rejected;
     }
-    if large_base(r.db) { return reset_window(r,mx,target,observer); }
+    if large_snapshot(r) { return reset_window(r,mx,target,observer); }
     var base: u8[>..] = [];
     var log: u8[>..] = [];
     var image: u8[>..] = [];
