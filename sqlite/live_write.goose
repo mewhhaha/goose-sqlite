@@ -58,7 +58,7 @@ fn publish_header<S>(r: const WalReader&, header: const u8[:], offset: i64, obse
     return true;
 }
 
-fn append_locked<S>(r: WalReader&, dir: const linux::Directory&, batch: sqlite::Batch,
+fn append_locked<S,B>(r: WalReader&, dir: const linux::Directory&, batch: B,
                     observer: S&) -> sqlite::Outcome {
     let mx: i64 = binary::u32le(r.header[..],16);
     if !confirm_slot(r) { return sqlite::Outcome.Busy; }
@@ -76,7 +76,7 @@ fn append_locked<S>(r: WalReader&, dir: const linux::Directory&, batch: sqlite::
     if !read_pinned(r,image,prefix,true) {
         return sqlite::Outcome.RecoveryRequired;
     }
-    if sqlite::batch_frames(image[..],prefix[..],batch,frames).len != 0 {
+    if batch.encode_frames(image[..],prefix[..],frames).len != 0 {
         return sqlite::Outcome.Rejected;
     }
     let last = mx + frames.len/sqlite::FRAME_SIZE;
@@ -220,7 +220,7 @@ fn clear_generation<S>(r: const WalReader&,observer: S&) -> bool {
     return true;
 }
 
-fn begin_generation<S>(r: const WalReader&, dir: const linux::Directory&, batch: sqlite::Batch,
+fn begin_generation<S,B>(r: const WalReader&, dir: const linux::Directory&, batch: B,
                        observer: S&) -> sqlite::Outcome {
     if r.slot != 0 || !empty_extent(r)
         || !separate_files(r.db,r.shm) { return sqlite::Outcome.RecoveryRequired; }
@@ -233,7 +233,7 @@ fn begin_generation<S>(r: const WalReader&, dir: const linux::Directory&, batch:
     if !random_bytes(salts[..]) || salts[..] == r.header[32..40] { return sqlite::Outcome.Failed; }
     prefix.resize(32,0);
     sqlite::generation_header(prefix[..],salts[..]);
-    if sqlite::batch_frames(base[..],prefix[..],batch,frames).len != 0
+    if batch.encode_frames(base[..],prefix[..],frames).len != 0
         || frames.len/sqlite::FRAME_SIZE > sqlite::FIRST_REGION_FRAMES { return sqlite::Outcome.Rejected; }
     buf.resize(SHM_SIZE,0);
     let readers = linux::lock_exclusive(r.shm,WAL_READ+1,4);

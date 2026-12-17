@@ -1,0 +1,208 @@
+"""Use DD's own prepared statements, params, result decoder and control callers."""
+from contextlib import closing
+import json
+from pathlib import Path
+import select
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+import unittest
+
+from dd_oracle import ROOT, result
+from dd_sql import CMD
+from wal_append import raw
+from wal_recover import pair
+
+CONFIG = '{"runtime":"scriptw","public":true,"bindings":[]}'
+RESTORE = """SELECT a.worker_name,d.deployment_id,d.source,d.config_json,d.assets_json,
+             d.server_modules_json,d.asset_headers,d.temporary,d.expires_at_ms
+             FROM active_deployments a LEFT JOIN deployments d
+             ON a.deployment_id=d.deployment_id AND a.worker_name=d.worker_name"""
+TABLES = ["sqlite_schema","deployments","active_deployments","deploy_tokens"]
+
+
+def snapshot(db):
+    return {t:db.execute(f"SELECT rowid,* FROM {t} ORDER BY rowid").fetchall() for t in TABLES}
+
+
+def arguments(path, op, key="", worker="fixture", source="body"):
+    return [*CMD,"disposable-control",path.name,op,key,worker,source]
+
+
+class TestDeployment(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root/"control.db"
+        self.wal = self.root/"control.db-wal"
+        self.db = sqlite3.connect(self.path,isolation_level=None,timeout=0)
+        self.addCleanup(self.db.close)
+        self.db.executescript("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;"+
+                              (ROOT/"out/dd-control.sql").read_text())
+        self.db.execute("INSERT INTO deploy_tokens VALUES ('t',NULL,'hash',0,NULL,NULL,0,NULL,'{}')")
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.initial = snapshot(self.db)
+
+    def invoke(self,*args,path=None,rc=0):
+        p = subprocess.run(arguments(path or self.path,*args),cwd=self.root,capture_output=True,timeout=8)
+        self.assertEqual((p.returncode,p.stderr),(rc,b""),args)
+        return p.stdout
+
+    def check(self,path=None):
+        path = path or self.path
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(self.invoke("restore",path=path),result(db.execute(RESTORE).fetchall(),9))
+            for name in TABLES[1:3]:
+                by_index = db.execute(f"SELECT rowid,* FROM {name} INDEXED BY sqlite_autoindex_{name}_1").fetchall()
+                self.assertEqual(sorted(by_index),snapshot(db)[name])
+            self.assertEqual(snapshot(db)["deploy_tokens"],self.initial["deploy_tokens"])
+            self.assertEqual(snapshot(db)["sqlite_schema"],self.initial["sqlite_schema"])
+            self.assertEqual(subprocess.check_output(["sqlite3","-bail",path,"PRAGMA integrity_check;"],timeout=5),b"ok\n")
+            return snapshot(db)
+
+    def test_publish(self):
+        self.check()
+        self.assertEqual(self.invoke("get","absent"),b"")
+        before = time.time_ns()//1000000
+        self.assertEqual(self.invoke("save","one","fixture",'café "ok"'),b"1\n")
+        self.assertEqual(self.invoke("temporary","two"),b"1\n")
+        self.assertEqual(self.invoke("save","three","other",""),b"1\n")
+        after = time.time_ns()//1000000
+        actual = self.check()
+        with closing(sqlite3.connect(":memory:")) as stock:
+            stock.executescript((ROOT/"out/dd-control.sql").read_text())
+            for i,(key,worker,source,temp) in enumerate([("one","fixture",'café "ok"',0),
+                    ("two","fixture","body",1),("three","other","",0)]):
+                stamp = actual["deployments"][i][8]
+                self.assertTrue(before <= stamp <= after)
+                args = (key,worker,source,CONFIG,"[]","[]","etag" if temp else None,stamp,
+                        temp,4102444800000 if temp else None)
+                stock.execute("INSERT INTO deployments VALUES (?,?,?,?,?,?,?,?,?,?)",args)
+                stock.execute("INSERT INTO active_deployments VALUES (?,?,?) ON CONFLICT(worker_name) "
+                              "DO UPDATE SET deployment_id=excluded.deployment_id,updated_at_ms=excluded.updated_at_ms",
+                              (worker,key,stamp))
+                detail = json.loads(self.invoke("get",key))
+                self.assertEqual(detail,dict(ok=True,deployment=dict(worker=worker,deployment_id=key,
+                    created_at_ms=stamp,active=i!=0,temporary=bool(temp),expires_at_ms=args[-1],source=source,
+                    config=json.loads(CONFIG),assets=[],server_modules=[],asset_headers=args[6])))
+            for t in TABLES[1:3]:
+                self.assertEqual(snapshot(stock)[t],actual[t])
+        self.assertEqual(self.invoke("rollback","one","other"),b"0\n")
+        self.assertEqual(self.invoke("rollback","missing"),b"0\n")
+        self.assertEqual(self.check(),actual)
+        self.assertEqual(self.invoke("rollback","one"),b"1\n")
+        self.assertEqual(self.invoke("checkpoint"),b"0\n")
+        self.assertEqual(raw(self.wal),b"")
+        final = self.check()
+        self.assertEqual(final["deployments"],actual["deployments"])
+        self.assertEqual(final["active_deployments"][0][:3],(1,"fixture","one"))
+        self.assertEqual(final["active_deployments"][1],actual["active_deployments"][1])
+
+    def test_restore(self):
+        self.db.executescript("""
+            INSERT INTO deployments VALUES('old','w','stock','{}','[]','[]','',12,0,NULL);
+            INSERT INTO active_deployments VALUES('x','old',12),('w','old',12),('z','missing',10);
+        """)
+        self.check()
+        self.assertEqual(self.invoke("save","new","w"),b"1\n")
+        self.db.execute("UPDATE active_deployments SET deployment_id='old' WHERE worker_name='w'")
+        self.check()
+        self.assertTrue(json.loads(self.invoke("get","old"))["deployment"]["active"])
+        self.assertEqual(self.invoke("checkpoint"),b"0\n")
+        self.assertEqual(self.invoke("save","cold","x"),b"1\n")
+        expected = self.check()
+        path = self.root/"reopen.db"
+        pair(path,raw(self.path),raw(self.wal))
+        self.assertEqual(self.invoke("restore",path=path),result(self.db.execute(RESTORE).fetchall(),9))
+        self.assertEqual(self.check(path),expected)
+
+    def test_failure(self):
+        self.assertEqual(self.invoke("save","one"),b"1\n")
+        before = self.check(),raw(self.path),raw(self.wal)
+        for key,body in [("one","duplicate"),("two","x"*4097),("two","x"*4010),("two","x"*3950)]:
+            with self.subTest(size=len(body)):
+                self.assertEqual(self.invoke("save",key,"new",body),b"0\n")
+                self.assertEqual((self.check(),raw(self.path),raw(self.wal)),before)
+        self.db.execute("CREATE TRIGGER unexpected AFTER UPDATE ON active_deployments BEGIN SELECT 1; END")
+        before = snapshot(self.db),raw(self.wal)
+        self.invoke("save","three",rc=3)
+        self.assertEqual((snapshot(self.db),raw(self.wal)),before)
+
+    def test_contention(self):
+        self.assertEqual(self.invoke("save","one"),b"1\n")
+        self.db.execute("BEGIN")
+        old = snapshot(self.db)
+        self.assertEqual(self.invoke("save","two"),b"1\n")
+        self.assertEqual(snapshot(self.db),old)
+        self.assertEqual(self.invoke("checkpoint"),b"-2\n")
+        self.db.rollback()
+        self.db.execute("BEGIN IMMEDIATE")
+        self.assertEqual(self.invoke("save","three"),b"0\n")
+        self.db.rollback()
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(FULL)").fetchone()[0],0)
+        self.assertEqual(self.invoke("rollback","one"),b"1\n")
+        self.assertEqual(len(self.check()["deployments"]),2)
+
+    def test_interrupted(self):
+        # Stock holds the initial WAL open. The new worker touches both
+        # primary indexes, both table leaves and page one in a single commit.
+        self.db.execute("UPDATE deploy_tokens SET uses=1")
+        base,prefix = raw(self.path),raw(self.wal)
+        trace = self.root/"trace"
+        def write(path,inject=None):
+            flags = ["-e","inject="+inject] if inject else []
+            return subprocess.run(["strace","-qq","-o",trace,"-e","trace=fcntl,fsync,pwrite64",
+                *flags,*arguments(path,"save","new")],cwd=self.root,capture_output=True,timeout=8)
+        # First-owner recovery adds fcntl calls. Calibrate on the same
+        # cold file pair used for each fault, with no live stock opener.
+        baseline_path = self.root/"baseline.db"
+        pair(baseline_path,base,prefix)
+        baseline = write(baseline_path)
+        self.assertEqual((baseline.returncode,baseline.stdout),(0,b"1\n"))
+        lines = trace.read_text().splitlines()
+        loan, = [i for i,s in enumerate(lines) if "l_start=120," in s and "F_WRLCK" in s and "l_len=1}" in s]
+        pre = sum(s.startswith("pwrite64(") for s in lines[:loan])
+        sizes = [int(s.split(" = ")[-1]) for s in lines[loan:] if s.startswith("pwrite64(")]
+        self.assertEqual(sizes,[24,4096]*5)
+        unlock, = [i for i,s in enumerate(lines) if "l_start=120," in s and "F_UNLCK" in s and "l_len=1}" in s]
+        n = sum(s.startswith("fcntl(") for s in lines[:unlock+1])
+        cuts = [(f"pwrite64:signal=SIGKILL:when={pre+i}",0) for i in range(1,11)]
+        cuts += [("fsync:signal=SIGKILL:when=1",1),(f"fcntl:signal=SIGKILL:when={n}",1),
+                 ("fsync:error=EIO:when=1",1),(f"pwrite64:error=ENOSPC:when={pre+10}",0)]
+        for i,(fault,visible) in enumerate(cuts):
+            with self.subTest(fault=fault):
+                path = self.root/f"cut{i}.db"
+                pair(path,base,prefix)
+                p = write(path,fault)
+                self.assertEqual((p.returncode,p.stdout),(-9,b"") if "SIGKILL" in fault else (0,b"0\n"))
+                self.assertIn("SIGKILL" if "SIGKILL" in fault else "INJECTED",trace.read_text())
+                cold = self.root/f"cold{i}.db"
+                pair(cold,raw(path),raw(path.with_suffix(".db-wal")))
+                candidate = self.invoke("restore",path=path)
+                with closing(sqlite3.connect(cold)) as stock:
+                    self.assertEqual(candidate,result(stock.execute(RESTORE).fetchall(),9))
+                    rows = snapshot(stock)
+                    self.assertEqual([len(rows[t]) for t in TABLES[1:3]],[visible,visible])
+                    if visible:
+                        self.assertEqual(rows["active_deployments"][0][1:],("fixture","new",rows["deployments"][0][8]))
+                    self.assertEqual(stock.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def test_checkpoint_cuts(self):
+        self.assertEqual(self.invoke("save","one"),b"1\n")
+        expected = self.check()
+        for point in ("page2","dbsync0","half48","counters0","half0","truncated0"):
+            path = self.root/(point+".db")
+            pair(path,raw(self.path),raw(self.wal))
+            with self.subTest(point=point),subprocess.Popen([*CMD,"disposable-cut",path.name,point],
+                    cwd=self.root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+                try:
+                    self.assertTrue(select.select([p.stderr],[],[],5)[0])
+                    self.assertEqual(p.stderr.readline(),b"ready\n")
+                finally:
+                    p.kill()
+                    self.assertEqual(p.communicate(timeout=4),(b"",b""))
+                self.assertEqual(p.returncode,-9)
+                self.assertEqual(self.invoke("restore",path=path),result(self.db.execute(RESTORE).fetchall(),9))
+                self.assertEqual(self.check(path),expected)

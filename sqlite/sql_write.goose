@@ -6,6 +6,8 @@ import std;
 import binary;
 import linux.lock;
 import sqlite.live_write;
+import sqlite.deployment;
+import sqlite.sql_control;
 import sqlite.sql_owner;
 import sqlite.sql_checkpoint;
 
@@ -16,6 +18,9 @@ struct Item {
 }
 
 struct Pending {
+    control: bool = false,
+    reactivate: bool = false,
+    history_end: i64 = 0,
     initial: i64 = 0,
     floor: i64 = 0,
     hint: i64 = 0,
@@ -31,6 +36,9 @@ var writes: Pending[34] = [Pending {};34];
 
 fn discard(tx: Pending&) {
     for i in tx.used { tx.data[i] = 0; }
+    tx.control = false;
+    tx.reactivate = false;
+    tx.history_end = 0;
     tx.size = 0;
     tx.used = 0;
     tx.count = 0;
@@ -97,6 +105,7 @@ fn begin(c: Connection&, tx: Pending&) -> i64 {
         else { c.reader.slot > 0 && pager_linux::exact_length(c.reader,mx) };
     if valid && pager_linux::read_pinned(c.reader,image,log,true) {
         let db, err = sqlite::parse_header(image[..],true);
+        if err.len == 0 && sqlite::control_layout(db) { tx.control = true; return 0; }
         if err.len == 0 && sqlite::shard_layout(db) {
             tx.initial = sqlite::persisted_floor(db);
             tx.floor = tx.initial;
@@ -159,6 +168,11 @@ fn put(c: Connection&, tx: Pending&) -> i64 {
 }
 
 fn publish(c: Connection&, tx: const Pending&) -> sqlite::Outcome {
+    if tx.control {
+        var monitor = Recovery {};
+        let op = sqlite::Deployment { history: tx.data[..tx.history_end], active: tx.data[tx.history_end..tx.used] };
+        return pager_linux::append_locked(c.reader,c.dir,op,monitor);
+    }
     var ops: sqlite::Mutation[>..] = [];
     for i in tx.size {
         let it = tx.items[i];
@@ -172,6 +186,21 @@ fn publish(c: Connection&, tx: const Pending&) -> sqlite::Outcome {
     return pager_linux::append_locked(c.reader,c.dir,batch,hook);
 }
 
+// DD rollback checks the worker first. The standalone active-pointer
+// UPSERT rechecks that history inside the writer loan before publishing.
+fn activate(c: Connection&, tx: Pending&) -> i64 {
+    let rc = begin(c,tx);
+    if rc != 0 { return rc; }
+    tx.reactivate = true;
+    var status = -1;
+    if tx.control && bind_deployment(c,tx) == 0 { status = commit(c,tx); }
+    if c.active {
+        discard(tx);
+        if !release_writer(c) { return -1; }
+    }
+    return status;
+}
+
 fn execute(c: Connection&, tx: Pending&) -> i64 {
     if c.plan == Plan.Begin { return begin(c,tx); }
     if c.plan == Plan.Rollback {
@@ -179,10 +208,19 @@ fn execute(c: Connection&, tx: Pending&) -> i64 {
         return if release_writer(c) { 0 } else { -1 };
     }
     if c.failed { return -1; }
-    if c.plan == Plan.Floor { c.value = tx.floor; return 1; }
-    if c.plan == Plan.Reserve { return reserve(c,tx); }
-    if c.plan == Plan.Upsert { return put(c,tx); }
-    if c.plan != Plan.Commit || tx.size == 0 || tx.positions[tx.size-1] != tx.count { return -1; }
+    if tx.control {
+        if c.plan != Plan.Commit { return bind_deployment(c,tx); }
+        if tx.history_end == 0 || tx.used == tx.history_end { return -1; }
+    } else {
+        if c.plan == Plan.Floor { c.value = tx.floor; return 1; }
+        if c.plan == Plan.Reserve { return reserve(c,tx); }
+        if c.plan == Plan.Upsert { return put(c,tx); }
+        if c.plan != Plan.Commit || tx.size == 0 || tx.positions[tx.size-1] != tx.count { return -1; }
+    }
+    return commit(c,tx);
+}
+
+fn commit(c: Connection&, tx: Pending&) -> i64 {
     let result = publish(c,tx);
     if result == sqlite::Outcome.Committed {
         discard(tx);

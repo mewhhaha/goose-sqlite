@@ -1,4 +1,4 @@
-// Live TRUNCATE for an explicitly checkpoint-enabled state shard.
+// Live TRUNCATE for an explicitly checkpoint-enabled state shard or control database.
 // The original SHARED database lease spans both the copy and the reset.
 namespace ddsql;
 import sqlite.sql_owner;
@@ -14,7 +14,7 @@ struct CheckpointHook {}
 fn phase(h: CheckpointHook&, label: const u8[:], n: i64) {}
 fn accept(h: CheckpointHook&, image: const u8[:]) -> bool {
     let db,err = sqlite::parse_header(image,true);
-    return err.len == 0 && sqlite::shard_layout(db) && sqlite::persisted_floor(db) >= 0;
+    return err.len == 0 && (sqlite::control_layout(db) || (sqlite::shard_layout(db) && sqlite::persisted_floor(db) >= 0));
 }
 
 fn still_named(dir: const linux::Directory&, path: const u8[:], original: const linux::File&) -> bool {

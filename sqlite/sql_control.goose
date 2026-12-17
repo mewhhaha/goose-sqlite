@@ -1,0 +1,137 @@
+// Exact DD control statements. Build records from owned parameters and
+// materialize bounded result bytes while the statement owns the snapshot.
+namespace ddsql;
+import sqlite.sql_owner;
+import sqlite.sql_write;
+import sqlite.deployment;
+import std;
+
+fn bind_deployment(c: Connection&, tx: Pending&) -> i64 {
+    let history = c.plan == Plan.History;
+    if history {
+        if tx.used != 0 { return -1; }
+    } else if c.plan != Plan.Activate || (!tx.reactivate && tx.history_end == 0) || tx.used != tx.history_end { return -1; }
+    let n = parameters(c.plan);
+    var record: u8[>..] = [0];
+    for i in n {
+        let tag = c.params[i].tag;
+        if tag == 0 { record.push(0); }
+        else if tag == 1 && c.params[i].number >= 0 { record.push(sqlite::positive_type(c.params[i].number)); }
+        else if tag == 3 { sqlite::write_varint(record,13 + 2*c.params[i].length); }
+        else { return -1; }
+    }
+    record[0] = record.len as u8;
+    for i in n {
+        if c.params[i].tag == 3 { record.append(c.params[i].text[..c.params[i].length]); }
+        if c.params[i].tag == 1 { sqlite::positive_body(record,c.params[i].number); }
+    }
+    if record.len > 4061 || record.len > tx.data.len-tx.used { return -1; }
+    var row = sqlite::Row {};
+    row.payload.append(record[..]);
+    if sqlite::decode(row).len != 0
+        || !sqlite::control_record(if history { 2 } else { 4 },row.values[..]) { return -1; }
+    copy_from(tx.data[tx.used..tx.used+record.len],record[..]);
+    tx.used += record.len;
+    if history { tx.history_end = tx.used; }
+    c.changes = 1;
+    return 0;
+}
+
+struct Field {
+    tag: i64 = 0,
+    number: i64 = 0,
+    start: i64 = 0,
+    length: i64 = -1,
+}
+
+struct Projection {
+    offset: i64 = 0,
+    count: i64 = 0,
+    used: i64 = 0,
+    fields: Field[2048] = [Field {};2048],
+    data: u8[8192] = [0;8192],
+}
+
+var results: Projection[34] = [Projection {};34];
+
+fn projection_width(p: Plan) -> i64 {
+    if p == Plan.Restore { return 9; }
+    if p == Plan.Match { return 1; }
+    if p == Plan.Detail { return 11; }
+    return 0;
+}
+
+fn project(out: Projection&, row: const sqlite::Row&, col: i64) -> bool {
+    let pos = out.count;
+    out.count += 1;
+    out.fields[pos] = Field {};
+    if col < 0 { return true; }
+    let v = row.values[col];
+    if v.kind == sqlite::Kind.Null { return true; }
+    if v.kind == sqlite::Kind.Integer {
+        out.fields[pos] = Field { tag: 1, number: v.integer, .. };
+        return true;
+    }
+    let text = sqlite::bytes(row,v);
+    if v.kind != sqlite::Kind.Text || text.len > out.data.len-out.used { return false; }
+    out.fields[pos] = Field { tag: 3, start: out.used, length: text.len, .. };
+    copy_from(out.data[out.used..out.used+text.len],text);
+    out.used += text.len;
+    return true;
+}
+
+// Both LEFT JOINs use BINARY comparison. An active pointer with no matching
+// (worker, deployment) projects NULLs, including when the ID alone matches.
+fn joined(db: sqlite::Database, row: const sqlite::Row&, other: sqlite::Row&, detail: bool) -> i64 {
+    let root = if detail { 4 } else { 2 };
+    var cur = sqlite::Cursor { db: db, .. };
+    if sqlite::start(cur,root).len != 0 { return -1; }
+    loop {
+        let more,err = sqlite::next(cur,other);
+        if err.len != 0 { return -1; }
+        if !more { return 0; }
+        if !sqlite::control_record(root,other.values[..]) { return -1; }
+        if sqlite::bytes(row,row.values[0]) == sqlite::bytes(other,other.values[1])
+            && sqlite::bytes(row,row.values[1]) == sqlite::bytes(other,other.values[0]) { return 1; }
+    }
+}
+
+fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
+    out.used = 0;
+    out.offset = 0;
+    out.count = 0;
+    let detail = c.plan == Plan.Detail || c.plan == Plan.Match;
+    if c.plan == Plan.Match && c.params[1].tag != 3 { return -1; }
+    if detail && c.params[0].tag != 3 { return -1; }
+    let root = if detail { 2 } else { 4 };
+    var cur = sqlite::Cursor { db: db, .. };
+    var row = sqlite::Row {};
+    var other = sqlite::Row {};
+    if sqlite::start(cur,root).len != 0 { return -1; }
+    loop {
+        let more,err = sqlite::next(cur,row);
+        if err.len != 0 { return -1; }
+        if !more { return if out.count > 0 { 1 } else { 0 }; }
+        if !sqlite::control_record(root,row.values[..]) { return -1; }
+        if detail && sqlite::bytes(row,row.values[0]) != c.params[0].text[..c.params[0].length] { continue; }
+        if projection_width(c.plan) > out.fields.len-out.count { return -1; }
+        if c.plan == Plan.Match {
+            if sqlite::bytes(row,row.values[1]) == c.params[1].text[..c.params[1].length]
+                && !project(out,row,0) { return -1; }
+            continue;
+        }
+        let hit = joined(db,row,other,detail);
+        if hit < 0 { return -1; }
+        if detail {
+            for col in [1,0,7] { if !project(out,row,col) { return -1; } }
+            out.fields[out.count] = Field { tag: 1, number: hit, .. };
+            out.count += 1;
+            for col in [8,9,2,3,4,5,6] { if !project(out,row,col) { return -1; } }
+        } else {
+            if !project(out,row,0) { return -1; }
+            for col in [0,2,3,4,5,6,8,9] {
+                if !project(out,other,if hit == 1 { col } else { -1 }) { return -1; }
+            }
+        }
+    }
+}

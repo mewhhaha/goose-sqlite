@@ -8,9 +8,10 @@ import sqlite.memory;
 import sqlite.leaf;
 import linux.file;
 import sqlite.sql_write;
+import sqlite.sql_control;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback }
+enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, Restore, CheckCatalog, Match }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -23,7 +24,7 @@ struct Parameter {
 }
 
 struct Connection {
-    params: Parameter[7] = [Parameter {}; 7],
+    params: Parameter[10] = [Parameter {}; 10],
     memory: i64 = 0,
     observer: Observer = Observer {},
     name: u8[247] = [0;247],
@@ -129,6 +130,14 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "ROLLBACK" { return Plan.Rollback; }
     if sql == "UPDATE state_floor SET version = MAX(version, ?) + ? WHERE singleton = 1" { return Plan.Reserve; }
     if sql == "INSERT INTO worker_kv (worker, binding, key, value, encoding, deleted, version) VALUES (?, ?, ?, ?, ?, ?, (SELECT version FROM state_floor WHERE singleton = 1) - ?) ON CONFLICT(worker, binding, key) DO UPDATE SET value = excluded.value, encoding = excluded.encoding, deleted = excluded.deleted, version = excluded.version WHERE excluded.version > worker_kv.version" { return Plan.Upsert; }
+    if sql == "INSERT INTO deployments (deployment_id, worker_name, source, config_json, assets_json, server_modules_json, asset_headers, created_at_ms, temporary, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" { return Plan.History; }
+    if sql == "INSERT INTO active_deployments (worker_name, deployment_id, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(worker_name) DO UPDATE SET deployment_id = excluded.deployment_id, updated_at_ms = excluded.updated_at_ms" { return Plan.Activate; }
+    if sql == "CREATE TABLE IF NOT EXISTS deployments (deployment_id TEXT PRIMARY KEY, worker_name TEXT NOT NULL, source TEXT NOT NULL, config_json TEXT NOT NULL, assets_json TEXT NOT NULL, server_modules_json TEXT NOT NULL, asset_headers TEXT, created_at_ms INTEGER NOT NULL, temporary INTEGER NOT NULL DEFAULT 0, expires_at_ms INTEGER)" { return Plan.CheckCatalog; }
+    if sql == "CREATE TABLE IF NOT EXISTS active_deployments (worker_name TEXT PRIMARY KEY, deployment_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)" { return Plan.CheckCatalog; }
+    if sql == "CREATE TABLE IF NOT EXISTS deploy_tokens (id TEXT PRIMARY KEY, name TEXT, token_hash TEXT NOT NULL UNIQUE, created_at_unix INTEGER NOT NULL, expires_at_unix INTEGER, max_uses INTEGER, uses INTEGER NOT NULL DEFAULT 0, last_used_at_unix INTEGER, capabilities_json TEXT NOT NULL)" { return Plan.CheckCatalog; }
+    if sql == "SELECT d.worker_name, d.deployment_id, d.created_at_ms, CASE WHEN a.deployment_id = d.deployment_id THEN 1 ELSE 0 END, d.temporary, d.expires_at_ms, d.source, d.config_json, d.assets_json, d.server_modules_json, d.asset_headers FROM deployments d LEFT JOIN active_deployments a ON a.worker_name = d.worker_name WHERE d.deployment_id = ?" { return Plan.Detail; }
+    if sql == "SELECT deployment_id FROM deployments WHERE deployment_id = ? AND worker_name = ?" { return Plan.Match; }
+    if sql == "SELECT a.worker_name, d.deployment_id, d.source, d.config_json, d.assets_json, d.server_modules_json, d.asset_headers, d.temporary, d.expires_at_ms FROM active_deployments a LEFT JOIN deployments d ON a.deployment_id = d.deployment_id AND a.worker_name = d.worker_name" { return Plan.Restore; }
     return Plan.Invalid;
 }
 
@@ -138,11 +147,15 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     let p = plan(sql);
     if p == Plan.Invalid { return -1; }
     if pool[i].active {
-        if p != Plan.Reserve && p != Plan.Upsert && p != Plan.Floor && p != Plan.Commit && p != Plan.Rollback { return -1; }
+        if p != Plan.Commit && p != Plan.Rollback {
+            if writes[i].control {
+                if p != Plan.History && p != Plan.Activate { return -1; }
+            } else if p != Plan.Reserve && p != Plan.Upsert && p != Plan.Floor { return -1; }
+        }
         if pool[i].failed && p != Plan.Rollback { return -1; }
     } else {
-        if p == Plan.Begin && !pool[i].writable { return -1; }
-        if p == Plan.Reserve || p == Plan.Upsert || p == Plan.Commit || p == Plan.Rollback { return -1; }
+        if (p == Plan.Begin || p == Plan.Activate) && !pool[i].writable { return -1; }
+        if p == Plan.History || p == Plan.Reserve || p == Plan.Upsert || p == Plan.Commit || p == Plan.Rollback { return -1; }
     }
     let token = issue();
     if token < 0 { return -1; }
@@ -156,9 +169,10 @@ fn finish_on(db: i64, stmt: i64) -> bool {
     let i = owner(db);
     if i < 0 || stmt <= 0 || pool[i].stmt != stmt { return false; }
     pool[i].stmt = 0;
-    if pool[i].active && (pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert)
+    if pool[i].active && (pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert
+        || pool[i].plan == Plan.History || pool[i].plan == Plan.Activate)
         && pool[i].step != Step.Done { pool[i].failed = true; }
-    pool[i].params = [Parameter {}; 7];
+    pool[i].params = [Parameter {}; 10];
     pool[i].plan = Plan.Invalid;
     pool[i].value = 0;
     pool[i].blob_len = 0;
@@ -184,8 +198,11 @@ fn close(db: i64) {
 
 fn parameters(p: Plan) -> i64 {
     if p == Plan.Point || p == Plan.Get { return 4; }
-    if p == Plan.Reserve { return 2; }
+    if p == Plan.Reserve || p == Plan.Match { return 2; }
     if p == Plan.Upsert { return 7; }
+    if p == Plan.History { return 10; }
+    if p == Plan.Activate { return 3; }
+    if p == Plan.Detail { return 1; }
     return if p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
 }
 
@@ -295,6 +312,13 @@ fn read(c: Connection&) -> i64 {
     }
     let db, err = sqlite::parse_header(image[..],true);
     if err.len != 0 { return -1; }
+    if sqlite::control_layout(db) {
+        if c.plan == Plan.Wal { return 1; }
+        if c.plan == Plan.CheckCatalog { return 0; }
+        if projection_width(c.plan) == 0 { return -1; }
+        return project_control(c,db,results[c.slot]);
+    }
+    if c.plan == Plan.CheckCatalog || projection_width(c.plan) != 0 { return -1; }
     if c.plan == Plan.KvValue { return kv_value(c,db); }
     if !sqlite::shard_layout(db) { return -1; }
     if c.plan == Plan.Point || c.plan == Plan.Get { return point(c,db); }
@@ -308,6 +332,11 @@ fn read(c: Connection&) -> i64 {
 
 fn advance(c: Connection&) -> i64 {
     if c.step == Step.Row {
+        let width = projection_width(c.plan);
+        if width != 0 {
+            results[c.slot].offset += width;
+            if results[c.slot].offset < results[c.slot].count { return 1; }
+        }
         c.value = 0;
         c.blob_len = 0;
         c.step = Step.Error;
@@ -317,6 +346,11 @@ fn advance(c: Connection&) -> i64 {
     }
     if c.step != Step.Ready { return -1; }
     c.step = Step.Error;
+    if c.plan == Plan.Activate && !c.active {
+        let rc = activate(c,writes[c.slot]);
+        if rc == 0 { c.step = Step.Done; }
+        return rc;
+    }
     if c.active || c.plan == Plan.Begin {
         let status = execute(c,writes[c.slot]);
         if status == 0 { c.step = Step.Done; }
@@ -343,6 +377,8 @@ fn advance(c: Connection&) -> i64 {
 fn row(stmt: i64, col: i64) -> i64 {
     let i = borrower(stmt);
     if i < 0 || pool[i].step != Step.Row { return -1; }
+    let width = projection_width(pool[i].plan);
+    if width != 0 { return if col >= 0 && col < width { i } else { -1 }; }
     if col != 0 && (col != 1 || (pool[i].plan != Plan.Point && pool[i].plan != Plan.Get)) { return -1; }
     return i;
 }

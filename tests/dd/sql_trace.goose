@@ -112,8 +112,38 @@ fn capacity(path: const u8[:]) {
     pause();
 }
 
+fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u8[:], source: const u8[:]) {
+    ddsql::allow_writes = true;
+    ddsql::allow_checkpoints = true;
+    let db = dd_db_open(path);
+    if db <= 0 { exit(3); return; }
+    g_storage.control_db = db;
+    if !init_control_schema(db) { abort("control catalog"); }
+    if op == "save" || op == "temporary" {
+        let temp = op == "temporary";
+        let config = "{\"runtime\":\"scriptw\",\"public\":true,\"bindings\":[]}";
+        let ok = ctrl_save_deployment(g_storage,name,source,config,"[]","[]",temp,"etag",temp,4102444800000,id);
+        print(if ok { 1 } else { 0 });
+    } else if op == "restore" {
+        var rows = SqlResult {};
+        if !ctrl_load_active_deployments(g_storage,rows) { abort("restore"); }
+        write_stdout(rows.raw[..]);
+    } else if op == "get" {
+        var out: u8[>..] = [];
+        if ctrl_get_deployment_json(g_storage,id,out) < 0 { abort("detail"); }
+        write_stdout(out[..]);
+    } else if op == "rollback" { print(ctrl_rollback(g_storage,name,id)); }
+    else if op == "checkpoint" { print(dd_db_checkpoint(db)); }
+    else { abort("unknown deployment command"); }
+    dd_db_close(db);
+}
+
 fn main() {
     var argv = args();
+    if argv.len == 7 && argv[1] == "disposable-control" {
+        deployment(argv[2],argv[3],argv[4],argv[5],argv[6]);
+        return;
+    }
     if argv.len == 4 && argv[1] == "disposable-cut" {
         ddsql::allow_checkpoints = true;
         ddsql::allow_writes = true;

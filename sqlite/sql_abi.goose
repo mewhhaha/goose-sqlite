@@ -1,6 +1,7 @@
 // Exact memory64 scalar entry points. Addresses live only for this call.
 namespace ddsql;
 import sqlite.sql_owner;
+import sqlite.sql_control;
 import sqlite.sql_checkpoint;
 import std;
 extern fn address(data: const u8[:]) -> i64 = "dd_address";
@@ -69,6 +70,7 @@ export fn owned_sql_columns(stmt: i64) -> i64 {
     let i = borrower(stmt);
     if i < 0 { return -1; }
     let p = pool[i].plan;
+    if projection_width(p) != 0 { return projection_width(p); }
     if p == Plan.Point || p == Plan.Get { return 2; }
     return if p == Plan.Floor || p == Plan.KvValue || p == Plan.MemoryVersion || p == Plan.Wal || p == Plan.Full || p == Plan.Foreign { 1 } else { 0 };
 }
@@ -82,6 +84,10 @@ export fn owned_sql_next(stmt: i64) -> i64 {
 export fn owned_sql_type(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
+    if projection_width(pool[i].plan) != 0 {
+        let field = results[i].fields[results[i].offset+col];
+        return field.tag;
+    }
     if col == 1 { return if pool[i].blob_len < 0 { 0 } else { 4 }; }
     if pool[i].plan == Plan.KvValue { return 4; }
     return if pool[i].plan == Plan.Wal || pool[i].plan == Plan.Get { 3 } else { 1 };
@@ -90,6 +96,10 @@ export fn owned_sql_type(stmt: i64, col: i64) -> i64 {
 export fn owned_sql_number(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
+    if projection_width(pool[i].plan) != 0 {
+        let field = results[i].fields[results[i].offset+col];
+        return if field.tag == 1 { field.number } else { -1 };
+    }
     if col == 1 || pool[i].plan == Plan.KvValue || pool[i].plan == Plan.Get { return -1; }
     return pool[i].value;
 }
@@ -97,6 +107,10 @@ export fn owned_sql_number(stmt: i64, col: i64) -> i64 {
 export fn owned_sql_size(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
+    if projection_width(pool[i].plan) != 0 {
+        let field = results[i].fields[results[i].offset+col];
+        return field.length;
+    }
     if col == 1 || pool[i].plan == Plan.KvValue { return pool[i].blob_len; }
     if pool[i].plan == Plan.Get { return pool[i].params[3].length; }
     var buf: u8[20] = [0;20];
@@ -106,6 +120,12 @@ export fn owned_sql_size(stmt: i64, col: i64) -> i64 {
 export fn owned_sql_copy(stmt: i64, col: i64, ptr: i64, n: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
+    if projection_width(pool[i].plan) != 0 {
+        let field = results[i].fields[results[i].offset+col];
+        if n < 0 || n != field.length { return -1; }
+        if n > 0 { copy_out(ptr,results[i].data[field.start..field.start+n]); }
+        return 0;
+    }
     if col == 1 || pool[i].plan == Plan.KvValue {
         if n < 0 || n != pool[i].blob_len { return -1; }
         if n > 0 { copy_out(ptr,pool[i].blob[..n]); }

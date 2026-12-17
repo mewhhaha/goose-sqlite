@@ -61,3 +61,19 @@ fn create_cache(out: u8[>..]&) -> const u8[:] {
     out.append(image[..]);
     return "";
 }
+
+// Reference catalog only. DD must provision the three tables in this order.
+fn control_catalog(image: u8[>..]&) -> const u8[:] {
+    image.resize(8 * PAGE_SIZE, 0);
+    init_schema(image[..PAGE_SIZE], 8);
+    if add_root(image[..], 2, "deployments",
+        "CREATE TABLE deployments (deployment_id TEXT PRIMARY KEY, worker_name TEXT NOT NULL, source TEXT NOT NULL, config_json TEXT NOT NULL, assets_json TEXT NOT NULL, server_modules_json TEXT NOT NULL, asset_headers TEXT, created_at_ms INTEGER NOT NULL, temporary INTEGER NOT NULL DEFAULT 0, expires_at_ms INTEGER)").len != 0
+        || add_root(image[..], 3, "deployments", "").len != 0 { return "invalid deployments catalog"; }
+    if add_root(image[..], 4, "active_deployments",
+        "CREATE TABLE active_deployments (worker_name TEXT PRIMARY KEY, deployment_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)").len != 0
+        || add_root(image[..], 5, "active_deployments", "").len != 0 { return "invalid active_deployments catalog"; }
+    if add_root(image[..], 6, "deploy_tokens",
+        "CREATE TABLE deploy_tokens (id TEXT PRIMARY KEY, name TEXT, token_hash TEXT NOT NULL UNIQUE, created_at_unix INTEGER NOT NULL, expires_at_unix INTEGER, max_uses INTEGER, uses INTEGER NOT NULL DEFAULT 0, last_used_at_unix INTEGER, capabilities_json TEXT NOT NULL)").len != 0
+        || add_root(image[..], 7, "deploy_tokens", "").len != 0 { return "invalid deploy_tokens catalog"; }
+    return add_root(image[..], 8, "deploy_tokens", "", "_2");
+}

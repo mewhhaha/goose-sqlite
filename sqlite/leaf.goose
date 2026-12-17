@@ -35,13 +35,18 @@ fn cache_layout(db: Database) -> bool {
     return db.pages == 3 && fixed_layout(db);
 }
 
+fn control_layout(db: Database) -> bool {
+    return db.pages == 8 && fixed_layout(db);
+}
+
 fn fixed_layout(db: Database) -> bool {
-    if (!state_size(db.pages) && db.pages != 3) || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
+    if (!state_size(db.pages) && db.pages != 3 && db.pages != 8) || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE
         || binary::u32be(page(db, 1), 32) != 0 || binary::u32be(page(db, 1), 36) != 0 || binary::u32be(page(db, 1), 52) != 0 {
         return false;
     }
     var reference: u8[>..] = [];
-    let why = if db.pages >= 12 { create_shard(reference) } else { create_cache(reference) };
+    let why = if db.pages >= 12 { create_shard(reference) }
+        else if db.pages == 8 { control_catalog(reference) } else { create_cache(reference) };
     if why.len != 0 { return false; }
     let expected, err = open(reference[..]);
     if err.len != 0 { return false; }
@@ -170,10 +175,28 @@ fn valid_record(root_page: i64, v: const Value[:], ceiling: i64, remove: bool) -
         && v[9].kind == Kind.Integer && v[10].kind == Kind.Integer;
 }
 
-fn pk(payload: const u8[:], v: const Value[:], root_page: i64, id: i64, slot: i64) -> IndexKey {
-    let n = key_arity(root_page);
+fn control_record(number: i64, v: const Value[:]) -> bool {
+    if number == 4 {
+        return v.len == 3 && v[0].kind == Kind.Text && v[1].kind == Kind.Text
+            && v[2].kind == Kind.Integer && v[2].integer >= 0;
+    }
+    if number != 2 || v.len != 10 { return false; }
+    for i in 6 { if v[i].kind != Kind.Text { return false; } }
+    return (v[6].kind == Kind.Text || v[6].kind == Kind.Null)
+        && v[7].kind == Kind.Integer && v[7].integer >= 0
+        && v[8].kind == Kind.Integer && v[8].integer >= 0 && v[8].integer <= 1
+        && (v[9].kind == Kind.Null || (v[9].kind == Kind.Integer && v[9].integer >= 0));
+}
+
+fn valid_edit(control: bool, number: i64, v: const Value[:], ceiling: i64, remove: bool) -> bool {
+    if control { return !remove && control_record(number,v); }
+    return valid_record(number,v,ceiling,remove);
+}
+
+fn pk(payload: const u8[:], v: const Value[:], root_page: i64, id: i64, slot: i64, control: bool = false) -> IndexKey {
+    let n = if control { 1 } else { key_arity(root_page) };
     let a = payload[v[0].start..v[0].end];
-    let b = payload[v[1].start..v[1].end];
+    let b = if n > 1 { payload[v[1].start..v[1].end] } else { "" };
     let c = if n > 2 { payload[v[2].start..v[2].end] } else { "" };
     let d = if n > 3 { payload[v[3].start..v[3].end] } else { "" };
     return IndexKey { parts: [a,b,c,d], arity: n, rowid: id, slot: slot };
@@ -183,7 +206,10 @@ fn pk(payload: const u8[:], v: const Value[:], root_page: i64, id: i64, slot: i6
 // rowids on upsert. Deleting the highest rowid permits SQLite-style reuse.
 fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i64) -> const u8[:] {
     if changes.entries.len == 0 { return ""; }
-    if (number == 2 && tx.db.pages != 3)
+    let control = tx.db.pages == 8;
+    if control {
+        if (number != 2 && number != 4) || !control_layout(tx.db) { return "invalid control root"; }
+    } else if (number == 2 && tx.db.pages != 3)
         || (number != 2 && (!state_size(tx.db.pages) || number < 3 || number > 11 || number % 2 == 0)) {
         return "invalid table root";
     }
@@ -202,13 +228,13 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         if issue.len != 0 { return issue; }
         if !more { break; }
         if row.rowid <= 0 || row.payload.len > PAGE_SIZE - 35
-            || !valid_record(number, row.values[..], ceiling, false) {
+            || !valid_edit(control, number, row.values[..], ceiling, false) {
             return "invalid record or version";
         }
         last = row.rowid;
         let p = arena.len;
         arena.append(row.payload[..]);
-        keys.push(pk(arena[p..], row.values[..], number, last, cells.len));
+        keys.push(pk(arena[p..], row.values[..], number, last, cells.len, control));
         cells.push(Cell { rowid: last, payload: arena[p..] });
     }
     sort(keys[..]) { a, b => index_less(a, b) };
@@ -222,9 +248,9 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         let payload = changes.buf[change.start..change.end];
         row.payload.clear();
         row.payload.append(payload);
-        if decode(row).len != 0 || !valid_record(number, row.values[..], 9223372036854775807,
+        if decode(row).len != 0 || !valid_edit(control, number, row.values[..], 9223372036854775807,
             change.action == Action.Remove) { return "invalid staged row"; }
-        var item = pk(payload, row.values[..], number, 0, cells.len);
+        var item = pk(payload, row.values[..], number, 0, cells.len, control);
         let pos = lower_bound(keys[..], item);
         let exists = pos < keys.len && !index_less(item, keys[pos]);
         if change.action == Action.Remove {

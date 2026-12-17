@@ -175,6 +175,11 @@ def guest(src, app):
     from dd_observer import stage_observer
     stage_observer(src,app)
     storage = (src/"dd_storage.goose").read_text()
+    schema, = re.findall(r"^fn init_control_schema\(.*?^}",storage,re.S|re.M)
+    ddl = re.findall(r'"(CREATE TABLE IF NOT EXISTS .*?)"',schema)
+    if len(ddl) != 3:
+        raise ValueError("DD control schema changed")
+    (ROOT/"out/dd-control.sql").write_text(";\n".join(ddl)+";\n")
     codec = storage[storage.index("// --- Parameterized SQL encoding ---"):storage.index("// --- Storage root state ---")]
     floor = storage[storage.index("    var floor_v: i64 = 0;"):]
     floor = floor[:floor.index("    sqlp_reset(p);",floor.index("if sql_query("))]

@@ -125,7 +125,7 @@ fn init_schema(page: u8[:], pages: u8) {
 // Add a root to a zero-filled image with a fixed layout. Each table has
 // explicit DDL. An empty DDL denotes its first implicit primary-key index.
 // Page numbers for both layouts fit in one positive signed byte.
-fn add_root(image: u8[:], number: i64, table: const u8[:], ddl: const u8[:]) -> const u8[:] {
+fn add_root(image: u8[:], number: i64, table: const u8[:], ddl: const u8[:], suffix: const u8[:] = "_1") -> const u8[:] {
     if number < 2 || number > 127 || number * PAGE_SIZE > image.len { return "invalid root"; }
     let page = image[(number - 1) * PAGE_SIZE..number * PAGE_SIZE];
     init_leaf(page, 0);
@@ -135,7 +135,7 @@ fn add_root(image: u8[:], number: i64, table: const u8[:], ddl: const u8[:]) -> 
         page[0] = 10; // index leaf
         name.append("sqlite_autoindex_");
         name.append(table);
-        name.append("_1");
+        name.append(suffix);
     } else {
         name.append(table);
     }

@@ -16,7 +16,7 @@ fn encode(batch: sqlite::Batch) {
     var end = sqlite::WalBoundary {};
     if !read_file("database.copy", base) || !read_file("wal.copy", log)
         || sqlite::wal_snapshot(base[..], log[..], image, end).len != 0
-        || sqlite::batch_frames(image[..], log[..], batch, suffix).len != 0 { exit(3); }
+        || sqlite::encode_frames(batch, image[..], log[..], suffix).len != 0 { exit(3); }
     write_stdout(suffix[..]);
 }
 

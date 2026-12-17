@@ -53,7 +53,7 @@ fn append_frames(tx: const ChangeSet&, prefix: const u8[:], out: u8[>..]&) -> co
     return "";
 }
 
-fn batch_frames(image: const u8[:], prefix: const u8[:], batch: Batch,
+fn encode_frames(batch: Batch, image: const u8[:], prefix: const u8[:],
              out: u8[>..]&) -> const u8[:] {
     let db, err = parse_header(image, true);
     if err.len != 0 { return err; }
