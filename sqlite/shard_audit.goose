@@ -219,7 +219,9 @@ fn audit_walk<S>(s: S&, a: Audit&, root_page: i64, table: bool) -> bool {
 }
 
 fn audit_shard<S>(s: S&, pages: i64) -> bool {
-    if pages < 12 || pages > MAX_IMAGE/PAGE_SIZE { return false; }
+    // Full ownership proof also retains a directory of leaf boundaries.
+    // Keep that exceptional operation below the pending byte.
+    if pages < 12 || pages >= LOCK_PAGE { return false; }
     var a = Audit {};
     a.seen.resize(pages,0);
     if !audit_free(s,a) { return false; }

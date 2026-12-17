@@ -12,7 +12,7 @@ import binary;
 import std;
 
 const WINDOW_SLOTS: i64 = 16;
-const WINDOW_LIMIT: i64 = sqlite::MAX_IMAGE/4096;
+const WINDOW_LIMIT: i64 = sqlite::LIVE_PAGE_LIMIT;
 
 root struct Window {
     db: linux::File,
@@ -87,7 +87,7 @@ fn latest_frame(w: const Window&, page: i64) -> i64 {
 }
 
 fn fetch(w: Window&, n: i64) -> const u8[:] {
-    if n <= 0 || n > w.pages { return ""; }
+    if !sqlite::live_page(n) || n > w.pages { return ""; }
     w.clock += 1;
     var slot = 0;
     for i in WINDOW_SLOTS {
@@ -113,7 +113,7 @@ fn fetch(w: Window&, n: i64) -> const u8[:] {
 fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
     if mx < 0 || mx > sqlite::LIVE_FRAMES || w.data.len != 0 { return false; }
     var info = linux::FileStat {};
-    if linux::stat(w.db,info) != 0 || info.size < 4096 || info.size > sqlite::MAX_IMAGE { return false; }
+    if linux::stat(w.db,info) != 0 || info.size < 4096 || info.size > WINDOW_LIMIT*4096 { return false; }
     w.size = info.size;
     w.pages = info.size/4096;
     w.mx = mx;
@@ -126,7 +126,8 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
             a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
         var chunk: u8[>..] = [];
         chunk.resize(16*sqlite::FRAME_SIZE,0);
-        let limit = min(WINDOW_LIMIT,w.pages+mx);
+        let skip = if w.pages < sqlite::LOCK_PAGE && w.pages+mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
+        let limit = min(WINDOW_LIMIT,w.pages+mx+skip);
         w.latest.resize(mx,0);
         var highest = 0;
         var prior = 0;
@@ -137,7 +138,7 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
                 let frame = chunk[j*sqlite::FRAME_SIZE..(j+1)*sqlite::FRAME_SIZE];
                 let n: i64 = binary::u32be(frame,0);
                 let pages: i64 = binary::u32be(frame,4);
-                if n <= 0 || n > limit || frame[8..16] != w.head[16..24] { return false; }
+                if !sqlite::live_page(n) || n > limit || frame[8..16] != w.head[16..24] { return false; }
                 sqlite::accumulate(sum,frame[..8]);
                 sqlite::accumulate(sum,frame[24..]);
                 if !sqlite::matches_sum(sum,frame,16) { return false; }
@@ -148,7 +149,7 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
                 w.latest[end.frames-1] = n*FRAME_UNIT+end.frames;
                 highest = max(highest,n);
                 if pages != 0 {
-                    if pages < prior || pages > limit || highest > pages { return false; }
+                    if !sqlite::live_page(pages) || pages < prior || pages > limit || highest > pages { return false; }
                     end.commit = end.frames;
                     end.pages = pages;
                     prior = pages;
@@ -157,12 +158,12 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
         }
         if end.commit != mx || end.pages*4096 < w.size { return false; }
         finish_map(w);
-        for i in w.pages..end.pages { if latest_frame(w,i+1) == 0 { return false; } }
+        for i in w.pages..end.pages { if i+1 != sqlite::LOCK_PAGE && latest_frame(w,i+1) == 0 { return false; } }
         if w.size != 4096*end.pages && latest_frame(w,1) == 0 { return false; }
         w.pages = end.pages;
         w.a = sum.a;
         w.b = sum.b;
-    } else if w.size%4096 != 0 { return false; }
+    } else if !sqlite::live_page(w.pages) || w.size%4096 != 0 { return false; }
     sqlite::recovered_header(w.region[..],w.head[..],end,w.a,w.b);
     if expected.len != 0 {
         if mx > 0 && expected[12..40] != w.region[12..40] { return false; }
@@ -392,8 +393,9 @@ fn window_floor(w: Window&) -> i64 {
 fn window_max(w: Window&, root_page: i64, column: i64) -> i64 {
     var nodes: i64[32] = [0;32];
     var slots: i64[32] = [0;32];
-    var seen: u8[>..] = [];
-    seen.resize(w.pages,0);
+    // A repeated nonempty subtree violates strict global rowid order.
+    // Detect cycles before descending, without a bitmap of the whole file.
+    var visits = 0;
     nodes[0] = root_page;
     var top = 0;
     var row = sqlite::Row {};
@@ -408,8 +410,9 @@ fn window_max(w: Window&, root_page: i64, column: i64) -> i64 {
         if count < 0 { return -1; }
         let slot = slots[top];
         if slot == 0 {
-            if seen[n-1] != 0 { return -1; }
-            seen[n-1] = 1;
+            visits += 1;
+            if visits > w.pages || (count == 0 && (!leaf || top != 0)) { return -1; }
+            for i in top { if nodes[i] == n { return -1; } }
         }
         if leaf {
             for i in count {

@@ -152,7 +152,7 @@ fn bump_generation(tx: ChangeSet&) {
 // final length before either policy begins I/O. Every added page must be
 // supplied once in allocation order, and page one must name the new end.
 fn prepared_pages(tx: const ChangeSet&, window: bool = false) -> i64 {
-    let limit = if window { MAX_IMAGE/PAGE_SIZE } else { MAX_PAGER_PAGES };
+    let limit = if window { LIVE_PAGE_LIMIT } else { MAX_PAGER_PAGES };
     if window && (tx.db.image.len != PAGE_SIZE || tx.numbers.len > WINDOW_DIRTY) { return 0; }
     let count = tx.numbers.len;
     if !tx.ready || tx.db.local || tx.db.page_size != PAGE_SIZE || count < 1
@@ -161,19 +161,19 @@ fn prepared_pages(tx: const ChangeSet&, window: bool = false) -> i64 {
         || tx.added < 0 || tx.added > limit-tx.db.pages
         || tx.dirty.len != count*PAGE_SIZE { return 0; }
     let pages = tx.db.pages+tx.added;
-    var seen: u8[>..] = [];
-    seen.resize(pages,0);
+    var has_header = false;
     var extent = tx.db.pages;
     for number,i in tx.numbers {
-        if number < 1 || number > pages || seen[number-1] != 0 { return 0; }
-        seen[number-1] = 1;
+        if !live_page(number) || number > pages { return 0; }
+        for j in i { if tx.numbers[j] == number { return 0; } }
+        if number == 1 { has_header = true; }
         if number > extent {
-            if number != extent+1 { return 0; }
+            if number != next_page(extent) { return 0; }
             extent = number;
         }
         if number == 1 && binary::u32be(tx.dirty[..],i*PAGE_SIZE+28) != pages { return 0; }
     }
-    if seen[0] == 0 || extent != pages { return 0; }
+    if !has_header || extent != pages { return 0; }
     return pages;
 }
 

@@ -311,8 +311,8 @@ fn generation_extent(file: const linux::File&, size: i64) -> i64 {
         let second: i64 = binary::u32be(frame[..],12);
         let page: i64 = binary::u32be(frame[..],0);
         if age <= 0 || age > prior || age >= 2147483648
-            || (age == prior && nonce != second) || page == 0 || page > sqlite::MAX_IMAGE/4096
-            || binary::u32be(frame[..],4) > sqlite::MAX_IMAGE/4096 { return size; }
+            || (age == prior && nonce != second) || !sqlite::live_page(page)
+            || (binary::u32be(frame[..],4) != 0 && !sqlite::live_page(binary::u32be(frame[..],4))) { return size; }
         prior = age;
         nonce = second;
         pos -= sqlite::FRAME_SIZE;

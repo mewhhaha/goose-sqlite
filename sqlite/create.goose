@@ -6,6 +6,19 @@ import sqlite.record;
 const MAX_PAYLOAD: i64 = 16 * 1024 * 1024;
 const MAX_IMAGE: i64 = 128 * 1024 * 1024;
 const PAGE_SIZE: i64 = 4096;
+// Unsigned page numbers in the file format. Use signed 64-bit byte
+// offsets throughout. SQLite skips the page containing PENDING_BYTE.
+const LIVE_PAGE_LIMIT: i64 = 4294967294;
+const LOCK_PAGE: i64 = 1073741824 / PAGE_SIZE + 1;
+
+fn live_page(n: i64) -> bool {
+    return n > 0 && n <= LIVE_PAGE_LIMIT && n != LOCK_PAGE;
+}
+
+fn next_page(n: i64) -> i64 {
+    return if n+1 == LOCK_PAGE { n+2 } else { n+1 };
+}
+
 const LEAF_FULL: const u8[:] = "table leaf is full";
 const ENTRIES_SQL: const u8[:] = "CREATE TABLE entries(id INTEGER PRIMARY KEY, label TEXT NOT NULL, data BLOB NOT NULL)";
 

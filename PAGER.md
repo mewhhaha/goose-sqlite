@@ -272,7 +272,7 @@ The transaction owns a 12-frame dirty set independent of the 16-slot clean cache
 
 Read admission must account for Memory children without granting the compact editor permission to rewrite a tree it cannot maintain. Both compact images and large pinned windows expose fetch to the same iterative audit in sqlite/shard_audit.goose. Reserve the twelve catalog pages, then claim the free chain, child pages and overflow chains in one bitmap. Check physical cells, free blocks, fragment counts, leaf depths, inclusive table bounds and strict rowid order. Retain only a maximum rowid and page number per table leaf. Stream primary entries including interior dividers in BINARY order and seek each corresponding table row. Equality of all key components, strict index order and equal counts establish one-to-one coverage. No row buffer survives as a borrowed window page across eviction.
 
-Require complete ownership before accepting the split shape on startup, recovery and checkpoint. Keep the 128 MiB extent, 32-level descent, 16 KiB encoded row and local 1002-byte index payload bounds. Unchanged catalog and write checks still apply outside the supported read subset. Keep the existing local editor restricted until Memory splits can participate in its transaction, savepoint, idempotency and outbox budgets. The three-column DD snapshot projection reuses the pinned index walk. Keep reply framing separate from the SQL owner. Use Linux 1d0d203 for op 5 framing. For uniquely identified direct fetches require slot retirement, queue discard and generation fencing during delivery of large replies. Test both cancellation and normal half-close on the registered server. A second storage adapter would duplicate lock and revision semantics.
+Require complete ownership before accepting the split shape on startup, recovery and checkpoint. Keep the separate 1 GiB audit ceiling, 32-level descent, 16 KiB encoded row and local 1002-byte index payload bounds. Unchanged catalog and write checks still apply outside the supported read subset. Keep the existing local editor restricted until Memory splits can participate in its transaction, savepoint, idempotency and outbox budgets. The three-column DD snapshot projection reuses the pinned index walk. Keep reply framing separate from the SQL owner. Use Linux 1d0d203 for op 5 framing. For uniquely identified direct fetches require slot retirement, queue discard and generation fencing during delivery of large replies. Test both cancellation and normal half-close on the registered server. A second storage adapter would duplicate lock and revision semantics.
 
 ### WAL recycling and writer admission
 
@@ -314,3 +314,19 @@ Binary search on cache misses and ordered traversal during backfill keep this
 metadata independent of the base file length. Reader-scope restoration rebuilds
 the same map from the pinned index. The 16-bit frame field fits the current
 12,254-frame limit. Revisit it before extending the number of regions.
+
+### Live database geometry
+
+Use SQLite's unsigned page domain for the 4096-byte live pager. Keep byte
+offsets signed 64-bit through the host. Skip the page containing PENDING_BYTE
+on extension, disallow it in frames, freelists and reads, and bound growth by
+the number of committed frames plus at most one reserved hole. Validate
+duplicates within the bounded write set or tail. Ordered MAX scans retain a
+32-level path and enforce strict rowid order across nonempty leaves.
+
+See [live capacity](SPEC.md#live-capacity-envelope) for the distinct costs of
+point operations, free-space changes and full Memory admission. Next replace
+the byte-per-page space check with a bounded chunked ownership proof and make
+the split-tree audit stream its leaf directory. Preserve cross-tree alias
+detection before increasing those budgets. A larger base does not justify a
+larger WAL or write set.

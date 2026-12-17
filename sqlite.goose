@@ -33,7 +33,9 @@ fn parse_geometry(image: const u8[:], extent: i64, wal: bool, allow_empty_schema
     if image.len < 100 || image[..15] != "SQLite format 3" || image[15] != 0 {
         return db, "bad SQLite header";
     }
-    if extent > MAX_IMAGE || extent < image.len { return db, "image too large"; }
+    let window = wal && image.len == PAGE_SIZE && binary::u16be(image,16) == PAGE_SIZE;
+    let limit = if window { LIVE_PAGE_LIMIT*PAGE_SIZE } else { MAX_IMAGE };
+    if extent > limit || extent < image.len { return db, "image too large"; }
     let raw: i64 = binary::u16be(image, 16);
     let size = if raw == 1 { 65536 } else { raw };
     if size < 512 || (size & (size - 1)) != 0 || size - image[20] < 480 {
@@ -53,7 +55,7 @@ fn parse_geometry(image: const u8[:], extent: i64, wal: bool, allow_empty_schema
         return db, "expected schema format 4 and UTF-8";
     }
     let pages: i64 = binary::u32be(image, 28);
-    if extent % size != 0 || pages != extent / size
+    if (window && !live_page(pages)) || extent % size != 0 || pages != extent / size
         || binary::u32be(image, 24) != binary::u32be(image, 92) {
         return db, "inconsistent database size or change counter";
     }

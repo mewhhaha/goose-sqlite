@@ -1,6 +1,8 @@
 """Physical I/O and stock SQLite oracles for bounded DD statements."""
 from pathlib import Path
 import select
+import struct
+from itertools import chain, islice
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
@@ -54,7 +56,12 @@ class TestWindow(unittest.TestCase):
         self.assertTrue(base)
         self.assertEqual(set(base),{4096})
         self.assertLessEqual(len(base),32)
-        print("window",command[0],path.stat().st_size,"base bytes read",sum(base),flush=True)
+        def total(op,filename):
+            return sum(int(line.split(" = ")[-1]) for line in lines if line.startswith(op+"(")
+                       and f"<{filename}>" in line and " = -" not in line)
+        wal = path.with_suffix(".db-wal")
+        self.counts = (sum(base),total("pread64",wal),total("pwrite64",path),total("pwrite64",wal))
+        print("window",command[0],path.stat().st_size,"base/WAL bytes read then written",self.counts,flush=True)
         return proc.stdout
 
     def test_cache_read(self):
@@ -85,7 +92,7 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(run(self.root,"init","x").split()[-1],b"2")
 
     def test_ceiling(self):
-        # A sparse oversized file must fail before allocating its extent.
+        # A sparse extension inconsistent with page one must still fail.
         db = self.seed(self.cache,256,5610)
         db.close()
         before = self.cache.read_bytes()
@@ -240,17 +247,115 @@ class TestWindow(unittest.TestCase):
             peak = self.pinned_rss(key,bytes(900))
             self.assertLess(peak-first,8*1024)
             wal = self.cache.with_suffix(".db-wal")
-            before = wal.read_bytes()
             args = ("disposable-storage","cache","put","ns",key)
-            self.assertEqual(self.trace(self.cache,*args,payload(b"r"*3200)),b"0\n")
-            self.assertEqual(wal.read_bytes(),before)
-            self.assertEqual(db.execute(READ,("ns",key)).fetchone()[2],bytes(900))
+            self.assertEqual(self.trace(self.cache,*args,payload(b"r"*3200)),b"1\n")
+            self.assertEqual(db.execute(READ,("ns",key)).fetchone()[2],b"r"*3200)
+            pages, = db.execute("PRAGMA page_count").fetchone()
+            self.assertGreater(pages,32768)
+            self.assertLessEqual(wal.stat().st_size,32+12*4120)
+            run(self.root,"checkpoint")
+            self.assertEqual(self.cache.stat().st_size,pages*4096)
+            self.assertEqual(wal.stat().st_size,0)
             self.assertEqual(self.trace(self.cache,*args,payload(b"r"*200)),b"1\n")
             self.assertEqual(db.execute(READ,("ns",key)).fetchone()[2],b"r"*200)
             run(self.root,"checkpoint")
             self.assertEqual(wal.stat().st_size,0)
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
         self.assertLess(self.pinned_rss(key,b"r"*200),first+8*1024)
+
+    def sparse_cache(self,last):
+        # Relocate a stock leaf without changing a single record, make
+        # the old page the first freelist trunk and leave the lock page
+        # untouched. Stock integrity_check must accept the result first.
+        with closing(sqlite3.connect(self.cache)) as stock:
+            stock.executemany("INSERT INTO cache_entries VALUES('ns',?,201,'{}',zeroblob(2400),'',NULL,42)",
+                              [(f"k{i}",) for i in range(8)])
+            stock.commit()
+            self.assertEqual(stock.execute("PRAGMA freelist_count").fetchone(),(0,))
+        pending = 1+2**30//4096
+        original = self.cache.stat().st_size//4096
+        with self.cache.open("r+b") as f:
+            f.seek(4096)
+            root = f.read(4096)
+            self.assertEqual(root[0],5)
+            old, = struct.unpack_from(">I",root,8)
+            f.seek((old-1)*4096)
+            leaf = f.read(4096)
+            self.assertEqual(leaf[0],13)
+            f.seek((last-1)*4096)
+            f.write(leaf)
+            f.seek(4096+8)
+            f.write(struct.pack(">I",last))
+            free = chain([old],range(original+1,pending),range(pending+1,last))
+            f.seek(28)
+            f.write(struct.pack(">III",last,old,last-original-1))
+            trunk = next(free)
+            while trunk:
+                leaves = list(islice(free,1016))
+                nxt = next(free,0)
+                f.seek((trunk-1)*4096)
+                f.write(struct.pack(f">{2+len(leaves)}I",nxt,len(leaves),*leaves).ljust(4096,b"\0"))
+                trunk = nxt
+        self.assertLess(self.cache.stat().st_blocks*512,16*1024*1024)
+        return last-original-1
+
+    def test_high_offset(self):
+        pages = 2**20+17
+        offset = (pages-1)*4096
+        free = self.sparse_cache(pages)
+        key = ("ns","k7")
+        args = ("disposable-storage","cache")
+        def check(db):
+            self.assertEqual(db.execute("PRAGMA page_count").fetchone(),(pages,))
+            self.assertEqual(db.execute("PRAGMA freelist_count").fetchone(),(free,))
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        with closing(sqlite3.connect(self.cache,isolation_level=None)) as old:
+            check(old)
+            old.execute("BEGIN")
+            initial = old.execute(READ,key).fetchall()
+            self.assertEqual(self.trace(self.cache,*args,"raw",*key),result(initial,5))
+            self.assertIn(f", 4096, {offset}) = 4096",(self.root/"trace").read_text())
+            self.assertLess(self.pinned_rss(key[1],bytes(2400)),64*1024)
+            body = b"a"*2400
+            self.assertEqual(self.trace(self.cache,*args,"put",*key,payload(body)),b"1\n")
+            self.assertEqual(old.execute(READ,key).fetchall(),initial)
+            self.assertEqual(self.counts[2],0)
+            self.assertLessEqual(self.counts[3],32+12*4120)
+            wal = self.cache.with_suffix(".db-wal").read_bytes()
+            self.assertLessEqual(len(wal),32+12*4120)
+            frames = [struct.unpack_from(">II",wal,i) for i in range(32,len(wal),4120)]
+            self.assertIn((pages,0),frames)
+            self.assertEqual(frames[-1],(1,pages))
+            with closing(sqlite3.connect(self.cache)) as latest:
+                self.assertEqual(latest.execute(READ,key).fetchone()[2],body)
+            old.rollback()
+            self.trace(self.cache,"disposable-storage","checkpoint")
+            self.assertEqual(self.counts[2:],(len(frames)*4096,0))
+            self.assertTrue(any(s.startswith("pwrite64(") and f"<{self.cache}>" in s and
+                                f", 4096, {offset}) = 4096" in s for s in (self.root/"trace").read_text().splitlines()))
+            self.assertEqual(self.cache.with_suffix(".db-wal").stat().st_size,0)
+            old.execute("UPDATE cache_entries SET body=? WHERE cache_key='k7'",(b"s"*2400,))
+            latest = old.execute(READ,key).fetchall()
+            self.assertEqual(self.trace(self.cache,*args,"raw",*key),result(latest,5))
+            self.assertGreaterEqual(self.counts[1],32+4120)
+            self.assertLessEqual(self.counts[1],4*(32+4120))
+        self.assertEqual(run(self.root,"cache","raw",*key),result(latest,5))
+        with closing(sqlite3.connect(self.cache)) as db:
+            check(db)
+        self.assertLess(self.cache.stat().st_blocks*512,16*1024*1024)
+
+        # A valid-looking duplicate leaf at PENDING_BYTE must never be used.
+        with self.cache.open("r+b") as f:
+            f.seek(offset)
+            page = f.read(4096)
+            f.seek(2**30)
+            f.write(page)
+            f.seek(4096+8)
+            f.write(struct.pack(">I",1+2**30//4096))
+        self.assertEqual(run(self.root,"cache","put",*key,payload(body)),b"0\n")
+        with self.cache.open("rb") as f:
+            f.seek(2**30)
+            self.assertEqual(f.read(4096),page)
 
     def test_interrupt(self):
         db = self.seed(self.cache,2048,900)

@@ -82,7 +82,7 @@ fn valid_header(buf: const u8[:]) -> bool {
     let pages = binary::u32le(buf,20);
     let width = binary::u16le(buf,14);
     let empty = mx == 0 && pages == 0 && width == 0;
-    if !empty && (width != 4096 || pages == 0 || pages > sqlite::MAX_IMAGE / 4096) { return false; }
+    if !empty && (width != 4096 || !sqlite::live_page(pages)) { return false; }
     return binary::u32le(buf,0) == 3007000 && buf[12] == 1 && buf[13] <= 1
         && binary::u32le(buf,40) == sum.a
         && binary::u32le(buf,44) == sum.b;

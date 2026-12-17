@@ -7,7 +7,7 @@ import binary;
 import std;
 
 fn stage_page(w: Window&, tx: sqlite::ChangeSet&, n: i64, data: const u8[:]) -> bool {
-    if n <= 1 || n > w.pages+tx.added || data.len != 4096 || w.budget > sqlite::WINDOW_DIRTY { return false; }
+    if n <= 1 || !sqlite::live_page(n) || n > w.pages+tx.added || data.len != 4096 || w.budget > sqlite::WINDOW_DIRTY { return false; }
     for old in tx.numbers { if old == n { return false; } }
     if n <= w.pages {
         let before = fetch(w,n);
@@ -22,6 +22,7 @@ fn stage_page(w: Window&, tx: sqlite::ChangeSet&, n: i64, data: const u8[:]) -> 
 
 // Validate the complete stock chain once, before the first space change.
 // Mark every free page, including trunks. No free leaf needs to be read.
+const SPACE_PAGES: i64 = 4*1024*1024;
 fn inspect_space(w: Window&) -> bool {
     if w.ownership.len != 0 { return true; }
     let header = fetch(w,1);
@@ -29,7 +30,7 @@ fn inspect_space(w: Window&) -> bool {
     w.free_head = binary::u32be(header,32);
     w.free_left = binary::u32be(header,36);
     let roots = sqlite::root_count(w.target);
-    if w.free_left > w.pages-roots { return false; }
+    if w.pages > SPACE_PAGES || w.free_left > w.pages-roots { return false; }
     w.ownership.resize(w.pages,0);
     var head = w.free_head;
     var left = w.free_left;
@@ -41,7 +42,7 @@ fn inspect_space(w: Window&) -> bool {
         if count > 1022 || count >= left { return false; }
         for i in (count+1) {
             let n: i64 = if i == 0 { head } else { binary::u32be(data,4+4*i) };
-            if n <= roots || n > w.pages || w.ownership[n-1] != 0 { return false; }
+            if n <= roots || !sqlite::live_page(n) || n > w.pages || w.ownership[n-1] != 0 { return false; }
             w.ownership[n-1] = 1;
         }
         left -= count+1;
@@ -53,9 +54,10 @@ fn inspect_space(w: Window&) -> bool {
 fn take_page(w: Window&, tx: sqlite::ChangeSet&) -> i64 {
     if !inspect_space(w) { return 0; }
     if w.free_head == 0 {
-        if w.pages+tx.added >= WINDOW_LIMIT { return 0; }
-        tx.added += 1;
-        return w.pages+tx.added;
+        let number = sqlite::next_page(w.pages+tx.added);
+        if number > SPACE_PAGES { return 0; }
+        tx.added = number-w.pages;
+        return number;
     }
     var n = w.free_head;
     let data = fetch(w,n);
@@ -74,7 +76,7 @@ fn take_page(w: Window&, tx: sqlite::ChangeSet&) -> i64 {
 }
 
 fn retire_page(w: Window&, n: i64) -> bool {
-    if n <= sqlite::root_count(w.target) || n > w.pages || !inspect_space(w)
+    if n <= sqlite::root_count(w.target) || !sqlite::live_page(n) || n > w.pages || !inspect_space(w)
         || w.ownership[n-1] != 0 || w.retired.len >= sqlite::WINDOW_DIRTY { return false; }
     w.ownership[n-1] = 3;
     w.retired.push(n);

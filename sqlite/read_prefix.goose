@@ -72,7 +72,7 @@ fn restore_prefix(p: const ReadPrefix&, w: Window&, r: const WalReader&) -> bool
     w.latest.resize(w.mx,0);
     for j in w.mx {
         let page: i64 = p.directory[j];
-        if page < 1 || page > w.pages { return false; }
+        if !sqlite::live_page(page) || page > w.pages { return false; }
         w.latest[j] = page*FRAME_UNIT+j+1;
     }
     finish_map(w);

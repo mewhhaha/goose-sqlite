@@ -244,8 +244,6 @@ fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: s
     let limit = if window { WINDOW_LIMIT } else { sqlite::MAX_PAGER_PAGES };
     if count < 1 || count > sqlite::MAX_PAGER_PAGES { return false; }
     var extent = pages;
-    var seen: u8[>..] = [];
-    seen.resize(limit,0);
     for i in count {
         let pos = i*sqlite::FRAME_SIZE;
         let frame = tail[pos..min(pos+sqlite::FRAME_SIZE,tail.len)];
@@ -254,8 +252,8 @@ fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: s
             return true;
         }
         let n: i64 = binary::u32be(frame,0);
-        if n < 1 || n > limit || n > extent+1
-            || seen[n-1] != 0 { return false; }
+        if !sqlite::live_page(n) || n > limit || n > sqlite::next_page(extent) { return false; }
+        for j in i { if binary::u32be(tail,j*sqlite::FRAME_SIZE) == n { return false; } }
         if target == sqlite::Target.Control && n >= 6 && n <= 8 { return false; }
         // Mutable transactions start on the KV floor or cache table.
         // A Memory transaction may share the floor, but never grant
@@ -263,7 +261,6 @@ fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: s
         if target != sqlite::Target.Control && i == 0 && n != 2
             && !(window && target == sqlite::Target.Cache && n > 3) { return false; }
         if target == sqlite::Target.Shard && n >= 5 && n <= 12 { return false; }
-        seen[n-1] = 1;
         extent = max(extent,n);
         // A live TRUNCATE may see a complete but unpublished commit.
         // Cold recovery must never discard a complete page-one frame.
@@ -322,7 +319,7 @@ fn index_inflight(w: Window&, length: i64) -> bool {
         sqlite::accumulate(sum,frame[..8]);
         sqlite::accumulate(sum,frame[24..]);
         let n: i64 = binary::u32be(frame[..],0);
-        if !sqlite::matches_sum(sum,frame[..],16) || n < 1 || n > WINDOW_LIMIT { return false; }
+        if !sqlite::matches_sum(sum,frame[..],16) || !sqlite::live_page(n) { return false; }
         let addr = sqlite::frame_address(w.mx+i+1);
         let pos = addr.region*SHM_SIZE;
         if sqlite::index_entry(w.region[pos..pos+SHM_SIZE],addr,n) < 0 { return false; }
