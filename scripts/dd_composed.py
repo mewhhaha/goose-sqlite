@@ -28,8 +28,13 @@ def configure(root):
     # L59 checks the lifetime of the Scriptw core and two encoders. Keep
     # that exact check, independently accounting for the four SQL workers
     # created before the listeners and before any guest or encoder.
-    change(live, "            def post(path,obj):", """            p.sql_workers = set(children(p))
-            assert len(p.sql_workers) == 4
+    change(live, "def launch(elf, root):", "def launch(elf, root, *, restored_js=False):")
+    change(live, "            def post(path,obj):", """            startup = set(children(p))
+            # Restoring a default-runtime JS worker also starts one JS
+            # process. Never mistake it for an identifiable SQL worker.
+            assert len(startup) == 4 + int(restored_js), startup
+            if not restored_js:
+                p.sql_workers = startup
             def post(path,obj,*,reject=None):
                 if reject:
                     import http.client
@@ -74,6 +79,13 @@ def workers(proc):''')
         test = Path(env["DD_STOCK_TEST"]).with_name("dd_admitted.py")
         subprocess.run(["bash","-ec",'source scripts/reference.sh && /usr/bin/python3 -uB "$@"',
                         "gate",test,binary,profile,tree],cwd=work,env=env,check=True,timeout=420)
+        if "DD_OVERFLOW_STOCK" in env:
+            test = test.with_name("dd_overflow.py")
+            outcome = subprocess.run(["bash","-ec",'source scripts/reference.sh && /usr/bin/python3 -uB "$@"',
+                        "overflow",test,binary,env["DD_OVERFLOW_STOCK"],env["DD_OVERFLOW_HTTPS"]],
+                        cwd=work,env=env,timeout=120)
+            if outcome.returncode != 2 or not (test.parent/"overflow-blocked").is_file():
+                raise RuntimeError(("review overflow compatibility",outcome.returncode))
 
 
 ''')

@@ -374,6 +374,19 @@ The private command runs both profiles on Linux x86-64. Use the regular prerequi
 
 The server and controlled callback paths share the executable, dispatcher and storage owner. The deployment route uses a separate authenticated loopback invocation of the same binary. Both exercise real worker loss. The signed schedules cut inside WAL publication. The ordinary route cuts before a write lock or after publication. The external test driver checks full pool retirement and starts the next server. The controlled schedules select explicit routes and barrier positions. They do not certify arbitrary deployments, continuous watch enforcement while an operation is running, recovery from losing the external supervisor, outbox delivery, exactly-once HTTP delivery or device durability. Keep replacement blocked.
 
+### Oversized deployment differential
+
+The [negative gate](tests/dd_overflow.py) adds the pinned stock DD executable from the loopback restart test and the [HTTPS deployment fixture](https://github.com/mewhhaha/goose-https/blob/bd0a340167ffc76c9d51b53e12c6bd4bc18a96f8/tests/dd/deployed.py#L164-L170). The HTTPS checkout needs this additional commit for fixture bytes only. Keep D33 for the provider link. Require SQLite 3.46.1 with dbstat. From the repository root run
+
+```sh
+./scripts/dd-registered.sh /path/to/goose-linux --composed /path/to/goose-codecs --https /path/to/goose-https --stock-dd /path/to/stock/dd_server
+```
+
+* Use deployed.mjs with SHA256 `4df1a7a7ed1d0df54ebf5af5c389f7af1c9c5ae5eb1c670fe0177c0cb6139c0d`, the default JS runtime, public fixture, no bindings, cache disabled and fixture.test:8443 in the egress list. Prepend VERSION first or second. Append a newline, two slashes and 4096 x bytes to the second source. Require 1510 and 5610 UTF-8 bytes. Request only the local version endpoint.
+* Through authenticated stock DD, require the second public version, an intact page 9 with 4092 overflow payload bytes, successful restart and rollback to the first ID. Verify the exact stored columns, both source strings, pointers and integrity with independent stock SQLite.
+* The candidate currently returns 503 with failed to persist deployment. Require identical prior rows, timestamps, active ID and version both live and after restart. Reopen the same rejected candidate directory with stock DD. Require the first public version and a successful oversized deploy. Back up the live stock WAL through SQLite Online Backup, switch only the destination to DELETE, and require Goose's offline reader to match both typed deployment records.
+* **Exit 2 is a release blocker.** Require a separate completion marker from each profile before reporting the known mismatch. A missing test, invalid tool, changed HTTP behavior or assertion failure needs review. The regular composed gate reports the additional differential as unrun without --stock-dd. A successful offline read cannot satisfy this write requirement. Convert to a positive differential only after the [shared allocator contract](PAGER.md#deployment-overflow) passes.
+
 ### Stock DD loopback restart
 
 Run `./scripts/dd-restart.sh /path/to/goose-linux /path/to/stock/dd_server` on Debian 13 x64 after the direct build. Use the same Linux checkout as the launch diagnostic. The [L26 stock build](https://github.com/mewhhaha/goose-linux/blob/5a66fd24474949f6e892d2d2bd07352cfe92c3c8/SPEC.md#l26--stock-dd-deployment-and-rollback-into-the-direct-restart-path) must match SHA256 `38ab9ebcaff9c8696d4026b0a59167ed4518f2dcd498faa689808e5cb3a86179`. Only the independent stock server uses its native dependencies. [The restart test](tests/dd_restart.py) uses temporary data, a fresh private token and Linux's stock loopback fixture. Both direct profiles must pass.
