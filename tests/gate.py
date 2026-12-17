@@ -31,7 +31,7 @@ REQUIRED = {
     }),
     "wal-regions": ("wal_regions", {
         "TestRegionRecovery": "rebuild space backfill",
-        "TestRegionWriter": "second third bound interrupt space remap_failure",
+        "TestRegionWriter": "second third lookup_edges bound interrupt space remap_failure",
         "TestRegionPassive": "marks race damage",
     }),
     "wal-generation": ("wal_generation", {"TestGeneration": "truncate conflict cold goose_reset randomized", "TestFirstCrash": "kill faults short bad_header"}),

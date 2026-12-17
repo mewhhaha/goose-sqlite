@@ -343,15 +343,37 @@ must also honor cancellation between attempts without retaining any lease.
 
 ### Reducing first-owner work
 
-Use the versioned Linux `gl_region_copy` interface on isolated bytes only.
+Use the versioned Linux `gl_region_copy` interface on stable ranges only.
 For an exclusive DMS rebuild, invalidate the two headers and verify the
 checkpoint words individually, preserving [120,128). For a single region
 the 8158 directory and hash words formerly required 16316 host entries.
 Write and read back the directory and hash separately in four transfers,
 then compare every byte before publishing either header. Later regions
 use the same bounded buffer. Fail closed on a transfer error. Keep the
-reader exclusion, existing crash boundaries and downgrade order. Retain
-atomic word access for shared live writers, reset and checkpoint operations.
+reader exclusion, existing crash boundaries and downgrade order.
+
+### Writer lookup transfers
+
+Use the same bounded [checked transfer](sqlite/live_write.goose) under
+exclusive WRITE. An append must compare every byte of the independently
+reconstructed lookup area from offset 136 through the active extent,
+including unused slots. While WRITE is held, other processes may read
+these bytes but cannot modify them. A mismatch or transfer failure stops
+the append before writing frames. Each read uses at most 32 KiB of
+scratch. The first chunk may cross a region boundary.
+
+Bulk stores are non-atomic. Clear only unreachable bytes and read every
+byte back. At a fresh or restarted generation require zero published
+frames, exclusive ownership of WAL reader bytes 1–4 and the existing
+mark checks. Slot zero can only access the base. Preserve the directory
+pause and the barrier after clearing the hash. On growth restrict stores
+to entire newly entered regions beyond the prior end. In both cases a
+partial clear leaves no visible frame pointing into the changed area.
+Never transfer control bytes, read marks or lock lanes in these copies.
+Keep aligned atomic publication and readback for new entries, neighbors,
+headers and reset counters. PASSIVE can race an appending writer and
+retains its atomic prefix checks. No sync, lock or acknowledgment moves.
+
 Larger WALs should use the same per-region verification independent of
 the eventual region count. Neither a copied range nor a verified directory
 authorizes reuse across a snapshot boundary.

@@ -12,11 +12,36 @@ import binary;
 import std;
 import os;
 
-fn lookup_matches(r: const WalReader&, buf: const u8[:]) -> bool {
-    for i in 34..(buf.len/4) {
-        if linux::load_acquire(r.region,i*4) != binary::u32le(buf,i*4) { return false; }
+// WRITE excludes every other index publisher. Compare the complete
+// lookup area, including unused slots. The ordered copies are NOT atomic:
+// overwrite only while unreachable (invalid headers in recovery, excluded
+// WAL readers at mxFrame=0, or whole regions beyond the published end).
+// Live entries and headers still require publish_word. PASSIVE may race
+// a writer and must keep its independent atomic prefix checks.
+fn check_lookup(r: const WalReader&, offset: i64, expected: const u8[:], install: bool) -> bool {
+    if offset < sqlite::DIRECTORY_START || offset > sqlite::LIVE_INDEX_LIMIT
+        || expected.len == 0 || expected.len > sqlite::LIVE_INDEX_LIMIT-offset { return false; }
+    var check: u8[SHM_SIZE] = [0;SHM_SIZE];
+    var pos = 0;
+    while pos < expected.len {
+        let n = min(expected.len-pos,SHM_SIZE);
+        let chunk = expected[pos..pos+n];
+        if install && linux::write_region(r.region,offset+pos,chunk) != 0 { return false; }
+        if linux::read_region(r.region,offset+pos,check[..n]) != 0
+            || check[..n] != chunk { return false; }
+        pos += n;
     }
     return true;
+}
+
+fn copy_lookup(r: const WalReader&, region: const u8[:], start: i64, stop: i64) -> bool {
+    return start >= sqlite::DIRECTORY_START && stop <= region.len && start < stop
+        && check_lookup(r,start,region[start..stop],true);
+}
+
+fn lookup_matches(r: const WalReader&, buf: const u8[:]) -> bool {
+    return buf.len >= SHM_SIZE && buf.len%SHM_SIZE == 0
+        && check_lookup(r,sqlite::DIRECTORY_START,buf[sqlite::DIRECTORY_START..],false);
 }
 
 fn publish_word(r: const WalReader&, offset: i64, word: u32) -> bool {
@@ -351,8 +376,12 @@ fn empty_extent(r: const WalReader&) -> bool {
 }
 
 fn clear_words(r: const WalReader&, start: i64, stop: i64) -> bool {
-    for i in (start/4)..(stop/4) {
-        if !publish_word(r,i*4,0) { return false; }
+    if start < sqlite::DIRECTORY_START || start >= stop || stop > sqlite::LIVE_INDEX_LIMIT { return false; }
+    var pos = start;
+    while pos < stop {
+        let n = min(stop-pos,ZERO_BLOCK.len);
+        if !check_lookup(r,pos,ZERO_BLOCK[..n],true) { return false; }
+        pos += n;
     }
     return true;
 }

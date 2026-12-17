@@ -78,8 +78,8 @@ fn rebuild_region<S>(r: WalReader&, region: const u8[:], observer: S&) -> bool {
     if !publish_word(r,12,0) || !publish_word(r,60,0) { return false; }
     linux::shared_barrier();
     observer.phase("invalid",0);
-    // Only these two exclusive DMS callers may transfer the directory
-    // in bulk. Keep checkpoint words atomic and skip the lock bytes.
+    // With exclusive DMS and both headers invalid the lookup is unreachable.
+    // Keep checkpoint words atomic and skip the lock bytes.
     for i in 24..34 {
         if i == 30 || i == 31 { continue; }
         if !publish_word(r,i*4,binary::u32le(region,i*4)) { return false; }
@@ -224,23 +224,6 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
     }
     if !end_read(r) { return sqlite::Outcome.Failed; }
     return result;
-}
-
-fn copy_lookup(r: const WalReader&, region: const u8[:], start: i64, stop: i64) -> bool {
-    if start < 136 || stop > region.len || start >= stop { return false; }
-    // Headers are still invalid. Verify every byte before publishing
-    // either header, including stale entries beyond the last frame.
-    var check: u8[SHM_SIZE] = [0;SHM_SIZE];
-    var pos = start;
-    while pos < stop {
-        let n = min(stop-pos,SHM_SIZE);
-        let expected = region[pos..pos+n];
-        if linux::write_region(r.region,pos,expected) != 0
-            || linux::read_region(r.region,pos,check[..n]) != 0
-            || check[..n] != expected { return false; }
-        pos += n;
-    }
-    return true;
 }
 
 // Only a provisioning owner may discard an unfinished append.

@@ -160,6 +160,29 @@ class TestRegionWriter(Regions,PinChecks):
     def test_third(self):
         self.cross(8156)
 
+    def test_lookup_edges(self):
+        self.seed(8160)
+        owner = self.owner("edges")
+        before = raw(self.shm)
+        self.assertEqual(len(before),3*REGION)
+        # Every byte matters, including unused tail slots and both sides
+        # of the transfer boundaries starting at byte 136. Stock holds
+        # an independent read mark while this writer checks the directory.
+        for pos in (136,16383,16384,REGION-1,REGION,REGION+135,REGION+136,
+                    2*REGION+135,2*REGION+136,len(before)-1):
+            with self.subTest(pos=pos), self.shm.open("r+b",buffering=0) as f:
+                f.seek(pos)
+                f.write(bytes([before[pos]^1]))
+                try:
+                    self.finish(self.start(mode="disposable"),9)
+                    self.assertEqual(raw(self.wal),self.prefix)
+                    self.assertEqual(raw(self.shm)[:96],before[:96])
+                finally:
+                    f.seek(pos)
+                    f.write(before[pos:pos+1])
+        self.finish(self.start(mode="disposable"),output=b"committed\n")
+        self.restart(owner,recover(self.base,self.prefix,True))
+
     def test_bound(self):
         self.seed(LIMIT-4)
         self.finish(self.start(mode="disposable"),output=b"committed\n")

@@ -729,7 +729,7 @@ Both direct profiles run `tests/gate.py wal-recover`. [The recovery scanner](sql
 [The live gate](tests/wal_recover.py) runs as part of `wal-recover` in both profiles. All files are disposable.
 
 - **test_lease** traces the recovery lock set, DMS downgrade and absence of data writes. Starting with no SHM or stock owner, another Goose process appends under the recovered lease. Stock reads, appends, truncates and reopens. Active stock writers and readers prevent recovery.
-- **test_reserved** poisons the entire detached index. Preserve eight nonzero OS lock bytes, compare all other bytes with independent stock recovery, then require a stock write, reopen and integrity check. Only the exclusive rebuild may copy lookup entries in bulk.
+- **test_reserved** poisons the entire detached index. Preserve eight nonzero OS lock bytes, compare all other bytes with independent stock recovery, then require a stock write, reopen and integrity check. Only the exclusive rebuild may bulk-install recovered entries.
 - **test_tails** replaces stale index contents on the same inode. Require stock-equivalent reconstruction, old or new visibility, a subsequent stock append and clean reopen for partial headers, partial payloads, valid uncommitted frames, damage and complete commits.
 - **test_ownership** exercises each required byte conflict, an aliased WAL, short SHM and invalid WAL. No takeover or destructive resize is permitted.
 - **test_interrupt** kills the owner at eight phases from lock acquisition through both header copies. Alternate Goose and stock recovery. Trace the stock writer encountering the exclusive DMS before killing the owner. Require the latest whole revision and integrity.
@@ -816,6 +816,13 @@ Both direct profiles require [wal-regions](tests/wal_regions.py). Bound the acti
 
 The live writer uses the same three-region bound. It locks WRITE and shared CKPT before any growth, remaps its own descriptor, checks the committed directory and both header copies, and clears only newly entered regions before entering the WAL write path.
 
+Require [writer lookup transfers](PAGER.md#writer-lookup-transfers) to use
+the same bounded readback as recovery. Check the complete lookup under
+WRITE. Bulk clear only unreachable slots. Retain atomic publication of
+live entries and both headers, all reader locks and the original sync
+sequence. Concurrent PASSIVE checks remain independent.
+
+- **TestRegionWriter.test_lookup_edges** holds a stock reader at 8,160 frames. Reject single-byte differences at the directory start, hash boundary, both transfer boundaries, a region transition and the last unused byte. Require unchanged WAL and headers, then successful append after restoration and stock restart.
 - **TestRegionWriter.test_second, test_third** span 4062–4063 and 8158–8159 within one four-frame transaction. Pause on the new region’s first lookup. Require stock writer and checkpoint exclusion, old stock and Goose snapshots, all lookup bytes against stock recovery, subsequent stock append, partial checkpoint and truncation. Reuse stale second-region capacity without extending the file.
 - **test_interrupt** kills at 17 allocation, mapping, frame, lookup, publication and release boundaries. Require exact WAL lengths and bytes, the prior pinned stock view, stock last-owner reopen, another stock write, then Goose recovery on a sibling copy with the stale index.
 - **test_space, test_remap_failure** force disk-full during third-region allocation and ENOMEM on the exact second-region mapping. Preserve the WAL, release locks and successfully retry on the retained extent.
