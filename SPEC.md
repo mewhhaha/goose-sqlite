@@ -224,11 +224,18 @@ A changed failure or a linked executable requires reassessment. These controls g
 
 ### Registered native DD storage
 
-After the regular direct build, run `./scripts/dd-registered.sh /path/to/goose-linux --check-blocker` separately in a private checkout. [The selector](scripts/dd_registered.py) supplies the local SQLite worktree to [Linux L49](https://github.com/mewhhaha/goose-linux/tree/5e710baf615d9a952e5b0ee79dc5b69b424b8e49). Only the temporary archive is edited. Preserve the audited memory64 binder, stock SQLite source check, native compiler trace and ELF checks. Require both profiles. Without the diagnostic flag the command fails if the full DD server cannot link. Default CI has no Linux checkout and cannot award private integration coverage.
+After the regular direct build, use private checkouts containing [Linux L51](https://github.com/mewhhaha/goose-linux/tree/15dd7e959f1723025763bd7c48659a99f1ec261c) and [goose-codecs eebb064](https://github.com/mewhhaha/goose-codecs/tree/eebb064cd85299176fb1c410e9edee93063731c3). Run the diagnostic and the strict server check separately.
 
-Require 32 real Scriptw replies on two native lanes with a shared core and clean reset. The immutable generation rejects a late module. Check a real KV suspension, expiry, cancellation reply and lane reuse after an independent stock commit. A DB opened after fork must be observed only by the parent. Validate the typed SQL result, strict observer transition, stale observer refusal, child joins, TRUNCATE and stock integrity. The core receives neither an observer nor a database handle.
+```sh
+./scripts/dd-registered.sh /path/to/goose-linux --check-blocker /path/to/goose-codecs
+./scripts/dd-registered.sh /path/to/goose-linux /path/to/goose-codecs
+```
 
-This registered driver binds guest reset. The older dd-launch negative control above deliberately omits that registration. The newer direct server build still produces no server executable. Require the [precise 14 unresolved signatures](https://github.com/mewhhaha/goose-linux/blob/5e710baf615d9a952e5b0ee79dc5b69b424b8e49/integration/full_dd_native.py) for six HTTP operations, five cryptographic operations and three encoder operations. The separate probe ELF exercises a selected caller. Passing its tests gives no credit for unverified worker queues, arbitrary JS modules or full server cutover.
+[The selector](scripts/dd_registered.py) supplies the local SQLite worktree to a temporary archive. Require the audited 22 memory64 signatures, stock SQLite source check, direct goosew wasm-direct and wtime-aot x64 compiler traces and ELF checks. The separate probe executable must pass both profiles in diagnostic mode. The combined registered cold builds took 16.911 s and 37.054 s respectively on one Linux x64 run. Reproduce with the first command and compare its `registered cold builds` output. Default CI lacks these private inputs.
+
+Require fragmented gzip encoding and trailer validation, 32 real Scriptw replies on two native lanes with a shared core and clean reset, rejection of a late module, real KV suspension, expiry, cancellation reply and lane reuse after an independent stock commit. Check typed SQL results, strict observer transition, stale observer refusal, child joins, TRUNCATE and stock integrity. The core receives neither an observer nor a database handle. Require the single-owner and four-worker tests below.
+
+The strict command fails because the full server still lacks `http_perform`, `http_size`, `http_take`, `http_authority`, `http_cancel_set`, `http_close`, `evp_digest`, `evp_hmac`, `evp_gcm`, `evp_pbkdf2` and `evp_hkdf`. The diagnostic requires exactly those missing signatures and no full server executable. Omitting the codecs path in diagnostic mode runs a negative control with three additional unresolved encoder imports and explicitly skips encoder coverage. The earlier dd-launch control omits guest reset. None establishes full server readiness.
 
 ### Serialized batch ownership
 
@@ -242,7 +249,7 @@ The dispatcher must map a logical shard to a process-local connection after fork
 
 Default CI requires TestBound.test_inbox in `dd-write` in both profiles. Exercise all eight slots and invalid bounds, a duplicate owner, wrong operation kind, stale and duplicate claims and completions, pending observer suppression, a busy drain, generation reuse and retirement, with unchanged stock WAL and a fresh connection. This test does not launch native workers.
 
-The private [registered diagnostic](#registered-native-dd-storage) additionally requires [real suspended KV puts](tests/dd/native_lanes.goose). Compile actual JS through DD's Scriptw compiler, park on the KV operation and use Linux's registered reset, native core, completion descriptor and reply parser. After fork, open one existing stock WAL shard in the supervisor. The probe alone grants write access for that open. Capture the actual binding, key and value, use DD's parameter and batch functions and dispatch its KV worker branch on the serialized owner. The probe controls the queue and event order. It does not run DD's four-worker dispatcher, authorize arbitrary bindings, lend SQL to a forked child or test Memory callbacks.
+The private [registered diagnostic](#registered-native-dd-storage) additionally requires [real suspended KV puts](tests/dd/native_lanes.goose). Compile actual JS through DD's Scriptw compiler, park on the KV operation and use Linux's registered reset, native core, completion descriptor and reply parser. After fork, open one existing stock WAL shard in the supervisor. The probe alone grants write access for that open. Capture the actual binding, key and value, use DD's parameter and batch functions and dispatch its KV worker branch on the serialized owner. The probe controls the queue and event order. This one-shard phase is separate from the [four-worker test](#four-worker-sql-dispatcher) below.
 
 All four [stock comparisons](tests/dd_lanes.py) cancel a queued put, deliver a KV rejection, reuse the lane and retire two suspended lanes with queued batches. Join the old core and discard its templates before compiling the replacement. Both old envelopes must be inert even with the same lane in use. A stock reader pins revision 100. The only permitted mutation stores the new generation's bytes at revision 101. Check stock integrity on a cold copy of the database and WAL without SHM.
 
@@ -254,6 +261,24 @@ All four [stock comparisons](tests/dd_lanes.py) cancel a queued put, deliver a K
 | sync | Inject EIO at WAL sync. Require failed dispatch, stale observer, no new admission and no success. A live stock reader still sees revision 100 after ending its transaction. A cold copy can recover 101. Reconcile independently before deciding whether a retry is safe. |
 
 This immutable-generation test uses separate control points for cancellation and completion. It does not establish concurrent in-process SQL safety, asynchronous multi-shard scheduling, exactly-once network delivery, controller-cache persistence or device power-loss behavior. The replacement command remains blocked.
+
+### Four-worker SQL dispatcher
+
+The private [registered diagnostic](#registered-native-dd-storage) stages [DD's worker queue and scheduler branches](scripts/dd_batch_stage.py) with a [controlled supervisor](tests/dd/dispatch.goose). Preserve DD's worker startup, submit, poll, drain, notification, waiter ordering, adjacent write coalescing, revision reservation, transaction branch and Memory point lookup. Adapt the queued DB field to a logical shard, resolve a worker-local connection after fork and close it before delivery. Restrict the probe to one fixture deployment and four disposable WAL shards. Only the probe grants writes. Barriers control ordering around SQL and publication.
+
+[The independent harness](tests/dd_dispatch.py) requires four different worker PIDs simultaneously holding the four shards, exact floors 100 through 103 and a separate native Scriptw core. Park three guest requests. Route both KV puts and the Memory point to shard zero. Claim the two puts in arrival order on lanes 1 then 0. Cancel the first after dispatch. Both positions remain reserved. Suppress observer hits until completion, reject duplicate receipts even after the next claim and require a competing stock writer to see SQLITE_BUSY. A pinned stock reader must keep revision 100 while a fresh reader sees committed data.
+
+| Schedule | Required outcome |
+| --- | --- |
+| normal | Persist one coalesced value `last` at revision 102. Advance the observer once. Return the Memory point at version 91 and require SCRIPTW_RELEASE_READ before restoring pins and verifying the guest's HTTP body. |
+| rollback | Reject malformed trailing input after the upsert. Roll back the revision floor and value to 100 and `previous`. Keep the observer unchanged. |
+| cancel | Cancel the dispatched Memory read. Drain its result, discard the callback and restore the pin exactly once. Preserve the KV commit. |
+| lost | Kill the worker inside the write transaction. Retire the owner with an unknown outcome. Recover revision 100. |
+| lost-after | Kill the worker after commit and before completion. Retire identically. Recover revision 102 without replay. |
+
+For both loss schedules the harness identifies the owning child, signals it by pidfd and tells the supervisor about the loss. Require a failed join and reap remaining children. For every schedule compare a cold DB plus WAL copy without SHM against stock, run a fresh native four-worker KV read before checkpoint, then stock TRUNCATE, reopen and integrity checks on all four files. Memory bytes and other shards must remain unchanged.
+
+Next exercise autonomous loss detection and reconciliation before replay, then grouped Memory mutations with cancellation, idempotency and outbox effects through the same dispatcher. The controlled schedule gives no coverage for arbitrary bindings, full HTTP dispatch, production supervision, general SQL, unrestricted WAL reset or device power loss. Keep Gate B blocked.
 
 ### Stock DD loopback restart
 

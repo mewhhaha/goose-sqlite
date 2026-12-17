@@ -2,12 +2,14 @@
 # Linux's registered native driver needs a private Linux checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-linux=${1:?usage: scripts/dd-registered.sh /path/to/goose-linux [--check-blocker]}
-mode=${2:-}
-[[ -z "$mode" || "$mode" = --check-blocker ]] || exit 2
+linux=${1:?usage: scripts/dd-registered.sh /path/to/goose-linux [--check-blocker] [/path/to/goose-codecs]}
+shift
+mode=()
+if [[ ${1:-} == --check-blocker ]]; then mode=(--check-blocker); shift; fi
+if (( $# > 1 )); then exit 2; fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-git -C "$linux" archive 5e710baf615d9a952e5b0ee79dc5b69b424b8e49 | tar -xf - -C "$stage"
+git -C "$linux" archive 15dd7e959f1723025763bd7c48659a99f1ec261c | tar -xf - -C "$stage"
 cmp vendor/dd-abi/sql_abi.tsv "$stage/integration/sql_abi.tsv"
 cmp vendor/dd-abi/sql_abi.py "$stage/integration/sql_abi.py"
 (cd vendor/dd-abi && sha256sum -c SHA256SUMS)
@@ -22,5 +24,5 @@ dd=toolchain/abc1b96ae7ce0fb84e089784c224b0df8a245bd7c0c85ed899104c989a560f67
 if [[ -f "$dd" ]]; then cp "$dd" "$stage/build/dd.tar.gz"; fi
 /usr/bin/python3 -B scripts/dd_registered.py "$stage/integration"
 for opt in -O0 -O2; do
-    GOOSE_OPT="$opt" GOOSEW_DAEMON=0 /usr/bin/python3 -B "$stage/integration/full_dd_native.py" ${mode:+"$mode"} "$PWD"
+    GOOSE_OPT="$opt" GOOSEW_DAEMON=0 /usr/bin/python3 -B "$stage/integration/full_dd_native.py" "${mode[@]}" "$PWD" "$@"
 done

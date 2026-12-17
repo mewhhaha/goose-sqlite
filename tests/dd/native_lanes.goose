@@ -9,10 +9,8 @@ struct Submission {
 }
 
 fn incoming(fd: i64, lane: i64) -> ScriptResult {
-    assert(linux::wait_one(fd,linux::READ,10000) == linux::READ);
-    assert(tcp::completion_fd() == fd);
-    let msg,ok = qpoll<ScriptResult>();
-    assert(ok && msg.lane == lane && msg.local_reads == 0 && msg.local_points == 0);
+    let msg = take_result(fd,lane);
+    assert(msg.local_reads == 0 && msg.local_points == 0);
     return msg;
 }
 

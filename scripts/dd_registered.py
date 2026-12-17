@@ -1,4 +1,4 @@
-"""Select this checkout in a disposable Linux L49 registration build."""
+"""Select this checkout in a disposable Linux L51 registration build."""
 from pathlib import Path
 import sys
 import shutil
@@ -19,14 +19,19 @@ def build(work, checkout, src):
         shutil.copytree(checkout/name,work/name)
     for name in ("sqlite.goose","tests/dd/sql_trace.goose","tests/dd/points.goose","tests/dd/cache.goose",
                  "scripts/dd_relocate.py","scripts/dd_link.py","scripts/dd_observer.py",
-                 "scripts/dd_cache_stage.py","scripts/dd_registered.py","tests/dd/native_lanes.goose","scripts/reference.sh"):
+                 "scripts/dd_cache_stage.py","scripts/dd_registered.py","scripts/dd_batch_stage.py","tests/dd/dispatch.goose",
+                 "tests/dd/native_lanes.goose","scripts/reference.sh"):
         (work/name).parent.mkdir(exist_ok=True,parents=True)
         shutil.copy2(checkout/name,work/name)
-    # No provisioning, checkpoint or write privileges for the ABI verifier.
+    # Follow Linux L50's policy for the staged inventory test.
     fixture = work/"tests/dd/sql_trace.goose"
     body = fixture.read_text()
-    for grant,count in (("allow_writes = true;",5),("allow_checkpoints = true;",4),
-                        ("allow_storage_init = true;",1),("allow_control_init = true;",1),
+    startup = body[body.index("fn startup("):body.index("fn main()")]
+    entry = '    if argv.len >= 3 && argv[1] == "disposable-storage" { startup(argv[..]); return; }'
+    if body.count(entry)!=1 or startup.count("ddsql::allow_")!=4 or body.count("ddsql::allow_")!=12:
+        raise ValueError("review startup grants")
+    body = body.replace(startup,"").replace(entry,"")
+    for grant,count in (("allow_writes = true;",4),("allow_checkpoints = true;",3),
                         ('allow_control_init = op == "init" || op == "start-save";',1)):
         marker = "ddsql::"+grant
         if body.count(marker)!=count:
@@ -52,16 +57,19 @@ def extend(integration):
         raise ValueError("review registered probe build")
     build.write_text(text.replace(marker,'''        import dd_registered
         entry = tree/"src/guest/registered_guest.goose"
-        entry.write_text(dd_registered.lanes(entry.read_text(),storage))
+        from dd_batch_stage import dispatch
+        entry.write_text(dispatch(dd_registered.lanes(entry.read_text(),storage),server))
 '''+marker))
     shutil.copy2(ROOT/"tests/dd_lanes.py",integration)
+    shutil.copy2(ROOT/"tests/dd_dispatch.py",integration)
     gate = integration/"full_dd_native.py"
     text = gate.read_text()
     start = text.index('        subprocess.run(["bash","-ec",')
     end = text.index('        print("::warning::',start)
     if text[start:end].count("registered_kv.py")!=1:
         raise ValueError("review registered KV test")
-    gate.write_text(text[:end]+text[start:end].replace("registered_kv.py","dd_lanes.py")+text[end:])
+    checks = "".join(text[start:end].replace("registered_kv.py",name) for name in ("dd_lanes.py","dd_dispatch.py"))
+    gate.write_text(text[:end]+checks+text[end:])
 
 
 def lanes(program,storage):
