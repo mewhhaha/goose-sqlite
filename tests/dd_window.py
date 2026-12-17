@@ -180,8 +180,18 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(run(self.root,"init","x").split()[-1],b"10")
 
     def test_revision_map(self):
-        db = self.seed(self.state,1400,3072)
-        db.execute("UPDATE worker_kv SET version=95 WHERE key='k001388'")
+        self.revision_map(1400,3072,1)
+
+    def test_revision_dense(self):
+        self.revision_map(12000,151,2)
+
+    def revision_map(self,count,size,fail_at):
+        db = self.seed(self.state,count,size)
+        db.execute("UPDATE worker_kv SET version=95 WHERE key=?",(f"k{count-12:06d}",))
+        leaves, = db.execute("SELECT count(*) FROM dbstat WHERE name='worker_kv' AND pagetype='leaf'").fetchone()
+        self.assertGreater(leaves,256*fail_at)
+        if fail_at>1:
+            self.assertLess(leaves,count//10)
         self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
         log = self.root/"revision.trace"
         def read(fault=None):
@@ -194,9 +204,9 @@ class TestWindow(unittest.TestCase):
             maps = [(i,s) for i,s in enumerate((s for s in lines if s.startswith("mmap(")),1) if f"<{self.state}>" in s]
             self.assertTrue(maps)
             if fault:
-                self.assertEqual(len(maps),1)
-                self.assertIn("ENOMEM",maps[0][1])
-                self.assertGreaterEqual(len(calls),1400)
+                self.assertEqual(len(maps),fail_at)
+                self.assertIn("ENOMEM",maps[-1][1])
+                self.assertGreaterEqual(len(calls),leaves-256*(fail_at-1))
             else:
                 self.assertLess(len(calls),100)
                 for _,s in maps:
@@ -204,8 +214,20 @@ class TestWindow(unittest.TestCase):
                     self.assertLessEqual(int(s.split(", ")[1]),1048576)
             print("revision scan fallback",bool(fault),"pread calls/bytes",len(calls),sum(calls),
                   "mapping attempts",len(maps),flush=True)
-            return maps[0][0]
+            return maps[fail_at-1][0]
         read(read())
+        # Keep an older stock reader while an external writer lowers the
+        # only maximum, without advancing state_floor or changing the width.
+        with closing(sqlite3.connect(self.state)) as old:
+            old.execute("BEGIN")
+            query = "SELECT max(version) FROM worker_kv"
+            self.assertEqual(old.execute(query).fetchone(),(95,))
+            db.execute("UPDATE worker_kv SET version=11 WHERE version=95")
+            self.assertEqual(db.execute(query).fetchone(),(11,))
+            self.assertEqual(run(self.root,"init","x").split()[-1],b"11")
+            self.assertEqual(old.execute(query).fetchone(),(95,))
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(run(self.root,"init","x").split()[-1],b"11")
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
     def test_revision_damage(self):

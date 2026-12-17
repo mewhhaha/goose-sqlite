@@ -369,12 +369,13 @@ decode on borrowed bytes. Overflow always uses the full checked reader.
 
 While holding the normal database read mark and the checkpoint guard for
 nonzero marks, a read-only Linux region can cover up to 256 physical pages.
-Use it for single-record leaves with a local BLOB of at least 2048 bytes.
-Validate the page type, slot, offset, size, strict rowid order and serial
-header. Load the current data on both sides of the BLOB. Skip only opaque
-BLOB bytes. Consult the validated frame directory first and use the pager
-for every WAL overlay. A prediction miss takes the full-page path. Mapping
-or load refusal disables the optimization for the rest of this scan. Drop
+On first descent below the root, check both extents and the validated
+WAL directory before copying a whole 4096-byte base page in one transfer.
+Use the existing page decoder for all layouts. This eliminates a separate
+single-record prediction path and reduces crossings on dense leaves.
+Always use the ordinary pager for overlays, roots, revisited parents and
+overflow chains. A mapping or transfer refusal switches the rest of this
+scan to full checked pager reads, including the current page. Drop
 the token before releasing the snapshot and fail if unmapping fails.
 The SQLite locks and stable local file size are essential. Truncation
 outside SQLite locking or media faults can signal SIGBUS on mapped access.

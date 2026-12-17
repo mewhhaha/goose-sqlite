@@ -466,50 +466,23 @@ root struct RevisionMap {
     page: u8[4096] = [0;4096],
 }
 
-fn load_span(m: RevisionMap&, n: i64, lo: i64, hi: i64) -> bool {
-    let base = (n-m.first)*4096;
-    var pos = lo-lo%4;
-    while pos < hi {
-        let word = linux::load_acquire(m.region,base+pos);
-        if word < 0 { return false; }
-        for j in 4 { m.page[pos+j] = (word >> (8*j)) as! u8; }
-        pos += 4;
-    }
-    return true;
-}
-
-// A preceding row predicts offsets only. Prove this leaf has exactly
-// one packed local record with the same size and serial header, then
-// load all non-BLOB bytes. -2 requests normal full-page decoding.
-fn mapped_revision(w: Window&, m: RevisionMap&, s: RevisionScan&, n: i64,
-                   root_page: i64, column: i64, previous: i64&) -> i64 {
-    if m.disabled || s.length == 0 || root_page == 7 || !sqlite::live_page(n)
-        || n > w.size/4096 || latest_frame(w,n) != 0 { return -2; }
-    let blob = s.layout[column-3];
-    if blob.kind != sqlite::Kind.Blob || blob.end-blob.start < 2048 { return -2; }
+fn revision_page(w: Window&, m: RevisionMap&, n: i64) -> const u8[:] {
+    if m.disabled || !sqlite::live_page(n) || n > w.pages
+        || n > w.size/4096 || latest_frame(w,n) != 0 { return fetch(w,n); }
     if n < m.first || n-m.first >= m.count {
-        if m.region.token != 0 && linux::unmap(m.region) != 0 { return -1; }
+        if m.region.token != 0 && linux::unmap(m.region) != 0 { return ""; }
         m.first = n;
         m.count = min(SCAN_PAGES,w.size/4096-n+1);
         if linux::map_shared(w.db,(n-1)*4096,m.count*4096,false,m.region) != 0 {
             m.disabled = true;
-            return -2;
+            return fetch(w,n);
         }
     }
-    if !load_span(m,n,0,10) { m.disabled = true; return -2; }
-    let data = m.page[..];
-    if data[0] != 13 || binary::u16be(data,3) != 1 || binary::u16be(data,5) < 10 { return -2; }
-    var pos: i64 = binary::u16be(data,8);
-    let start = 4096-s.size;
-    if pos < binary::u16be(data,5) || pos >= start || start-pos > 18 { return -2; }
-    if !load_span(m,n,pos,start+blob.start) { m.disabled = true; return -2; }
-    let size,ok = sqlite::read_varint(data[..start],pos);
-    let id,complete = sqlite::read_varint(data[..start],pos);
-    if !ok || !complete || id <= previous || pos != start || size != s.size
-        || data[pos..pos+s.length] != s.header[..s.length] { return -2; }
-    if !load_span(m,n,start+blob.end,4096) { m.disabled = true; return -2; }
-    previous = id;
-    return reuse_revision(s,data[start..],root_page,column);
+    if linux::read_region(m.region,(n-m.first)*4096,m.page[..]) != 0 {
+        m.disabled = true;
+        return fetch(w,n);
+    }
+    return m.page[..];
 }
 
 // DD's explicit MAX queries still require an ordered scan. Retain
@@ -539,15 +512,8 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
             visits += 1;
             if visits > w.pages { return -1; }
             for i in top { if nodes[i] == n { return -1; } }
-            let revision = mapped_revision(w,mapping,scan,n,root_page,column,previous);
-            if revision == -1 { return -1; }
-            if revision >= 0 {
-                highest = max(highest,revision);
-                top -= 1;
-                continue;
-            }
         }
-        let data = fetch(w,n);
+        let data = if slots[top] == 0 && top > 0 { revision_page(w,mapping,n) } else { fetch(w,n) };
         if data.len != 4096 || (data[0] != 13 && data[0] != 5) { return -1; }
         let leaf = data[0] == 13;
         let count = node_count(data,leaf);

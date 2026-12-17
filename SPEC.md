@@ -1051,7 +1051,13 @@ wall times as latency samples.
 Both profiles require [revision projection](PAGER.md#projecting-dd-revision-columns)
 in `dd-window`. In `revision_map`, require at most 1 MiB per read-only
 mapping, fewer than 100 base preads for the 1,400 large rows, and at least
-1,400 preads with the same result on injected ENOMEM. `revisions` reruns
+1,400 preads with the same result on injected ENOMEM. `revision_dense`
+requires the same mapping bound and fewer than 100 preads for 12,000
+dense keys. Fail the second mapping after the first successful range.
+Require fallback reads for all uncovered leaves. In both shapes a stock
+writer lowers the maximum without changing the floor. An older reader
+must retain its value while DD sees the new maximum both before and
+after TRUNCATE and reopen. `revisions` reruns
 DD's pinned four-query startup fragment on a single real owner against a
 stock oracle. Include changing serial widths, decreasing maxima without a
 floor update, old stock readers, overflow, checkpoint and reopen. Check
