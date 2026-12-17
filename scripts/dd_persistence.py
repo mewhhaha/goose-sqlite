@@ -59,3 +59,25 @@ def install(tree, server):
     ddsql::allow_checkpoints = false;
     ddsql::allow_writes = false;
     ddsql::allow_storage_init = false;'''))
+
+    # Wtime observes dead children during timed queue reads. Polling
+    # only completion_fd can hang forever after an unacknowledged exit.
+    # Share the same private health queue as the Linux socket adapter.
+    health = section(module,"struct HealthTick", "fn await_worker(")
+    persistence = dest/"dd_persistence.goose"
+    persistence.write_text(replace(module,health,""))
+    store.write_text(store.read_text()+"\n"+health+"""
+fn check_sql_workers() {
+    let now = clock_ns();
+    if now-checked_at >= 25000000 {
+        checked_at = now;
+        let _,got = qget<HealthTick>(1);
+        assert(!got);
+    }
+}
+""")
+    app.write_text(replace(app.read_text(),"        let n = tcp::wait(poll, wait_ms);","""        let n = tcp::wait(poll, if wait_ms < 0 { 25 } else { min(wait_ms,25) });
+        check_sql_workers();"""))
+    entry.write_text(replace(entry.read_text(),"        let _n = tcp::wait(poll, fetch_wait_ms(250));",
+                             """        let _n = tcp::wait(poll, fetch_wait_ms(25));
+        check_sql_workers();"""))

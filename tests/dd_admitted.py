@@ -4,11 +4,15 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import sqlite3
+import signal
+import select
+import socket
 import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+import live_registered as server
 import dd_callbacks
 from dd_mutations import snapshot
 import test_event as ev
@@ -105,7 +109,6 @@ class Launch:
 
 
 def rollback_rejections(binary):
-    import live_registered as server
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = "export default {fetch(){return new Response('active');}}"
@@ -129,9 +132,112 @@ def rollback_rejections(binary):
         print("PASS missing, cross-worker and expired rollback rejected", flush=True)
 
 
+class Retired(Exception):
+    """Skip the normal graceful shutdown after a verified host failure."""
+
+
+def retire(binary,proc,victim):
+    children = set(server.children(proc))
+    assert str(victim) in proc.sql_workers and str(victim) in children
+    fd = os.pidfd_open(int(victim))
+    try:
+        assert os.path.samefile(f"/proc/{victim}/exe",binary)
+        assert str(victim) in server.children(proc)
+        signal.pidfd_send_signal(fd,signal.SIGKILL)
+    finally:
+        os.close(fd)
+    assert proc.wait(timeout=5) == 1, "unexpected host status"
+    assert proc.communicate(timeout=3) == (b"",b"Host: host failure\n")
+    assert not any(Path("/proc",pid).exists() for pid in children)
+
+
+def drain_loss(binary,source,bindings):
+    """Lose the active SQL worker while a replacement waits for drain."""
+    from concurrent.futures import ThreadPoolExecutor
+    from dd_dispatch import owners
+    from http.client import RemoteDisconnected
+    from test_dd import until
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root/"state/shard-00.db"
+        deploy = dict(name="fixture",source=source,assets=[],server_modules=[],
+                      config=dict(runtime="scriptw",public=True,bindings=bindings),temporary=False)
+        try:
+            with server.launch(binary,root) as (port,post,proc):
+                key = post("/v1/deploy",deploy)["deployment_id"]
+                assert ev.read(port,"put") == b"put"
+                with closing(sqlite3.connect(path,isolation_level=None)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    saved = snapshot(db,0)
+                    assert saved["state_floor"] == [(1,1,1)]
+                    with ev.request(port,"put"), ThreadPoolExecutor(1) as pool:
+                        until(lambda: owners(proc,path))
+                        victim, = owners(proc,path)
+                        change = pool.submit(post,"/v1/deploy",dict(deploy,source=source.replace("'first'","'second'")))
+                        assert select.select([proc.stdout],[],[],5)[0]
+                        assert proc.stdout.readline()==b"draining\n" and not change.done()
+                        assert owners(proc,path) == [victim]
+                        retire(binary,proc,victim)
+                        try:
+                            change.result(timeout=5)
+                        except (ConnectionResetError,RemoteDisconnected):
+                            pass
+                        else:
+                            raise AssertionError("unexpected deployment acknowledgement")
+                    db.execute("ROLLBACK")
+                    assert snapshot(db,0) == saved
+                raise Retired
+        except Retired:
+            pass
+        with server.launch(binary,root) as (port,_,proc):
+            assert ev.read(port,"version") == b"first"
+            assert ev.read(port,"get") == b"written"
+        with closing(sqlite3.connect(path)) as db:
+            assert snapshot(db,0) == saved
+        server.stock(root,key,{key:source})
+        print("PASS bound KV contention, worker death during deployment drain and original route on restart",flush=True)
+
+
+def lost_receipt(binary, source, bindings, result):
+    """Lose the HTTP reply and an idle SQL worker after a real commit."""
+    import time
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root/"state/shard-01.db"
+        try:
+            with server.launch(binary,root) as (port,post,proc):
+                key = post("/v1/deploy",dict(name="fixture",source=source,assets=[],server_modules=[],
+                           config=dict(runtime="scriptw",public=True,bindings=bindings),temporary=False))["deployment_id"]
+                assert ev.read(port,"put") == b"put"
+                start = time.time_ns()//1_000_000
+                with ev.request(port,"counter") as client:
+                    # Wait for a readable response and discard it. Receipt
+                    # loss is observed by the client, never inferred by DD.
+                    assert select.select([client],[],[],10)[0]
+                    assert client.recv(1,socket.MSG_PEEK) == b"H"
+                    client.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack("ii",1,0))
+                with closing(sqlite3.connect(path)) as db:
+                    saved = snapshot(db,start)
+                    assert saved["memory_commands"] == [(1,"fixture","M","20","once",result,1)]
+                    assert len(saved["memory_outbox"]) == 1
+                # No requests or artificial wakeups after worker death.
+                retire(binary,proc,min(proc.sql_workers))
+                raise Retired
+        except Retired:
+            pass
+        with server.launch(binary,root) as (port,_,proc):
+            assert ev.read(port,"counter") == b"11"
+            assert ev.read(port,"get") == b"written"
+        with closing(sqlite3.connect(path)) as db:
+            assert snapshot(db,start) == saved
+        server.stock(root,key,{key:source})
+        print("PASS deployed unread reply, reset, idle SQL death, pool retirement and cold retry",flush=True)
+
+
 def deployed(binary):
     """No barrier or alternate entry. Deploy through the authenticated server."""
-    import live_registered as server
     from dd_oracle import route
     import time
 
@@ -154,6 +260,8 @@ def deployed(binary):
     assert route(b"fixture",b"KV",b"hello") == 0 and route(b"fixture",b"M",b"20") == 1
     result = b'{"$dd":1,"o":[],"r":11}'
     changed = b'{"$dd":1,"o":[],"r":41}'
+    drain_loss(binary,source,bindings)
+    lost_receipt(binary,source,bindings,result)
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         paths = [root/"state"/f"shard-{i:02d}.db" for i in range(2)]
