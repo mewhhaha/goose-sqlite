@@ -118,6 +118,18 @@ fn main() {
     if db <= 0 { exit(3); return; }
     if mode == "owners" { ownership(db,path); return; }
     if mode == "read" { print(read_floor(db)); }
+    else if mode == "unlock" {
+        if read_floor(db) != -1 || sql_prepare(db,FLOOR) != -1 { abort("poisoned owner"); }
+        let fresh = dd_db_open(path);
+        if fresh <= 0 || fresh == db { abort("reopen"); }
+        print(read_floor(fresh));
+        dd_db_close(fresh);
+    }
+    else if mode == "batch" { batch_read(db); }
+    else if mode == "contended" {
+        pause();
+        print(read_floor(db));
+    }
     else if mode == "meta" { meta(db); }
     else if mode == "frames" {
         query(db,"PRAGMA journal_mode=WAL");
@@ -177,4 +189,32 @@ fn meta(db: i64) {
         print(if rc == 1 { sql_number(t,0) } else { 0 });
         sql_finish(t);
     }
+}
+
+fn batch_read(db: i64) {
+    var batch: u8[>..] = [];
+    var out: u8[>..] = [];
+    var params = SqlParams {};
+    kv_batch_end(batch);
+    let sql = "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?";
+    kv_params(params,"w","b","a\0b");
+    sql_batch_add(batch,sql,params);
+    kv_params(params,"w","b","missing");
+    sql_batch_add(batch,sql,params);
+    kv_batch_end(batch);
+    if !db_batch(db,false,batch[..],out) { abort("batch"); }
+    var rows = SqlResult {};
+    var pos: i64 = 0;
+    for n in [1,1,0,1] {
+        if !sql_batch_next(out[..],pos,rows) || rows.col_count != 1 || rows.row_count != n {
+            abort("batch framing");
+        }
+    }
+    if pos != out.len { abort("trailing data"); }
+    write_stdout(out[..]);
+    out.clear();
+    if db_batch(db,false,batch[..batch.len-1],out) { abort("truncated batch"); }
+    out.clear();
+    if !db_batch(db,false,batch[..],out) { abort("failed batch left loan"); }
+    write_stdout(out[..]);
 }

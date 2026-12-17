@@ -128,6 +128,7 @@ fn close(db: i64) {
     pool[i].stmt = 0;
     pool[i].db = 0;
     let _ = pager_linux::end_read(pool[i].reader);
+    pool[i] = Connection {};
 }
 
 fn parameter_slot(stmt: i64, index: i64) -> i64 {
@@ -165,16 +166,27 @@ fn memory_version(c: Connection&, db: sqlite::Database) -> i64 {
 
 fn read(c: Connection&) -> i64 {
     var wait = pager_linux::BusyWait {};
+    var image: u8[>..] = [];
+    var log: u8[>..] = [];
     loop {
         if !pager_linux::index_header(c.reader.region,c.reader.header[..]) { return -1; }
         let pin = pager_linux::pin_slot(c.reader,true);
-        if pin == pager_linux::Pin.Pinned { break; }
-        if pin != pager_linux::Pin.Busy { return -1; }
+        if pin == pager_linux::Pin.Pinned {
+            c.reader.pinned = true;
+            let status = pager_linux::copy_pinned(c.reader,image,log,false);
+            if status == pager_linux::Snapshot.Ready { break; }
+            if status == pager_linux::Snapshot.UnlockFailed {
+                close(c.db);
+                return -1;
+            }
+            if status != pager_linux::Snapshot.Busy { return -1; }
+            if !pager_linux::release_pin(c.reader) {
+                close(c.db);
+                return -1;
+            }
+        } else if pin != pager_linux::Pin.Busy { return -1; }
         if !pager_linux::busy_delay(wait) { return -2; }
     }
-    c.reader.pinned = true;
-    var image: u8[>..] = [];
-    if !pager_linux::read_snapshot(c.reader,image) { return -1; }
     let db, err = sqlite::parse_header(image[..],true);
     if err.len != 0 || !sqlite::shard_layout(db) { return -1; }
     if c.plan == Plan.MemoryVersion { return memory_version(c,db); }

@@ -172,7 +172,7 @@ def guest(src, app):
     floor = storage[storage.index("    var floor_v: i64 = 0;"):]
     floor = floor[:floor.index("    sqlp_reset(p);",floor.index("if sql_query("))]
     helpers = "".join(re.search(r"^fn "+fn+r"\(.*?^}",storage,re.M|re.S)[0]+"\n"
-                      for fn in ["kv_params","memory_version"])
+                      for fn in ["kv_params","memory_version","sql_batch_add","kv_batch_end"])
     (app/"dd_floor.goose").write_text(
         "import std;\nimport sqlite.host;\nimport dd_common;\n"+codec+helpers+
         "fn read_floor(db: i64) -> i64 {\n"+floor+

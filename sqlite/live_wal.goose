@@ -198,8 +198,20 @@ fn read_snapshot(r: const WalReader&, out: u8[>..]&) -> bool {
 
 // A writer retains its shared checkpoint guard through publication.
 fn read_pinned(r: const WalReader&, out: u8[>..]&, log: u8[>..]&, guarded: bool) -> bool {
-    if !r.pinned || log.len != 0 || out.len != 0 || r.slot < 0 || r.slot > 4 { return false; }
-    if !guarded && r.slot != 0 && linux::lock_shared(r.shm, WAL_CKPT, 1) != 0 { return false; }
+    return copy_pinned(r,out,log,guarded) == Snapshot.Ready;
+}
+
+enum Snapshot { Ready, Busy, Refused, UnlockFailed }
+
+// Busy is possible only before either output is touched. A persistent
+// connection must drop its reader mark before waiting on the checkpointer.
+fn copy_pinned(r: const WalReader&, out: u8[>..]&, log: u8[>..]&, guarded: bool) -> Snapshot {
+    if !r.pinned || log.len != 0 || out.len != 0 || r.slot < 0 || r.slot > 4 { return Snapshot.Refused; }
+    if !guarded && r.slot != 0 {
+        let lock = linux::lock_shared(r.shm,WAL_CKPT,1);
+        if linux::lock_busy(lock) { return Snapshot.Busy; }
+        if lock != 0 { return Snapshot.Refused; }
+    }
     var info = linux::FileStat {};
     var base: u8[>..] = [];
     var copied = false;
@@ -208,17 +220,17 @@ fn read_pinned(r: const WalReader&, out: u8[>..]&, log: u8[>..]&, guarded: bool)
         let n, rc = linux::read_at(r.db, 0, base[..]);
         copied = n == base.len && rc == 0;
     }
-    if !guarded && r.slot != 0 && linux::unlock(r.shm, WAL_CKPT, 1) != 0 { return false; }
-    if !copied { return false; }
+    if !guarded && r.slot != 0 && linux::unlock(r.shm, WAL_CKPT, 1) != 0 { return Snapshot.UnlockFailed; }
+    if !copied { return Snapshot.Refused; }
     let h = r.header[..];
     if r.slot == 0 {
         // The live index and salts can already belong to a newer commit.
         // Only the SHARED byte protecting this database version matters.
         let db, err = sqlite::parse_header(base[..], true);
         let pages: i64 = binary::u32le(h,20);
-        if err.len != 0 || db.page_size != 4096 || (pages != 0 && pages != db.pages) { return false; }
+        if err.len != 0 || db.page_size != 4096 || (pages != 0 && pages != db.pages) { return Snapshot.Refused; }
         out.append(base[..]);
-        return true;
+        return Snapshot.Ready;
     }
     let mx: i64 = binary::u32le(h, 16);
     log.resize(32+mx*4120, 0);
@@ -227,13 +239,13 @@ fn read_pinned(r: const WalReader&, out: u8[>..]&, log: u8[>..]&, guarded: bool)
     if rc != 0 || n != log.len || h[32..40] != log[16..24] || h[13] != (log[3] & 1)
         || binary::u32le(h, 20) != binary::u32be(log[..], checksum-12)
         || binary::u32le(h, 24) != binary::u32be(log[..], checksum)
-        || binary::u32le(h, 28) != binary::u32be(log[..], checksum+4) { return false; }
+        || binary::u32le(h, 28) != binary::u32be(log[..], checksum+4) { return Snapshot.Refused; }
     var end = sqlite::WalBoundary {};
     var snapshot: u8[>..] = [];
     if sqlite::wal_snapshot(base[..], log[..], snapshot, end, false, true).len != 0
-        || end.width != 4096 || end.frames != mx || end.commit != mx { return false; }
+        || end.width != 4096 || end.frames != mx || end.commit != mx { return Snapshot.Refused; }
     out.append(snapshot[..]);
-    return true;
+    return Snapshot.Ready;
 }
 
 fn separate_files(a: const linux::File&, b: const linux::File&) -> bool {

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-sql": ("dd_sql", {"TestOwner": "link frames cold owners capacity pin busy reject bindings"}),
+    "dd-sql": ("dd_sql", {"TestOwner": "link frames cold owners capacity pin busy reject bindings batch checkpoint unlock_fault"}),
     "wal-growth": ("wal_growth", {
         "TestGrowthWrite": "table index first interrupt",
         "TestResize": "stock_table stock_index goose_table goose_index kill faults short missing",

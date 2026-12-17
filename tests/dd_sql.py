@@ -4,6 +4,7 @@ from pathlib import Path
 import select
 import sqlite3
 import subprocess
+import struct
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -28,8 +29,8 @@ class TestOwner(Fixture):
         self.assertEqual(p.stderr.readline(),b"ready\n")
 
     @contextmanager
-    def paused(self,mode):
-        with subprocess.Popen([*CMD,mode,self.path.name],cwd=self.path.parent,
+    def paused(self,mode,prefix=()):
+        with subprocess.Popen([*prefix,*CMD,mode,self.path.name],cwd=self.path.parent,
                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
             try:
                 self.ready(p)
@@ -113,29 +114,67 @@ class TestOwner(Fixture):
         self.run_guest("read",b"31\n")
         state(self.db)
 
-    def test_busy(self):
-        # Use a separate process. Closing another SHM descriptor here would
-        # drop stock SQLite's process-wide POSIX locks.
+    @contextmanager
+    def hold(self,start,length):
+        # Closing another SHM descriptor here would drop stock's POSIX locks.
         lock = """import sys,fcntl
 with open(sys.argv[1],"r+b") as f:
-    fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB,5,123)
+    fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB,int(sys.argv[3]),int(sys.argv[2]))
     print("ready",file=sys.stderr,flush=True)
     sys.stdin.readline()
 """
+        with subprocess.Popen([sys.executable,"-c",lock,self.shm,str(start),str(length)],
+                              stdin=subprocess.PIPE,stderr=subprocess.PIPE) as locker:
+            try:
+                self.ready(locker)
+                yield
+            finally:
+                locker.communicate(b"go\n",timeout=5)
+
+    def test_busy(self):
         with self.paused("retry") as p:
-            with subprocess.Popen([sys.executable,"-c",lock,self.shm],stdin=subprocess.PIPE,
-                                  stderr=subprocess.PIPE) as locker:
-                try:
-                    self.ready(locker)
-                    start = time.monotonic()
-                    p.stdin.write(b"go\n")
-                    p.stdin.flush()
-                    self.ready(p)
-                    self.assertGreaterEqual(time.monotonic()-start,4.1)
-                finally:
-                    locker.communicate(b"go\n",timeout=5)
+            with self.hold(123,5):
+                start = time.monotonic()
+                p.stdin.write(b"go\n")
+                p.stdin.flush()
+                self.ready(p)
+                self.assertGreaterEqual(time.monotonic()-start,4.1)
             self.resume(p,b"-2\n4\n")
         self.assertEqual(state(self.db),self.old)
+
+    def test_checkpoint(self):
+        trace = self.ref.root/"checkpoint.log"
+        prefix = ["strace","-qq","-e","trace=fcntl","-o",trace]
+        with self.paused("contended",prefix) as p:
+            with self.hold(121,1):
+                p.stdin.write(b"go\n")
+                p.stdin.flush()
+                deadline = time.monotonic()+3
+                while True:
+                    lines = trace.read_text().splitlines()
+                    busy = [i for i,line in enumerate(lines) if "l_start=121," in line and "EAGAIN" in line]
+                    if len(busy) >= 2:
+                        break
+                    self.assertLess(time.monotonic(),deadline,lines[-5:])
+                    time.sleep(.005)
+                between = lines[busy[0]+1:busy[1]]
+                self.assertTrue(any("F_UNLCK" in line and any(f"l_start={slot}," in line for slot in range(124,128))
+                                    for line in between),between)
+                self.db.execute("UPDATE state_floor SET version=402")
+            self.resume(p,b"402\n")
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        state(self.db)
+
+    def test_batch(self):
+        sql = "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?"
+        self.db.execute("INSERT INTO memory_meta VALUES('w','b',?,3,1)",("a\0b",))
+        expected = bytearray()
+        for query,values in [(FLOOR,()),(sql,("w","b","a\0b")),(sql,("w","b","missing")),(FLOOR,())]:
+            frame = dd_oracle.result(self.db.execute(query,values).fetchall(),1)
+            expected.extend(struct.pack("<I",len(frame))+frame)
+        before = state(self.db)
+        self.run_guest("batch",bytes(expected)*2)
+        self.assertEqual(state(self.db),before)
 
     def test_reject(self):
         for name in ["absent.db","../"+self.path.name,str(self.path),"a"*248]:
@@ -162,3 +201,21 @@ with open(sys.argv[1],"r+b") as f:
         before = state(self.db)
         self.run_guest("meta",bytes(expected))
         self.assertEqual(state(self.db),before)
+
+    def test_unlock_fault(self):
+        trace = self.ref.root/"locks.log"
+        cmd = ["strace","-qq","-e","trace=fcntl","-o",trace]
+        def trace_read(mode,extra):
+            p = subprocess.run([*cmd,*extra,*CMD,mode,self.path.name],cwd=self.path.parent,
+                               capture_output=True,timeout=10)
+            self.assertEqual((p.returncode,p.stdout,p.stderr),(0,b"4\n",b""))
+            return trace.read_text().splitlines()
+
+        lines = trace_read("read",[])
+        unlocks = [i for i,line in enumerate(lines,1) if "l_start=121," in line and "F_UNLCK" in line]
+        self.assertEqual(len(unlocks),2)
+        # Fail the query's checkpoint unlock after the open pragmas succeeded.
+        fault = trace_read("unlock",["-e",f"inject=fcntl:error=EIO:when={unlocks[-1]}"])
+        self.assertIn("INJECTED",fault[unlocks[-1]-1])
+        self.assertIn("l_start=121,",fault[unlocks[-1]-1])
+        self.assertEqual(state(self.db),self.old)
