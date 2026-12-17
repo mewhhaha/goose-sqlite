@@ -15,10 +15,17 @@ A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DDâ
 The [runtime target](RUNTIME.md) is to beat stock SQLite on matched
 storage operations and stock native DD on real requests. The
 [paired results](RUNTIME_RESULTS.md) keep each stock win visible.
-Current release Goose won warm KV lists at 0, 1 and 33 frames
+At `21bf9ab`, release Goose won warm KV lists at 0, 1 and 33 frames
 and both cold and warm Scriptw points. Stock won cold KV lists,
 default JS snapshots, the bound KV upsert and TRUNCATE. The
 short-cell experiment remains outside ordinary builds.
+
+[The writer at `89e67aa`](WRITE_RUNTIME.md) cut isolated release KV
+latency from 3.76 to **2.09 ms** at p50 and from 4.31 to **2.42 ms**
+at p95. Stock SQLite still led at 0.70 and 1.40 ms. Pinned-WAL
+single-write tails and TRUNCATE did not improve consistently.
+These storage timings include a durable commit and a separate
+revision read through the reply. HTTP timings are measured separately.
 
 ## DD read measurements
 

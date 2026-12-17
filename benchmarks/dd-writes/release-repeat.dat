@@ -1,0 +1,1106 @@
+WRITES release f50450150edfb2234c949915edc8574c67a216f4aec940ddb251550dcff77163 11509f0f252287d90b4576451e0f4eed2ca668656bdb42957d3d651bf7e2773c b572fe86313816c28506d0fecbfac7f0c5d73264df4e23db0564a504664bbfa2 d3fe3c9ae987e3807633c7f556b4b4c2a6a64cf5d78ad22c48cf10526b3a359c ba7c6ff89f06a7de960ccdddf1b60fdd3b64624fc7c2693232eb1bb2a89777c3 42d79b39e76cd45d970caea769defe83660a3a6df5a238227556ed66ccd9899b 7e9d632c759397f67a3665cfcb4e5f65b9b02a02208fdb20c4e5a7d51332aba8
+wall one fresh 0 one stock 0 2 1364819 387885 24748
+wall one fresh 0 one before 0 3 4429319 3749301 4624
+wall one fresh 0 one candidate 0 3 2251339 1661120 4628
+wall one fresh 0 checkpoint stock 2 0 1030176 223921 24748
+wall one fresh 0 checkpoint before 3 0 2207935 1175048 4624
+wall one fresh 0 checkpoint candidate 3 0 2036297 1054332 4628
+wall one fresh 1 one stock 0 2 563265 168520 24748
+wall one fresh 1 one candidate 0 3 1842656 1361476 5460
+wall one fresh 1 one before 0 3 4207235 3650716 5520
+wall one fresh 1 checkpoint stock 2 0 602865 151153 24748
+wall one fresh 1 checkpoint candidate 3 0 1637858 964178 5460
+wall one fresh 1 checkpoint before 3 0 2063257 1290160 5520
+wall one fresh 2 one before 0 3 3621827 3074954 5520
+wall one fresh 2 one stock 0 2 623987 183211 24748
+wall one fresh 2 one candidate 0 3 1870207 1385310 5460
+wall one fresh 2 checkpoint before 3 0 1586221 987352 5520
+wall one fresh 2 checkpoint stock 2 0 547813 99287 24748
+wall one fresh 2 checkpoint candidate 3 0 1567643 927785 5460
+wall one fresh 3 one before 0 3 3537579 3031753 5520
+wall one fresh 3 one candidate 0 3 1859321 1345821 5460
+wall one fresh 3 one stock 0 2 1117708 562343 24752
+wall one fresh 3 checkpoint before 3 0 1689326 954155 5520
+wall one fresh 3 checkpoint candidate 3 0 1603757 1033522 5460
+wall one fresh 3 checkpoint stock 2 0 509935 134840 24752
+wall one fresh 4 one candidate 0 3 1814194 1336650 5460
+wall one fresh 4 one stock 0 2 748663 169141 24752
+wall one fresh 4 one before 0 3 3761567 3133150 5520
+wall one fresh 4 checkpoint candidate 3 0 1661784 944269 5460
+wall one fresh 4 checkpoint stock 2 0 471348 124063 24752
+wall one fresh 4 checkpoint before 3 0 1619261 925663 5520
+wall one fresh 5 one candidate 0 3 1902907 1371090 5460
+wall one fresh 5 one before 0 3 3566333 3022808 5520
+wall one fresh 5 one stock 0 2 678889 184052 24752
+wall one fresh 5 checkpoint candidate 3 0 1706252 952660 5460
+wall one fresh 5 checkpoint before 3 0 1589896 929899 5520
+wall one fresh 5 checkpoint stock 2 0 499800 128609 24752
+wall one fresh 6 one candidate 0 3 1900212 1419311 5460
+wall one fresh 6 one before 0 3 3906303 3306109 5520
+wall one fresh 6 one stock 0 2 708424 184614 24752
+wall one fresh 6 checkpoint candidate 3 0 1645570 989384 5460
+wall one fresh 6 checkpoint before 3 0 1623327 908706 5520
+wall one fresh 6 checkpoint stock 2 0 482454 128169 24752
+wall one fresh 7 one candidate 0 3 1785831 1344992 5460
+wall one fresh 7 one stock 0 2 598669 170104 24752
+wall one fresh 7 one before 0 3 3577340 3115284 5520
+wall one fresh 7 checkpoint candidate 3 0 1800102 965540 5460
+wall one fresh 7 checkpoint stock 2 0 502183 132567 24752
+wall one fresh 7 checkpoint before 3 0 2345461 1275731 5520
+wall one fresh 8 one before 0 3 3973954 3393348 5520
+wall one fresh 8 one candidate 0 3 2028144 1541441 5460
+wall one fresh 8 one stock 0 2 644928 203251 24752
+wall one fresh 8 checkpoint before 3 0 1494854 917831 5520
+wall one fresh 8 checkpoint candidate 3 0 1601734 966731 5460
+wall one fresh 8 checkpoint stock 2 0 488032 126568 24752
+wall one fresh 9 one before 0 3 3891271 3391693 5520
+wall one fresh 9 one stock 0 2 665689 167698 24752
+wall one fresh 9 one candidate 0 3 4873069 3876823 5460
+wall one fresh 9 checkpoint before 3 0 4035638 2511748 5520
+wall one fresh 9 checkpoint stock 2 0 3054395 1304523 24752
+wall one fresh 9 checkpoint candidate 3 0 3301245 2290644 5460
+wall one fresh 10 one stock 0 2 3118461 1708340 24752
+wall one fresh 10 one candidate 0 3 5489980 4564608 5460
+wall one fresh 10 one before 0 3 15823212 12348830 5520
+wall one fresh 10 checkpoint stock 2 0 6671995 5195774 24752
+wall one fresh 10 checkpoint candidate 3 0 6828761 5145433 5460
+wall one fresh 10 checkpoint before 3 0 17089221 8700796 5520
+wall one fresh 11 one stock 0 2 4648718 3170688 24752
+wall one fresh 11 one before 0 3 5835329 5030861 5520
+wall one fresh 11 one candidate 0 3 4784501 4195223 5460
+wall one fresh 11 checkpoint stock 2 0 927662 433292 24752
+wall one fresh 11 checkpoint before 3 0 1997989 1215440 5520
+wall one fresh 11 checkpoint candidate 3 0 3025221 1410166 5460
+wall one fresh 12 one candidate 0 3 2123267 1482845 5460
+wall one fresh 12 one before 0 3 4016499 3444833 5520
+wall one fresh 12 one stock 0 2 686411 230192 24752
+wall one fresh 12 checkpoint candidate 3 0 1681353 1025430 5460
+wall one fresh 12 checkpoint before 3 0 1929346 1074960 5520
+wall one fresh 12 checkpoint stock 2 0 575153 148619 24752
+wall one fresh 13 one before 0 3 3723609 3109665 5520
+wall one fresh 13 one candidate 0 3 1863066 1394847 5460
+wall one fresh 13 one stock 0 2 817016 223330 24752
+wall one fresh 13 checkpoint before 3 0 1834573 1099487 5520
+wall one fresh 13 checkpoint candidate 3 0 1694363 944197 5460
+wall one fresh 13 checkpoint stock 2 0 545719 151585 24752
+wall one fresh 14 one candidate 0 3 1864268 1377219 5460
+wall one fresh 14 one stock 0 2 614352 188951 24752
+wall one fresh 14 one before 0 3 3870019 3212470 5520
+wall one fresh 14 checkpoint candidate 3 0 1830849 965570 5460
+wall one fresh 14 checkpoint stock 2 0 611427 161659 24752
+wall one fresh 14 checkpoint before 3 0 1786793 1012441 5520
+wall one fresh 15 one stock 0 2 716235 211322 24752
+wall one fresh 15 one candidate 0 3 1921845 1387016 5460
+wall one fresh 15 one before 0 3 3584501 3034925 5520
+wall one fresh 15 checkpoint stock 2 0 576926 156820 24752
+wall one fresh 15 checkpoint candidate 3 0 1573762 961664 5460
+wall one fresh 15 checkpoint before 3 0 1657548 1019451 5520
+wall one fresh 16 one before 0 3 3774585 3253189 5520
+wall one fresh 16 one stock 0 2 800241 195860 24752
+wall one fresh 16 one candidate 0 3 2404489 1457789 5460
+wall one fresh 16 checkpoint before 3 0 1770648 1000705 5520
+wall one fresh 16 checkpoint stock 2 0 616956 166927 24752
+wall one fresh 16 checkpoint candidate 3 0 1622315 946331 5460
+wall one fresh 17 one stock 0 2 571317 180306 24752
+wall one fresh 17 one before 0 3 3664631 3091399 5520
+wall one fresh 17 one candidate 0 3 2144840 1446432 5460
+wall one fresh 17 checkpoint stock 2 0 666942 228820 24752
+wall one fresh 17 checkpoint before 3 0 1587643 947374 5520
+wall one fresh 17 checkpoint candidate 3 0 1683016 949237 5460
+wall one fresh 18 one stock 0 2 675013 192053 24752
+wall one fresh 18 one before 0 3 3916279 3197845 5520
+wall one fresh 18 one candidate 0 3 1879692 1391179 5460
+wall one fresh 18 checkpoint stock 2 0 533541 162451 24752
+wall one fresh 18 checkpoint before 3 0 2223918 1313356 5520
+wall one fresh 18 checkpoint candidate 3 0 1823908 938719 5460
+wall one fresh 19 one before 0 3 3940084 3336685 5520
+wall one fresh 19 one stock 0 2 801884 242898 24752
+wall one fresh 19 one candidate 0 3 2008215 1496506 5460
+wall one fresh 19 checkpoint before 3 0 1954184 1039669 5520
+wall one fresh 19 checkpoint stock 2 0 483145 156722 24752
+wall one fresh 19 checkpoint candidate 3 0 1735565 1032981 5460
+wall one fresh 20 one stock 0 2 725890 285022 24752
+wall one fresh 20 one candidate 0 3 2053702 1501503 5460
+wall one fresh 20 one before 0 3 3894466 3210294 5520
+wall one fresh 20 checkpoint stock 2 0 513441 149029 24752
+wall one fresh 20 checkpoint candidate 3 0 1644429 923277 5460
+wall one fresh 20 checkpoint before 3 0 1673632 1047458 5520
+wall one fresh 21 one candidate 0 3 1995955 1354138 5460
+wall one fresh 21 one stock 0 2 786821 253054 24752
+wall one fresh 21 one before 0 3 3709348 3130366 5520
+wall one fresh 21 checkpoint candidate 3 0 1546402 927465 5460
+wall one fresh 21 checkpoint stock 2 0 506991 140436 24752
+wall one fresh 21 checkpoint before 3 0 1580422 980903 5520
+wall one fresh 22 one before 0 3 3518131 3006104 5520
+wall one fresh 22 one candidate 0 3 2261285 1391632 5460
+wall one fresh 22 one stock 0 2 624196 208158 24752
+wall one fresh 22 checkpoint before 3 0 1748855 1089563 5520
+wall one fresh 22 checkpoint candidate 3 0 1467963 944940 5460
+wall one fresh 22 checkpoint stock 2 0 502013 145206 24752
+wall one fresh 23 one candidate 0 3 1994043 1470198 5460
+wall one fresh 23 one before 0 3 3837170 3336189 5520
+wall one fresh 23 one stock 0 2 667111 174258 24752
+wall one fresh 23 checkpoint candidate 3 0 1504629 935394 5460
+wall one fresh 23 checkpoint before 3 0 1549076 932101 5520
+wall one fresh 23 checkpoint stock 2 0 479240 129132 24752
+wall one repeat 0 one stock 0 2 1276717 532999 24744
+wall one repeat 0 one before 0 3 4381657 3589136 4688
+wall one repeat 0 one candidate 0 3 2449917 1857810 4692
+wall one repeat 1 one stock 2 4 428302 159978 24744
+wall one repeat 1 one candidate 3 6 1839932 1512028 5268
+wall one repeat 1 one before 3 6 2749076 2404722 5264
+wall one repeat 2 one before 6 9 2603808 2292897 5264
+wall one repeat 2 one stock 4 6 420791 178573 24744
+wall one repeat 2 one candidate 6 9 1739631 1361337 5268
+wall one repeat 3 one before 9 12 2634835 2286767 5264
+wall one repeat 3 one candidate 9 12 1778029 1421274 5268
+wall one repeat 3 one stock 6 8 466781 187919 24744
+wall one repeat 4 one candidate 12 15 1794874 1447204 5268
+wall one repeat 4 one stock 8 10 763376 516634 24748
+wall one repeat 4 one before 12 15 2847575 2456827 5264
+wall one repeat 5 one candidate 15 18 1796867 1447053 5268
+wall one repeat 5 one before 15 18 2905210 2456679 5392
+wall one repeat 5 one stock 10 12 441613 200957 24748
+wall one repeat 6 one candidate 18 21 1865851 1460232 5332
+wall one repeat 6 one before 18 21 2686052 2358415 5392
+wall one repeat 6 one stock 12 14 444407 171856 24748
+wall one repeat 7 one candidate 21 24 1927634 1579390 5332
+wall one repeat 7 one stock 14 16 399038 153107 24748
+wall one repeat 7 one before 21 24 2693072 2356871 5392
+wall one repeat 8 one before 24 27 2621515 2328429 5392
+wall one repeat 8 one candidate 24 27 1980513 1614111 5332
+wall one repeat 8 one stock 16 18 466821 178655 24748
+wall one repeat 9 one before 27 30 2935076 2617808 5392
+wall one repeat 9 one stock 18 20 428092 161109 24748
+wall one repeat 9 one candidate 27 30 2103007 1539410 5332
+wall one repeat 10 one stock 20 22 416415 163122 24748
+wall one repeat 10 one candidate 30 33 1875415 1576514 5332
+wall one repeat 10 one before 30 33 2960985 2601793 5392
+wall one repeat 11 one stock 22 24 427381 170463 24748
+wall one repeat 11 one before 33 36 2947614 2560863 5392
+wall one repeat 11 one candidate 33 36 2007493 1654730 5332
+wall one repeat 12 one candidate 36 39 1901775 1573432 5332
+wall one repeat 12 one before 36 39 3136908 2683574 5392
+wall one repeat 12 one stock 24 26 467522 187256 24748
+wall one repeat 13 one before 39 42 2942016 2579121 5392
+wall one repeat 13 one candidate 39 42 1960613 1642912 5332
+wall one repeat 13 one stock 26 28 404567 165996 24748
+wall one repeat 14 one candidate 42 45 1993562 1712198 5332
+wall one repeat 14 one stock 28 30 491728 177912 24748
+wall one repeat 14 one before 42 45 3358001 3002938 5392
+wall one repeat 15 one stock 30 32 425198 177604 24748
+wall one repeat 15 one candidate 45 48 2002966 1713077 5332
+wall one repeat 15 one before 45 48 3294165 2937971 5392
+wall one repeat 16 one before 48 51 3561727 3215002 5392
+wall one repeat 16 one stock 32 34 473380 197282 24748
+wall one repeat 16 one candidate 48 51 2124730 1698345 5332
+wall one repeat 17 one stock 34 36 464377 190593 24748
+wall one repeat 17 one before 51 54 3126322 2804085 5392
+wall one repeat 17 one candidate 51 54 2056917 1698986 5332
+wall one repeat 18 one stock 36 38 418127 167329 24748
+wall one repeat 18 one before 54 57 3051691 2721320 5392
+wall one repeat 18 one candidate 54 57 2141174 1758184 5332
+wall one repeat 19 one before 57 60 3215627 2893816 5392
+wall one repeat 19 one stock 38 40 475073 196272 24748
+wall one repeat 19 one candidate 57 60 2147193 1787967 5332
+wall one repeat 20 one stock 40 42 406911 149771 24748
+wall one repeat 20 one candidate 60 63 2267614 1875086 5332
+wall one repeat 20 one before 60 63 3095556 2760817 5392
+wall one repeat 21 one candidate 63 66 2200433 1805094 5332
+wall one repeat 21 one stock 42 44 413501 170242 24748
+wall one repeat 21 one before 63 66 3082827 2771635 5392
+wall one repeat 22 one before 66 69 3124069 2763592 5392
+wall one repeat 22 one candidate 66 69 2281194 1929697 5332
+wall one repeat 22 one stock 44 46 475174 164464 24748
+wall one repeat 23 one candidate 69 72 2411199 1883778 5332
+wall one repeat 23 one before 69 72 3172181 2834679 5392
+wall one repeat 23 one stock 46 48 389905 150833 24748
+wall one pinned 0 one stock 33 35 775233 365503 24768
+wall one pinned 0 one before 33 36 3113338 2744955 4880
+wall one pinned 0 one candidate 33 36 2405630 2020381 4820
+wall one pinned 1 one stock 35 37 465129 156471 24768
+wall one pinned 1 one candidate 36 39 1993412 1650705 5204
+wall one pinned 1 one before 36 39 2758721 2469388 5200
+wall one pinned 2 one before 39 42 2726673 2415077 5200
+wall one pinned 2 one stock 37 39 472740 141760 24768
+wall one pinned 2 one candidate 39 42 1959701 1643473 5204
+wall one pinned 3 one before 42 45 3036238 2716474 5200
+wall one pinned 3 one candidate 42 45 2173312 1771875 5204
+wall one pinned 3 one stock 39 41 563476 147268 24768
+wall one pinned 4 one candidate 45 48 2338810 2018840 5204
+wall one pinned 4 one stock 41 43 808224 472050 24772
+wall one pinned 4 one before 45 48 2875847 2549978 5200
+wall one pinned 5 one candidate 48 51 2133021 1855469 5204
+wall one pinned 5 one before 48 51 2807434 2503027 5200
+wall one pinned 5 one stock 43 45 473752 169211 24772
+wall one pinned 6 one candidate 51 54 2201104 1847145 5204
+wall one pinned 6 one before 51 54 2909127 2560422 5200
+wall one pinned 6 one stock 45 47 480441 168570 24772
+wall one pinned 7 one candidate 54 57 2118640 1756001 5204
+wall one pinned 7 one stock 47 49 416475 120027 24772
+wall one pinned 7 one before 54 57 3200565 2830093 5200
+wall one pinned 8 one before 57 60 2892171 2588443 5200
+wall one pinned 8 one candidate 57 60 2165370 1765475 5204
+wall one pinned 8 one stock 49 51 438228 139687 24772
+wall one pinned 9 one before 60 63 2903338 2630827 5200
+wall one pinned 9 one stock 51 53 467792 128459 24772
+wall one pinned 9 one candidate 60 63 2476898 2157325 5204
+wall one pinned 10 one stock 53 55 427862 129562 24772
+wall one pinned 10 one candidate 63 66 2249045 1944749 5204
+wall one pinned 10 one before 63 66 2952152 2667762 5200
+wall one pinned 11 one stock 55 57 453291 144623 24772
+wall one pinned 11 one before 66 69 2983178 2676615 5200
+wall one pinned 11 one candidate 66 69 2379692 2035676 5204
+wall one pinned 12 one candidate 69 72 2373112 2040893 5204
+wall one pinned 12 one before 69 72 3088256 2777004 5200
+wall one pinned 12 one stock 57 59 522734 125756 24772
+wall one pinned 13 one before 72 75 3084550 2786547 5200
+wall one pinned 13 one candidate 72 75 4355468 3951492 5204
+wall one pinned 13 one stock 59 61 1636276 232594 24772
+wall one pinned 14 one candidate 75 78 2569136 2169783 5204
+wall one pinned 14 one stock 61 63 547792 161497 24772
+wall one pinned 14 one before 75 78 3369238 3052772 5200
+wall one pinned 15 one stock 63 65 530046 145475 24772
+wall one pinned 15 one candidate 78 81 4562978 4190566 5204
+wall one pinned 15 one before 78 81 3301195 2912895 5200
+wall one pinned 16 one before 81 84 3171891 2833006 5200
+wall one pinned 16 one stock 65 67 538529 209912 24772
+wall one pinned 16 one candidate 81 84 2687414 2367457 5204
+wall one pinned 17 one stock 67 69 461583 158164 24772
+wall one pinned 17 one before 84 87 3567635 3305555 5200
+wall one pinned 17 one candidate 84 87 2375896 2056027 5204
+wall one pinned 18 one stock 69 71 485689 193536 24772
+wall one pinned 18 one before 87 90 3588636 3233671 5200
+wall one pinned 18 one candidate 87 90 2615997 2029455 5204
+wall one pinned 19 one before 90 93 3475147 3063938 5200
+wall one pinned 19 one stock 71 73 594963 208368 24772
+wall one pinned 19 one candidate 90 93 3078451 2679018 5204
+wall one pinned 20 one stock 73 75 555363 158916 24772
+wall one pinned 20 one candidate 93 96 2616748 2183905 5204
+wall one pinned 20 one before 93 96 3703879 3302693 5200
+wall one pinned 21 one candidate 96 99 2560383 2157445 5204
+wall one pinned 21 one stock 75 77 454021 160709 24772
+wall one pinned 21 one before 96 99 3405111 3103757 5200
+wall one pinned 22 one before 99 102 3401456 3136947 5200
+wall one pinned 22 one candidate 99 102 2549397 2160440 5204
+wall one pinned 22 one stock 77 79 429484 149312 24772
+wall one pinned 23 one candidate 102 105 2446052 2128101 5204
+wall one pinned 23 one before 102 105 3660194 3369130 5200
+wall one pinned 23 one stock 79 81 422775 153337 24772
+wall nearby fresh 0 nearby stock 0 2 4157741 2703714 24736
+wall nearby fresh 0 nearby before 0 5 5022689 4305516 7024
+wall nearby fresh 0 nearby candidate 0 5 3448526 2667451 7032
+wall nearby fresh 0 checkpoint stock 2 0 1109776 275228 24736
+wall nearby fresh 0 checkpoint before 5 0 2224770 1122932 7024
+wall nearby fresh 0 checkpoint candidate 5 0 2284129 1232265 7032
+wall nearby fresh 1 nearby stock 0 2 1446872 803281 24744
+wall nearby fresh 1 nearby candidate 0 4 3120925 2404844 7544
+wall nearby fresh 1 nearby before 0 4 4455999 4007545 7472
+wall nearby fresh 1 checkpoint stock 2 0 689085 193646 24744
+wall nearby fresh 1 checkpoint candidate 4 0 1594503 978520 7544
+wall nearby fresh 1 checkpoint before 4 0 1578629 1029442 7472
+wall nearby fresh 2 nearby before 0 4 4165413 3672799 7472
+wall nearby fresh 2 nearby stock 0 2 967152 321446 24744
+wall nearby fresh 2 nearby candidate 0 4 2888917 2177464 7544
+wall nearby fresh 2 checkpoint before 4 0 1617919 971326 7472
+wall nearby fresh 2 checkpoint stock 2 0 643516 172387 24744
+wall nearby fresh 2 checkpoint candidate 4 0 1926132 981663 7544
+wall nearby fresh 3 nearby before 0 4 4605433 3938524 7472
+wall nearby fresh 3 nearby candidate 0 4 3026123 2325206 7544
+wall nearby fresh 3 nearby stock 0 2 830466 237452 24744
+wall nearby fresh 3 checkpoint before 4 0 1868034 1015765 7472
+wall nearby fresh 3 checkpoint candidate 4 0 1835084 1026332 7544
+wall nearby fresh 3 checkpoint stock 2 0 821143 313124 24744
+wall nearby fresh 4 nearby candidate 0 4 4419178 2260426 7544
+wall nearby fresh 4 nearby stock 0 2 899695 246867 24744
+wall nearby fresh 4 nearby before 0 4 4598187 3944775 7472
+wall nearby fresh 4 checkpoint candidate 4 0 1932050 1013660 7544
+wall nearby fresh 4 checkpoint stock 2 0 858939 190603 24744
+wall nearby fresh 4 checkpoint before 4 0 1541063 1027071 7472
+wall nearby fresh 5 nearby candidate 0 4 3030409 2217506 7544
+wall nearby fresh 5 nearby before 0 4 4460175 4002498 7472
+wall nearby fresh 5 nearby stock 0 2 692239 229238 24744
+wall nearby fresh 5 checkpoint candidate 4 0 1672390 980602 7544
+wall nearby fresh 5 checkpoint before 4 0 1607273 994361 7472
+wall nearby fresh 5 checkpoint stock 2 0 646741 199906 24744
+wall nearby fresh 6 nearby candidate 0 4 3017239 2207508 7544
+wall nearby fresh 6 nearby before 0 4 4578663 3900796 7472
+wall nearby fresh 6 nearby stock 0 2 839260 225735 24744
+wall nearby fresh 6 checkpoint candidate 4 0 2104009 980824 7544
+wall nearby fresh 6 checkpoint before 4 0 1829326 1028553 7472
+wall nearby fresh 6 checkpoint stock 2 0 730547 150533 24744
+wall nearby fresh 7 nearby candidate 0 4 2828106 2146609 7544
+wall nearby fresh 7 nearby stock 0 2 703366 194317 24744
+wall nearby fresh 7 nearby before 0 4 4444130 3813139 7472
+wall nearby fresh 7 checkpoint candidate 4 0 1962185 1059511 7544
+wall nearby fresh 7 checkpoint stock 2 0 619931 157304 24744
+wall nearby fresh 7 checkpoint before 4 0 1573712 992839 7472
+wall nearby fresh 8 nearby before 0 4 4185894 3700884 7472
+wall nearby fresh 8 nearby candidate 0 4 2784640 2178216 7544
+wall nearby fresh 8 nearby stock 0 2 774002 230180 24744
+wall nearby fresh 8 checkpoint before 4 0 1515795 966941 7472
+wall nearby fresh 8 checkpoint candidate 4 0 1638890 950778 7544
+wall nearby fresh 8 checkpoint stock 2 0 544517 160708 24744
+wall nearby fresh 9 nearby before 0 4 5893957 5276865 7472
+wall nearby fresh 9 nearby stock 0 2 785709 309538 24744
+wall nearby fresh 9 nearby candidate 0 4 2877419 2273507 7544
+wall nearby fresh 9 checkpoint before 4 0 1497007 969626 7472
+wall nearby fresh 9 checkpoint stock 2 0 797097 157724 24744
+wall nearby fresh 9 checkpoint candidate 4 0 1680723 1007492 7544
+wall nearby fresh 10 nearby stock 0 2 849756 231434 24744
+wall nearby fresh 10 nearby candidate 0 4 3482497 2537719 7544
+wall nearby fresh 10 nearby before 0 4 4524602 3778518 7472
+wall nearby fresh 10 checkpoint stock 2 0 778839 167048 24744
+wall nearby fresh 10 checkpoint candidate 4 0 2147834 1052591 7544
+wall nearby fresh 10 checkpoint before 4 0 1724839 961884 7472
+wall nearby fresh 11 nearby stock 0 2 777236 208619 24744
+wall nearby fresh 11 nearby before 0 4 4372193 3743955 7472
+wall nearby fresh 11 nearby candidate 0 4 2809567 2093171 7544
+wall nearby fresh 11 checkpoint stock 2 0 605739 145826 24744
+wall nearby fresh 11 checkpoint before 4 0 1837808 1002086 7472
+wall nearby fresh 11 checkpoint candidate 4 0 1692821 986531 7544
+wall nearby fresh 12 nearby candidate 0 4 2749867 2116355 7544
+wall nearby fresh 12 nearby before 0 4 4244571 3755472 7472
+wall nearby fresh 12 nearby stock 0 2 775484 227808 24744
+wall nearby fresh 12 checkpoint candidate 4 0 1640402 967523 7544
+wall nearby fresh 12 checkpoint before 4 0 1519471 950917 7472
+wall nearby fresh 12 checkpoint stock 2 0 645378 175580 24744
+wall nearby fresh 13 nearby before 0 4 4186564 3723755 7472
+wall nearby fresh 13 nearby candidate 0 4 2920804 2292016 7544
+wall nearby fresh 13 nearby stock 0 2 727111 240665 24744
+wall nearby fresh 13 checkpoint before 4 0 1547638 990968 7472
+wall nearby fresh 13 checkpoint candidate 4 0 1623036 948903 7544
+wall nearby fresh 13 checkpoint stock 2 0 547452 149523 24744
+wall nearby fresh 14 nearby candidate 0 4 2798620 2274979 7544
+wall nearby fresh 14 nearby stock 0 2 784638 210223 24744
+wall nearby fresh 14 nearby before 0 4 4184151 3704796 7472
+wall nearby fresh 14 checkpoint candidate 4 0 1668946 959020 7544
+wall nearby fresh 14 checkpoint stock 2 0 605795 186726 24752
+wall nearby fresh 14 checkpoint before 4 0 1577658 962108 7472
+wall nearby fresh 15 nearby stock 0 2 673782 202411 24752
+wall nearby fresh 15 nearby candidate 0 4 2582626 2081536 7544
+wall nearby fresh 15 nearby before 0 4 4161737 3705879 7472
+wall nearby fresh 15 checkpoint stock 2 0 561103 148611 24752
+wall nearby fresh 15 checkpoint candidate 4 0 1981078 969184 7544
+wall nearby fresh 15 checkpoint before 4 0 1451178 977168 7472
+wall nearby fresh 16 nearby before 0 4 4114756 3695583 7472
+wall nearby fresh 16 nearby stock 0 2 837838 231774 24752
+wall nearby fresh 16 nearby candidate 0 4 2872051 2162912 7544
+wall nearby fresh 16 checkpoint before 4 0 2377920 989947 7472
+wall nearby fresh 16 checkpoint stock 2 0 702104 176712 24752
+wall nearby fresh 16 checkpoint candidate 4 0 1642521 1054642 7544
+wall nearby fresh 17 nearby stock 0 2 738459 212184 24752
+wall nearby fresh 17 nearby before 0 4 4482859 3752800 7472
+wall nearby fresh 17 nearby candidate 0 4 2771430 2130815 7544
+wall nearby fresh 17 checkpoint stock 2 0 763846 161727 24752
+wall nearby fresh 17 checkpoint before 4 0 1578389 991638 7472
+wall nearby fresh 17 checkpoint candidate 4 0 1981875 1078878 7544
+wall nearby fresh 18 nearby stock 0 2 670176 204142 24752
+wall nearby fresh 18 nearby before 0 4 4161907 3721563 7472
+wall nearby fresh 18 nearby candidate 0 4 2998270 2252346 7544
+wall nearby fresh 18 checkpoint stock 2 0 678107 162161 24752
+wall nearby fresh 18 checkpoint before 4 0 1652271 934333 7472
+wall nearby fresh 18 checkpoint candidate 4 0 1900313 1060319 7544
+wall nearby fresh 19 nearby before 0 4 4145894 3689664 7472
+wall nearby fresh 19 nearby stock 0 2 754202 220236 24752
+wall nearby fresh 19 nearby candidate 0 4 2899582 2253938 7544
+wall nearby fresh 19 checkpoint before 4 0 1589291 955143 7472
+wall nearby fresh 19 checkpoint stock 2 0 557717 155281 24752
+wall nearby fresh 19 checkpoint candidate 4 0 1849766 1009496 7544
+wall nearby fresh 20 nearby stock 0 2 767462 216062 24752
+wall nearby fresh 20 nearby candidate 0 4 2814775 2091350 7544
+wall nearby fresh 20 nearby before 0 4 4195398 3748424 7472
+wall nearby fresh 20 checkpoint stock 2 0 556044 153347 24752
+wall nearby fresh 20 checkpoint candidate 4 0 1792160 1044787 7544
+wall nearby fresh 20 checkpoint before 4 0 1579080 941714 7472
+wall nearby fresh 21 nearby candidate 0 4 3073854 2314116 7544
+wall nearby fresh 21 nearby stock 0 2 851929 219746 24752
+wall nearby fresh 21 nearby before 0 4 4308507 3763066 7472
+wall nearby fresh 21 checkpoint candidate 4 0 1716391 993871 7544
+wall nearby fresh 21 checkpoint stock 2 0 607151 162141 24752
+wall nearby fresh 21 checkpoint before 4 0 1916356 948954 7472
+wall nearby fresh 22 nearby before 0 4 4257621 3817294 7472
+wall nearby fresh 22 nearby candidate 0 4 2764049 2154500 7544
+wall nearby fresh 22 nearby stock 0 2 701663 216428 24752
+wall nearby fresh 22 checkpoint before 4 0 1619070 997829 7472
+wall nearby fresh 22 checkpoint candidate 4 0 1649075 978470 7544
+wall nearby fresh 22 checkpoint stock 2 0 786441 229578 24752
+wall nearby fresh 23 nearby candidate 0 4 2688366 2167269 7544
+wall nearby fresh 23 nearby before 0 4 4195879 3733912 7472
+wall nearby fresh 23 nearby stock 0 2 745008 203193 24752
+wall nearby fresh 23 checkpoint candidate 4 0 1731639 988675 7544
+wall nearby fresh 23 checkpoint before 4 0 1480182 962956 7472
+wall nearby fresh 23 checkpoint stock 2 0 648123 139516 24752
+wall nearby pinned 0 nearby stock 33 35 740922 317519 24732
+wall nearby pinned 0 nearby before 33 38 4054806 3676845 7088
+wall nearby pinned 0 nearby candidate 33 38 3025912 2693910 7096
+wall nearby pinned 1 nearby stock 35 37 834002 472200 24740
+wall nearby pinned 1 nearby candidate 38 42 2598230 2314298 7480
+wall nearby pinned 1 nearby before 38 42 3819514 3338264 7472
+wall nearby pinned 2 nearby before 42 46 3632392 3314269 7472
+wall nearby pinned 2 nearby stock 37 39 485008 185946 24740
+wall nearby pinned 2 nearby candidate 42 46 2665651 2415017 7480
+wall nearby pinned 3 nearby before 46 50 3577210 3270516 7472
+wall nearby pinned 3 nearby candidate 46 50 2686653 2417662 7480
+wall nearby pinned 3 nearby stock 39 41 518979 172936 24740
+wall nearby pinned 4 nearby candidate 50 54 2702016 2435377 7480
+wall nearby pinned 4 nearby stock 41 43 480712 166266 24740
+wall nearby pinned 4 nearby before 50 54 3743599 3387208 7472
+wall nearby pinned 5 nearby candidate 54 58 2773904 2486221 7480
+wall nearby pinned 5 nearby before 54 58 3976730 3578350 7472
+wall nearby pinned 5 nearby stock 43 45 466190 168861 24740
+wall nearby pinned 6 nearby candidate 58 62 2822326 2514194 7480
+wall nearby pinned 6 nearby before 58 62 3866313 3497051 7472
+wall nearby pinned 6 nearby stock 45 47 517006 174829 24740
+wall nearby pinned 7 nearby candidate 62 66 2889637 2559620 7480
+wall nearby pinned 7 nearby stock 47 49 461944 158696 24740
+wall nearby pinned 7 nearby before 62 66 4076859 3684165 7472
+wall nearby pinned 8 nearby before 66 70 4067186 3655985 7472
+wall nearby pinned 8 nearby candidate 66 70 2945827 2609446 7480
+wall nearby pinned 8 nearby stock 49 51 506009 204683 24740
+wall nearby pinned 9 nearby before 70 74 4021607 3657718 7472
+wall nearby pinned 9 nearby stock 51 53 465749 158486 24740
+wall nearby pinned 9 nearby candidate 70 74 2887604 2605980 7480
+wall nearby pinned 10 nearby stock 53 55 480902 153126 24740
+wall nearby pinned 10 nearby candidate 74 78 2922557 2644097 7480
+wall nearby pinned 10 nearby before 74 78 4127906 3758326 7472
+wall nearby pinned 11 nearby stock 55 57 566861 202890 24740
+wall nearby pinned 11 nearby before 78 82 4033093 3675195 7472
+wall nearby pinned 11 nearby candidate 78 82 3032683 2730776 7480
+wall nearby pinned 12 nearby candidate 82 86 2961105 2674100 7480
+wall nearby pinned 12 nearby before 82 86 3992432 3632451 7472
+wall nearby pinned 12 nearby stock 57 59 547462 209610 24740
+wall nearby pinned 13 nearby before 86 90 3991582 3602495 7472
+wall nearby pinned 13 nearby candidate 86 90 3632763 3297114 7480
+wall nearby pinned 13 nearby stock 59 61 667412 316679 24740
+wall nearby pinned 14 nearby candidate 90 94 3067555 2780198 7480
+wall nearby pinned 14 nearby stock 61 63 547552 171834 24740
+wall nearby pinned 14 nearby before 90 94 4479524 4118732 7472
+wall nearby pinned 15 nearby stock 63 65 517237 165376 24740
+wall nearby pinned 15 nearby candidate 94 98 3133524 2830481 7480
+wall nearby pinned 15 nearby before 94 98 4097010 3752908 7472
+wall nearby pinned 16 nearby before 98 102 9282684 8419301 7472
+wall nearby pinned 16 nearby stock 65 67 2162586 1489046 24748
+wall nearby pinned 16 nearby candidate 98 102 6561470 5721225 7480
+wall nearby pinned 17 nearby stock 67 69 6483973 5404003 24748
+wall nearby pinned 17 nearby before 102 106 13476228 12062375 7472
+wall nearby pinned 17 nearby candidate 102 106 6561920 6158512 7480
+wall nearby pinned 18 nearby stock 69 71 1449076 999922 24748
+wall nearby pinned 18 nearby before 106 110 4863570 4434819 7472
+wall nearby pinned 18 nearby candidate 106 110 3438351 3063407 7480
+wall nearby pinned 19 nearby before 110 114 4362128 3892847 7472
+wall nearby pinned 19 nearby stock 71 73 678519 283450 24748
+wall nearby pinned 19 nearby candidate 110 114 3690940 3359464 7480
+wall nearby pinned 20 nearby stock 73 75 512709 162471 24748
+wall nearby pinned 20 nearby candidate 114 118 3665512 3357313 7480
+wall nearby pinned 20 nearby before 114 118 4377732 4003590 7472
+wall nearby pinned 21 nearby candidate 118 122 3552182 3256012 7480
+wall nearby pinned 21 nearby stock 75 77 550366 178323 24748
+wall nearby pinned 21 nearby before 118 122 4735548 4363273 7472
+wall nearby pinned 22 nearby before 122 126 4383520 4021588 7472
+wall nearby pinned 22 nearby candidate 122 126 3672212 3368780 7480
+wall nearby pinned 22 nearby stock 77 79 535324 211974 24748
+wall nearby pinned 23 nearby candidate 126 130 3546544 3261750 7480
+wall nearby pinned 23 nearby before 126 130 4604672 4197748 7472
+wall nearby pinned 23 nearby stock 79 81 567432 187076 24748
+probe one fresh 0 one before 0 3 1908846 0 663907 127983 2904 3 1091729 3
+probe one fresh 0 one candidate 0 3 95132 0 757096 101382 3024 3 927743 3
+probe one fresh 1 one candidate 0 3 85409 0 678128 57066 2543 3 624869 3
+probe one fresh 1 one before 0 3 1808124 0 697597 58797 2554 3 644178 3
+probe one fresh 2 one before 0 3 2097869 0 661112 58727 2663 3 596065 3
+probe one fresh 2 one candidate 0 3 86600 0 856285 95262 4587 3 622585 3
+probe one fresh 3 one before 0 3 1819562 0 625709 57325 2634 3 685089 3
+probe one fresh 3 one candidate 0 3 87211 0 701984 64717 2785 3 647783 3
+probe one fresh 4 one candidate 0 3 86148 0 679250 59339 2744 3 522254 3
+probe one fresh 4 one before 0 3 1787914 0 664197 58307 2624 3 708613 3
+probe one fresh 5 one candidate 0 3 85669 0 665108 99620 2733 3 627662 3
+probe one fresh 5 one before 0 3 2180173 0 803837 58918 2554 3 854562 3
+probe one fresh 6 one candidate 0 3 86801 0 687091 64706 2734 3 763846 3
+probe one fresh 6 one before 0 3 2173934 0 648944 68383 2784 3 935715 3
+probe one fresh 7 one candidate 0 3 87782 0 678369 64255 2974 3 747332 3
+probe one fresh 7 one before 0 3 1781194 0 651728 63685 2745 3 839679 3
+probe one fresh 8 one before 0 3 1778069 0 634091 63606 2603 3 855474 3
+probe one fresh 8 one candidate 0 3 87691 0 824107 67391 2965 3 727512 3
+probe one fresh 9 one before 0 3 1784689 0 649064 58508 2595 3 522003 3
+probe one fresh 9 one candidate 0 3 86449 0 686310 59249 2554 3 963227 3
+probe one fresh 10 one candidate 0 3 85919 0 652319 98658 2454 3 541993 3
+probe one fresh 10 one before 0 3 1925990 0 646119 55793 2654 3 694492 3
+probe one fresh 11 one before 0 3 1767612 0 618158 54241 2474 3 585389 3
+probe one fresh 11 one candidate 0 3 86671 0 683196 77958 3125 3 537436 3
+probe one fresh 12 one candidate 0 3 85789 0 711969 272398 3045 3 671599 3
+probe one fresh 12 one before 0 3 1791720 0 632890 56766 2524 3 571096 3
+probe one fresh 13 one before 0 3 1851920 0 626160 54080 2594 3 649616 3
+probe one fresh 13 one candidate 0 3 85969 0 669906 59089 2703 3 536044 3
+probe one fresh 14 one candidate 0 3 85839 0 654412 56194 2554 3 749256 3
+probe one fresh 14 one before 0 3 1910318 0 861573 59239 2683 3 750286 3
+probe one fresh 15 one candidate 0 3 86670 0 723576 69456 3975 3 558119 3
+probe one fresh 15 one before 0 3 1811148 0 767973 56105 2453 3 697347 3
+probe one fresh 16 one before 0 3 1948033 0 638438 54472 2444 3 524306 3
+probe one fresh 16 one candidate 0 3 86050 0 648453 70947 4217 3 568453 3
+probe one fresh 17 one before 0 3 1780472 0 645840 54342 2615 3 629275 3
+probe one fresh 17 one candidate 0 3 86750 0 679660 71116 4096 3 599980 3
+probe one fresh 18 one before 0 3 2075294 0 640051 54673 2474 3 553873 3
+probe one fresh 18 one candidate 0 3 86119 0 647112 69474 4006 3 665527 3
+probe one fresh 19 one before 0 3 1913161 0 650456 55784 2604 3 687653 3
+probe one fresh 19 one candidate 0 3 85738 0 651278 69264 4266 3 744285 3
+probe one fresh 20 one candidate 0 3 85597 0 736776 66840 4087 3 690978 3
+probe one fresh 20 one before 0 3 1828093 0 620691 56385 2624 3 724899 3
+probe one fresh 21 one candidate 0 3 86260 0 639991 69984 3866 3 539049 3
+probe one fresh 21 one before 0 3 1879040 0 668153 57036 2644 3 634682 3
+probe one fresh 22 one before 0 3 1932520 0 617477 53681 2603 3 654653 3
+probe one fresh 22 one candidate 0 3 86130 0 639160 70686 3987 3 965970 3
+probe one fresh 23 one candidate 0 3 85528 0 632319 85337 3996 3 559319 3
+probe one fresh 23 one before 0 3 2055566 0 646741 57806 2463 3 695123 3
+probe one repeat 0 one before 0 3 1886902 0 656295 112208 2823 3 998159 3
+probe one repeat 0 one candidate 0 3 95944 0 667441 110065 2714 3 579490 3
+probe one repeat 1 one candidate 3 6 0 57947 697958 96165 13509 2 265639 1
+probe one repeat 1 one before 3 6 0 1055184 668894 103986 13430 2 320451 1
+probe one repeat 2 one before 6 9 0 934483 647712 97006 24327 2 321292 1
+probe one repeat 2 one candidate 6 9 0 57917 633861 100952 24328 2 274712 1
+probe one repeat 3 one before 9 12 0 973081 637026 130926 34903 2 300752 1
+probe one repeat 3 one candidate 9 12 0 57757 638599 128182 35003 2 248353 1
+probe one repeat 4 one candidate 12 15 0 57726 631177 183065 74349 2 250587 1
+probe one repeat 4 one before 12 15 0 932470 641974 159999 45897 2 312479 1
+probe one repeat 5 one candidate 15 18 0 57606 646120 200661 74691 2 265068 1
+probe one repeat 5 one before 15 18 0 961924 670927 184698 56886 2 345889 1
+probe one repeat 6 one candidate 18 21 0 58518 616586 208683 67862 2 258418 1
+probe one repeat 6 one before 18 21 0 955054 689044 209345 67539 2 322274 1
+probe one repeat 7 one candidate 21 24 0 58097 640201 230967 78237 2 260141 1
+probe one repeat 7 one before 21 24 0 944448 651267 232119 79278 2 669094 1
+probe one repeat 8 one before 24 27 0 946090 629665 269044 89293 2 361323 1
+probe one repeat 8 one candidate 24 27 0 76074 643176 256515 89285 2 284727 1
+probe one repeat 9 one before 27 30 0 937938 626420 295263 100060 2 314943 1
+probe one repeat 9 one candidate 27 30 0 58327 634433 275143 100030 2 249515 1
+probe one repeat 10 one candidate 30 33 0 58277 629375 301814 110779 2 296405 1
+probe one repeat 10 one before 30 33 0 939671 645499 306911 113544 2 366189 1
+probe one repeat 11 one before 33 36 0 959129 622975 353451 122641 2 371297 1
+probe one repeat 11 one candidate 33 36 0 58618 637898 353491 121674 2 275163 1
+probe one repeat 12 one candidate 36 39 0 57987 631929 354924 132511 2 297436 1
+probe one repeat 12 one before 36 39 0 1011779 1659100 394852 162195 2 361883 1
+probe one repeat 13 one before 39 42 0 943747 877588 396887 158699 2 349564 1
+probe one repeat 13 one candidate 39 42 0 59269 613491 405658 143554 2 295984 1
+probe one repeat 14 one candidate 42 45 0 58278 631668 457187 174140 2 263896 1
+probe one repeat 14 one before 42 45 0 947692 648854 410216 154313 2 384117 1
+probe one repeat 15 one candidate 45 48 0 73631 616115 444446 176623 2 268193 1
+probe one repeat 15 one before 45 48 0 1003626 684418 471588 165338 2 360932 1
+probe one repeat 16 one before 48 51 0 967783 610616 454653 175875 2 408273 1
+probe one repeat 16 one candidate 48 51 0 58928 647372 469084 176227 2 283896 1
+probe one repeat 17 one before 51 54 0 951298 617457 513701 208354 2 400911 1
+probe one repeat 17 one candidate 51 54 0 57947 654553 498908 186881 2 269474 1
+probe one repeat 18 one before 54 57 0 982535 668283 568313 198148 2 349024 1
+probe one repeat 18 one candidate 54 57 0 58087 635554 532979 197389 2 279830 1
+probe one repeat 19 one before 57 60 0 920412 615785 572579 208715 2 376279 1
+probe one repeat 19 one candidate 57 60 0 57947 634493 555454 227318 2 280772 1
+probe one repeat 20 one candidate 60 63 0 74522 616195 570277 233687 2 279670 1
+probe one repeat 20 one before 60 63 0 1010647 665369 600231 250116 2 328453 1
+probe one repeat 21 one candidate 63 66 0 58798 619340 623836 248874 2 277316 1
+probe one repeat 21 one before 63 66 0 981093 645679 602895 230045 2 388373 1
+probe one repeat 22 one before 66 69 0 961193 643346 642004 241821 2 343195 1
+probe one repeat 22 one candidate 66 69 0 58849 624147 623426 240598 2 332449 1
+probe one repeat 23 one candidate 69 72 0 58067 674753 734201 291786 2 317797 1
+probe one repeat 23 one before 69 72 0 1106030 689174 663497 269723 2 348153 1
+probe one pinned 0 one before 33 36 0 964969 710626 396395 136436 2 382835 1
+probe one pinned 0 one candidate 33 36 0 58728 679710 360992 119751 2 278688 1
+probe one pinned 1 one candidate 36 39 0 57847 663737 352689 130845 2 307952 1
+probe one pinned 1 one before 36 39 0 938349 653721 377447 132349 2 312489 1
+probe one pinned 2 one before 39 42 0 943096 637026 411919 160491 2 414042 1
+probe one pinned 2 one candidate 39 42 0 58568 629985 422383 141733 2 262804 1
+probe one pinned 3 one before 42 45 0 992560 639480 458749 152331 2 366139 1
+probe one pinned 3 one candidate 42 45 0 58128 624878 407411 152787 2 309445 1
+probe one pinned 4 one candidate 45 48 0 58017 637848 457047 163293 2 269855 1
+probe one pinned 4 one before 45 48 0 962955 656375 450917 163197 2 391318 1
+probe one pinned 5 one candidate 48 51 0 58267 647903 519290 192599 2 272188 1
+probe one pinned 5 one before 48 51 0 951268 652339 497216 197845 2 378438 1
+probe one pinned 6 one candidate 51 54 0 58227 644147 510717 184877 2 257306 1
+probe one pinned 6 one before 51 54 0 1226420 644187 497797 186054 2 383866 1
+probe one pinned 7 one candidate 54 57 0 57937 645780 526651 195612 2 324016 1
+probe one pinned 7 one before 54 57 0 938780 623566 519911 197076 2 389324 1
+probe one pinned 8 one before 57 60 0 1002524 654973 636866 298811 2 350265 1
+probe one pinned 8 one candidate 57 60 0 58688 612469 586330 206686 2 277747 1
+probe one pinned 9 one before 60 63 0 945409 663446 573140 218644 2 372779 1
+probe one pinned 9 one candidate 60 63 0 59169 648463 598829 247985 2 319329 1
+probe one pinned 10 one candidate 63 66 0 73610 618167 595424 228163 2 272289 1
+probe one pinned 10 one before 63 66 0 939481 688183 621693 228367 2 363595 1
+probe one pinned 11 one before 66 69 0 942345 705910 657577 277290 2 339881 1
+probe one pinned 11 one candidate 66 69 0 59319 684788 623025 239333 2 303766 1
+probe one pinned 12 one candidate 69 72 0 58027 633621 654843 250466 2 286600 1
+probe one pinned 12 one before 69 72 0 946451 643987 733952 293662 2 361663 1
+probe one pinned 13 one before 72 75 0 941823 659981 733271 318867 2 371167 1
+probe one pinned 13 one candidate 72 75 0 59209 734222 716346 261857 2 286149 1
+probe one pinned 14 one candidate 75 78 0 57967 617947 723045 283984 2 263766 1
+probe one pinned 14 one before 75 78 0 958208 626380 743846 298395 2 396786 1
+probe one pinned 15 one candidate 78 81 0 58108 642465 721794 282361 2 313280 1
+probe one pinned 15 one before 78 81 0 938188 698528 805728 291316 2 353691 1
+probe one pinned 16 one before 81 84 0 937257 728374 771068 297068 2 348543 1
+probe one pinned 16 one candidate 81 84 0 58848 707041 789965 327123 2 333450 1
+probe one pinned 17 one before 84 87 0 990146 622074 784848 305305 2 365659 1
+probe one pinned 17 one candidate 84 87 0 58447 649985 777757 304668 2 350947 1
+probe one pinned 18 one before 87 90 0 949085 679940 821663 314952 2 371918 1
+probe one pinned 18 one candidate 87 90 0 58578 674502 825620 330225 2 313060 1
+probe one pinned 19 one before 90 93 0 950897 654122 868914 362127 2 348093 1
+probe one pinned 19 one candidate 90 93 0 58908 675253 847232 326747 2 304958 1
+probe one pinned 20 one candidate 93 96 0 58258 640010 890036 336544 2 302835 1
+probe one pinned 20 one before 93 96 0 944969 623035 864367 351670 2 363205 1
+probe one pinned 21 one candidate 96 99 0 58759 642345 874763 348395 2 328583 1
+probe one pinned 21 one before 96 99 0 930687 626391 909806 367823 2 330446 1
+probe one pinned 22 one before 99 102 0 1030336 655313 946000 404927 2 351668 1
+probe one pinned 22 one candidate 99 102 0 58578 667573 932059 358765 2 305599 1
+probe one pinned 23 one candidate 102 105 0 58788 650056 939881 368744 2 280171 1
+probe one pinned 23 one before 102 105 0 2548315 5598914 977598 369565 2 387121 1
+probe nearby fresh 0 nearby before 0 5 1834123 0 686841 113801 4337 3 1330052 3
+probe nearby fresh 0 nearby candidate 0 5 102403 0 802044 121742 4418 3 780972 3
+probe nearby fresh 1 nearby candidate 0 4 102625 0 638678 62294 3234 3 525820 3
+probe nearby fresh 1 nearby before 0 4 1723457 0 668624 67431 3437 3 666790 3
+probe nearby fresh 2 nearby before 0 4 1940633 0 625259 61882 3314 3 630666 3
+probe nearby fresh 2 nearby candidate 0 4 86520 0 652109 66832 3415 3 489193 3
+probe nearby fresh 3 nearby before 0 4 1720752 0 658879 63666 3465 3 658578 3
+probe nearby fresh 3 nearby candidate 0 4 86179 0 644287 62875 3314 3 465278 3
+probe nearby fresh 4 nearby candidate 0 4 85418 0 670446 58948 3234 3 409023 3
+probe nearby fresh 4 nearby before 0 4 1728405 0 654272 64847 3496 3 1338249 3
+probe nearby fresh 5 nearby candidate 0 4 85819 0 625189 64245 3255 3 452639 3
+probe nearby fresh 5 nearby before 0 4 1933622 0 651839 62564 3307 3 707653 3
+probe nearby fresh 6 nearby candidate 0 4 86108 0 652910 62545 3306 3 450196 3
+probe nearby fresh 6 nearby before 0 4 1925171 0 644127 64386 3375 3 778789 3
+probe nearby fresh 7 nearby candidate 0 4 100460 0 658999 65388 3385 3 478488 3
+probe nearby fresh 7 nearby before 0 4 1808935 0 719179 67030 3384 3 670377 3
+probe nearby fresh 8 nearby before 0 4 1743026 0 692280 62594 3436 3 738008 3
+probe nearby fresh 8 nearby candidate 0 4 86980 0 668483 67721 3506 3 571938 3
+probe nearby fresh 9 nearby before 0 4 1751879 0 622575 66260 3625 3 684967 3
+probe nearby fresh 9 nearby candidate 0 4 105819 0 629545 68763 3444 3 719279 3
+probe nearby fresh 10 nearby candidate 0 4 107651 0 619640 63285 3294 3 608194 3
+probe nearby fresh 10 nearby before 0 4 1699471 0 648964 67131 3464 3 969224 3
+probe nearby fresh 11 nearby before 0 4 1775124 0 912810 62324 3286 3 653862 3
+probe nearby fresh 11 nearby candidate 0 4 86811 0 666059 103166 3274 3 459619 3
+probe nearby fresh 12 nearby candidate 0 4 106110 0 616455 64536 3516 3 596696 3
+probe nearby fresh 12 nearby before 0 4 1686321 0 657678 65950 3334 3 892980 3
+probe nearby fresh 13 nearby before 0 4 1870248 0 616275 76615 3546 3 596024 3
+probe nearby fresh 13 nearby candidate 0 4 107041 0 625990 66950 3495 3 574323 3
+probe nearby fresh 14 nearby candidate 0 4 86720 0 631628 62975 3254 3 648142 3
+probe nearby fresh 14 nearby before 0 4 1711388 0 657266 65889 3485 3 740271 3
+probe nearby fresh 15 nearby candidate 0 4 86360 0 717017 64176 3255 3 473810 3
+probe nearby fresh 15 nearby before 0 4 1738280 0 618088 63895 3474 3 737035 3
+probe nearby fresh 16 nearby before 0 4 1854323 0 680011 62714 3426 3 761533 3
+probe nearby fresh 16 nearby candidate 0 4 113441 0 680171 67142 3366 3 543014 3
+probe nearby fresh 17 nearby before 0 4 1710598 0 705890 81332 5519 3 666852 3
+probe nearby fresh 17 nearby candidate 0 4 87120 0 652970 106810 3637 3 466119 3
+probe nearby fresh 18 nearby before 0 4 1759340 0 658158 79440 3595 3 801173 3
+probe nearby fresh 18 nearby candidate 0 4 86340 0 642574 65177 3374 3 651809 3
+probe nearby fresh 19 nearby before 0 4 1727262 0 659510 77967 3285 3 689124 3
+probe nearby fresh 19 nearby candidate 0 4 86720 0 737066 64578 3294 3 579460 3
+probe nearby fresh 20 nearby candidate 0 4 86450 0 681533 60902 3306 3 526009 3
+probe nearby fresh 20 nearby before 0 4 1708925 0 668994 65378 3466 3 670766 3
+probe nearby fresh 21 nearby candidate 0 4 86711 0 636576 65128 3386 3 656296 3
+probe nearby fresh 21 nearby before 0 4 1697929 0 658799 63186 3504 3 662113 3
+probe nearby fresh 22 nearby before 0 4 1820753 0 790327 62283 3506 3 656606 3
+probe nearby fresh 22 nearby candidate 0 4 86911 0 662214 128703 3625 3 539000 3
+probe nearby fresh 23 nearby candidate 0 4 87772 0 757897 106459 3364 3 607553 3
+probe nearby fresh 23 nearby before 0 4 1741243 0 631408 68583 3466 3 621674 3
+probe nearby pinned 0 nearby before 33 38 0 1118179 759691 370656 121904 2 373451 1
+probe nearby pinned 0 nearby candidate 33 38 0 58898 673681 453772 154509 2 419300 1
+probe nearby pinned 1 nearby candidate 38 42 0 58027 635654 437517 152830 2 407943 1
+probe nearby pinned 1 nearby before 38 42 0 967172 658899 419691 139311 2 347111 1
+probe nearby pinned 2 nearby before 42 46 0 903306 622935 425799 170355 2 339109 1
+probe nearby pinned 2 nearby candidate 42 46 0 59018 664288 496174 154883 2 375183 1
+probe nearby pinned 3 nearby before 46 50 0 900822 673290 472228 167823 2 451818 1
+probe nearby pinned 3 nearby candidate 46 50 0 58568 621393 502354 167591 2 388153 1
+probe nearby pinned 4 nearby candidate 50 54 0 58258 642524 541953 183664 2 366170 1
+probe nearby pinned 4 nearby before 50 54 0 1129345 659540 589264 235496 2 357066 1
+probe nearby pinned 5 nearby candidate 54 58 0 58888 653651 607112 199211 2 366210 1
+probe nearby pinned 5 nearby before 54 58 0 912159 630586 623707 197225 2 395334 1
+probe nearby pinned 6 nearby candidate 58 62 0 59409 771968 625228 211493 2 391257 1
+probe nearby pinned 6 nearby before 58 62 0 967363 640952 719079 360941 2 386730 1
+probe nearby pinned 7 nearby candidate 62 66 0 59088 633141 696085 252155 2 469234 1
+probe nearby pinned 7 nearby before 62 66 0 920331 695194 586040 226052 2 424518 1
+probe nearby pinned 8 nearby before 66 70 0 903466 634532 616435 241156 2 334862 1
+probe nearby pinned 8 nearby candidate 66 70 0 58889 671909 733622 241842 2 373241 1
+probe nearby pinned 9 nearby before 70 74 0 1074663 626210 680562 255677 2 515223 1
+probe nearby pinned 9 nearby candidate 70 74 0 85869 717377 835925 340071 2 403425 1
+probe nearby pinned 10 nearby candidate 74 78 0 58097 671778 829125 298079 2 416565 1
+probe nearby pinned 10 nearby before 74 78 0 891919 743516 778248 287398 2 351177 1
+probe nearby pinned 11 nearby before 78 82 0 899050 705008 729605 283785 2 332459 1
+probe nearby pinned 11 nearby candidate 78 82 0 58948 662143 1000422 309917 2 397907 1
+probe nearby pinned 12 nearby candidate 82 86 0 58678 643076 937487 321485 2 474022 1
+probe nearby pinned 12 nearby before 82 86 0 1089906 766000 1028344 405170 2 359259 1
+probe nearby pinned 13 nearby before 86 90 0 939690 699460 789766 313856 2 402334 1
+probe nearby pinned 13 nearby candidate 86 90 0 59529 665499 973572 338183 2 451928 1
+probe nearby pinned 14 nearby candidate 90 94 0 58197 642935 952309 342367 2 366160 1
+probe nearby pinned 14 nearby before 90 94 0 967673 788854 999700 351125 2 393231 1
+probe nearby pinned 15 nearby candidate 94 98 0 58187 644608 1028944 369261 2 463345 1
+probe nearby pinned 15 nearby before 94 98 0 1172590 1334022 993902 384844 2 358007 1
+probe nearby pinned 16 nearby before 98 102 0 1048344 641513 929175 356615 2 332329 1
+probe nearby pinned 16 nearby candidate 98 102 0 59699 667512 1192790 408743 2 419309 1
+probe nearby pinned 17 nearby before 102 106 0 1089756 661183 1053211 371535 2 474361 1
+probe nearby pinned 17 nearby candidate 102 106 0 60340 646250 1149485 430817 2 491288 1
+probe nearby pinned 18 nearby before 106 110 0 936616 763756 1082945 385418 2 383526 1
+probe nearby pinned 18 nearby candidate 106 110 0 59299 691698 1174682 404629 2 497046 1
+probe nearby pinned 19 nearby before 110 114 0 949876 659910 1127433 463198 2 472139 1
+probe nearby pinned 19 nearby candidate 110 114 0 61802 662454 1256346 435062 2 758879 1
+probe nearby pinned 20 nearby candidate 114 118 0 60600 652779 1188995 429530 2 443255 1
+probe nearby pinned 20 nearby before 114 118 0 947012 666571 1181513 449087 2 2524500 1
+probe nearby pinned 21 nearby candidate 118 122 0 60551 686140 1292320 430503 2 464357 1
+probe nearby pinned 21 nearby before 118 122 0 939770 785298 1252690 496116 2 360881 1
+probe nearby pinned 22 nearby before 122 126 0 903947 643055 1281023 580515 2 336805 1
+probe nearby pinned 22 nearby candidate 122 126 0 61362 681623 1340903 468173 2 443135 1
+probe nearby pinned 23 nearby candidate 126 130 0 61092 649715 1384228 483109 2 370046 1
+probe nearby pinned 23 nearby before 126 130 0 962044 669835 1199672 458661 2 344988 1
+sync one fresh 0 one stock 0 2 891000 76000 301000
+sync one fresh 0 one before 0 3 1037000 91000 415000
+sync one fresh 0 one candidate 0 3 380000 51000 169000
+sync one fresh 1 one stock 0 2 330000 198000
+sync one fresh 1 one candidate 0 3 334000 56000 258000
+sync one fresh 1 one before 0 3 475000 107000 411000
+sync one fresh 2 one before 0 3 340000 141000 419000
+sync one fresh 2 one stock 0 2 424000 255000
+sync one fresh 2 one candidate 0 3 290000 53000 241000
+sync one fresh 3 one before 0 3 348000 167000 297000
+sync one fresh 3 one candidate 0 3 668000 213000 206000
+sync one fresh 3 one stock 0 2 516000 338000
+sync one fresh 4 one candidate 0 3 347000 73000 294000
+sync one fresh 4 one stock 0 2 408000 369000
+sync one fresh 4 one before 0 3 362000 147000 260000
+sync one fresh 5 one candidate 0 3 288000 50000 286000
+sync one fresh 5 one before 0 3 353000 124000 205000
+sync one fresh 5 one stock 0 2 569000 332000
+sync one fresh 6 one candidate 0 3 478000 67000 208000
+sync one fresh 6 one before 0 3 327000 116000 271000
+sync one fresh 6 one stock 0 2 340000 189000
+sync one fresh 7 one candidate 0 3 397000 75000 229000
+sync one fresh 7 one stock 0 2 685000 758000
+sync one fresh 7 one before 0 3 688000 373000 487000
+sync one fresh 8 one before 0 3 462000 229000 308000
+sync one fresh 8 one candidate 0 3 339000 51000 191000
+sync one fresh 8 one stock 0 2 535000 242000
+sync one fresh 9 one before 0 3 359000 168000 315000
+sync one fresh 9 one stock 0 2 373000 261000
+sync one fresh 9 one candidate 0 3 327000 78000 284000
+sync one fresh 10 one stock 0 2 331000 204000
+sync one fresh 10 one candidate 0 3 345000 101000 366000
+sync one fresh 10 one before 0 3 329000 132000 279000
+sync one fresh 11 one stock 0 2 321000 331000
+sync one fresh 11 one before 0 3 340000 129000 199000
+sync one fresh 11 one candidate 0 3 349000 80000 300000
+sync one fresh 12 one candidate 0 3 322000 58000 233000
+sync one fresh 12 one before 0 3 313000 131000 261000
+sync one fresh 12 one stock 0 2 384000 242000
+sync one fresh 13 one before 0 3 408000 150000 324000
+sync one fresh 13 one candidate 0 3 314000 56000 192000
+sync one fresh 13 one stock 0 2 359000 330000
+sync one fresh 14 one candidate 0 3 282000 57000 306000
+sync one fresh 14 one stock 0 2 347000 223000
+sync one fresh 14 one before 0 3 382000 194000 199000
+sync one fresh 15 one stock 0 2 308000 244000
+sync one fresh 15 one candidate 0 3 323000 58000 312000
+sync one fresh 15 one before 0 3 316000 125000 574000
+sync one fresh 16 one before 0 3 362000 128000 348000
+sync one fresh 16 one stock 0 2 340000 212000
+sync one fresh 16 one candidate 0 3 322000 59000 268000
+sync one fresh 17 one stock 0 2 315000 316000
+sync one fresh 17 one before 0 3 342000 128000 265000
+sync one fresh 17 one candidate 0 3 308000 103000 247000
+sync one fresh 18 one stock 0 2 360000 334000
+sync one fresh 18 one before 0 3 313000 176000 264000
+sync one fresh 18 one candidate 0 3 403000 66000 265000
+sync one fresh 19 one before 0 3 304000 130000 246000
+sync one fresh 19 one stock 0 2 367000 260000
+sync one fresh 19 one candidate 0 3 279000 73000 198000
+sync one fresh 20 one stock 0 2 384000 250000
+sync one fresh 20 one candidate 0 3 282000 61000 191000
+sync one fresh 20 one before 0 3 370000 302000 295000
+sync one fresh 21 one candidate 0 3 864000 73000 221000
+sync one fresh 21 one stock 0 2 379000 373000
+sync one fresh 21 one before 0 3 304000 120000 280000
+sync one fresh 22 one before 0 3 352000 175000 218000
+sync one fresh 22 one candidate 0 3 320000 58000 234000
+sync one fresh 22 one stock 0 2 380000 241000
+sync one fresh 23 one candidate 0 3 321000 59000 236000
+sync one fresh 23 one before 0 3 332000 124000 277000
+sync one fresh 23 one stock 0 2 324000 202000
+sync one repeat 0 one stock 0 2 955000 117000 399000
+sync one repeat 0 one before 0 3 805000 85000 620000
+sync one repeat 0 one candidate 0 3 614000 115000 377000
+sync one repeat 1 one stock 2 4 450000
+sync one repeat 1 one candidate 3 6 429000
+sync one repeat 1 one before 3 6 482000
+sync one repeat 2 one before 6 9 520000
+sync one repeat 2 one stock 4 6 368000
+sync one repeat 2 one candidate 6 9 404000
+sync one repeat 3 one before 9 12 486000
+sync one repeat 3 one candidate 9 12 450000
+sync one repeat 3 one stock 6 8 390000
+sync one repeat 4 one candidate 12 15 379000
+sync one repeat 4 one stock 8 10 416000
+sync one repeat 4 one before 12 15 413000
+sync one repeat 5 one candidate 15 18 474000
+sync one repeat 5 one before 15 18 394000
+sync one repeat 5 one stock 10 12 371000
+sync one repeat 6 one candidate 18 21 435000
+sync one repeat 6 one before 18 21 439000
+sync one repeat 6 one stock 12 14 370000
+sync one repeat 7 one candidate 21 24 431000
+sync one repeat 7 one stock 14 16 389000
+sync one repeat 7 one before 21 24 470000
+sync one repeat 8 one before 24 27 453000
+sync one repeat 8 one candidate 24 27 570000
+sync one repeat 8 one stock 16 18 429000
+sync one repeat 9 one before 27 30 399000
+sync one repeat 9 one stock 18 20 381000
+sync one repeat 9 one candidate 27 30 474000
+sync one repeat 10 one stock 20 22 531000
+sync one repeat 10 one candidate 30 33 542000
+sync one repeat 10 one before 30 33 501000
+sync one repeat 11 one stock 22 24 422000
+sync one repeat 11 one before 33 36 465000
+sync one repeat 11 one candidate 33 36 493000
+sync one repeat 12 one candidate 36 39 390000
+sync one repeat 12 one before 36 39 397000
+sync one repeat 12 one stock 24 26 570000
+sync one repeat 13 one before 39 42 389000
+sync one repeat 13 one candidate 39 42 450000
+sync one repeat 13 one stock 26 28 388000
+sync one repeat 14 one candidate 42 45 537000
+sync one repeat 14 one stock 28 30 360000
+sync one repeat 14 one before 42 45 409000
+sync one repeat 15 one stock 30 32 364000
+sync one repeat 15 one candidate 45 48 434000
+sync one repeat 15 one before 45 48 510000
+sync one repeat 16 one before 48 51 425000
+sync one repeat 16 one stock 32 34 431000
+sync one repeat 16 one candidate 48 51 582000
+sync one repeat 17 one stock 34 36 413000
+sync one repeat 17 one before 51 54 384000
+sync one repeat 17 one candidate 51 54 441000
+sync one repeat 18 one stock 36 38 391000
+sync one repeat 18 one before 54 57 368000
+sync one repeat 18 one candidate 54 57 542000
+sync one repeat 19 one before 57 60 395000
+sync one repeat 19 one stock 38 40 467000
+sync one repeat 19 one candidate 57 60 418000
+sync one repeat 20 one stock 40 42 649000
+sync one repeat 20 one candidate 60 63 466000
+sync one repeat 20 one before 60 63 491000
+sync one repeat 21 one candidate 63 66 553000
+sync one repeat 21 one stock 42 44 512000
+sync one repeat 21 one before 63 66 547000
+sync one repeat 22 one before 66 69 401000
+sync one repeat 22 one candidate 66 69 444000
+sync one repeat 22 one stock 44 46 360000
+sync one repeat 23 one candidate 69 72 520000
+sync one repeat 23 one before 69 72 401000
+sync one repeat 23 one stock 46 48 400000
+sync one pinned 0 one stock 33 35 688000 292000
+sync one pinned 0 one before 33 36 394000
+sync one pinned 0 one candidate 33 36 465000
+sync one pinned 1 one stock 35 37 322000
+sync one pinned 1 one candidate 36 39 366000
+sync one pinned 1 one before 36 39 358000
+sync one pinned 2 one before 39 42 403000
+sync one pinned 2 one stock 37 39 404000
+sync one pinned 2 one candidate 39 42 469000
+sync one pinned 3 one before 42 45 403000
+sync one pinned 3 one candidate 42 45 380000
+sync one pinned 3 one stock 39 41 420000
+sync one pinned 4 one candidate 45 48 581000
+sync one pinned 4 one stock 41 43 430000
+sync one pinned 4 one before 45 48 355000
+sync one pinned 5 one candidate 48 51 456000
+sync one pinned 5 one before 48 51 323000
+sync one pinned 5 one stock 43 45 445000
+sync one pinned 6 one candidate 51 54 496000
+sync one pinned 6 one before 51 54 369000
+sync one pinned 6 one stock 45 47 415000
+sync one pinned 7 one candidate 54 57 447000
+sync one pinned 7 one stock 47 49 385000
+sync one pinned 7 one before 54 57 409000
+sync one pinned 8 one before 57 60 350000
+sync one pinned 8 one candidate 57 60 542000
+sync one pinned 8 one stock 49 51 440000
+sync one pinned 9 one before 60 63 365000
+sync one pinned 9 one stock 51 53 365000
+sync one pinned 9 one candidate 60 63 434000
+sync one pinned 10 one stock 53 55 337000
+sync one pinned 10 one candidate 63 66 364000
+sync one pinned 10 one before 63 66 374000
+sync one pinned 11 one stock 55 57 415000
+sync one pinned 11 one before 66 69 359000
+sync one pinned 11 one candidate 66 69 566000
+sync one pinned 12 one candidate 69 72 1295000
+sync one pinned 12 one before 69 72 346000
+sync one pinned 12 one stock 57 59 462000
+sync one pinned 13 one before 72 75 299000
+sync one pinned 13 one candidate 72 75 414000
+sync one pinned 13 one stock 59 61 362000
+sync one pinned 14 one candidate 75 78 374000
+sync one pinned 14 one stock 61 63 311000
+sync one pinned 14 one before 75 78 428000
+sync one pinned 15 one stock 63 65 431000
+sync one pinned 15 one candidate 78 81 437000
+sync one pinned 15 one before 78 81 377000
+sync one pinned 16 one before 81 84 391000
+sync one pinned 16 one stock 65 67 560000
+sync one pinned 16 one candidate 81 84 470000
+sync one pinned 17 one stock 67 69 427000
+sync one pinned 17 one before 84 87 398000
+sync one pinned 17 one candidate 84 87 504000
+sync one pinned 18 one stock 69 71 463000
+sync one pinned 18 one before 87 90 367000
+sync one pinned 18 one candidate 87 90 554000
+sync one pinned 19 one before 90 93 444000
+sync one pinned 19 one stock 71 73 389000
+sync one pinned 19 one candidate 90 93 465000
+sync one pinned 20 one stock 73 75 350000
+sync one pinned 20 one candidate 93 96 435000
+sync one pinned 20 one before 93 96 334000
+sync one pinned 21 one candidate 96 99 384000
+sync one pinned 21 one stock 75 77 375000
+sync one pinned 21 one before 96 99 424000
+sync one pinned 22 one before 99 102 292000
+sync one pinned 22 one candidate 99 102 456000
+sync one pinned 22 one stock 77 79 321000
+sync one pinned 23 one candidate 102 105 550000
+sync one pinned 23 one before 102 105 385000
+sync one pinned 23 one stock 79 81 389000
+sync nearby fresh 0 nearby stock 0 2 881000 58000 204000
+sync nearby fresh 0 nearby before 0 5 566000 94000 360000
+sync nearby fresh 0 nearby candidate 0 5 447000 67000 259000
+sync nearby fresh 1 nearby stock 0 2 352000 198000
+sync nearby fresh 1 nearby candidate 0 4 420000 64000 199000
+sync nearby fresh 1 nearby before 0 4 423000 184000 284000
+sync nearby fresh 2 nearby before 0 4 415000 140000 421000
+sync nearby fresh 2 nearby stock 0 2 346000 278000
+sync nearby fresh 2 nearby candidate 0 4 438000 69000 224000
+sync nearby fresh 3 nearby before 0 4 511000 146000 326000
+sync nearby fresh 3 nearby candidate 0 4 422000 63000 214000
+sync nearby fresh 3 nearby stock 0 2 409000 191000
+sync nearby fresh 4 nearby candidate 0 4 372000 64000 201000
+sync nearby fresh 4 nearby stock 0 2 411000 197000
+sync nearby fresh 4 nearby before 0 4 441000 138000 314000
+sync nearby fresh 5 nearby candidate 0 4 379000 63000 203000
+sync nearby fresh 5 nearby before 0 4 354000 127000 303000
+sync nearby fresh 5 nearby stock 0 2 381000 233000
+sync nearby fresh 6 nearby candidate 0 4 388000 64000 313000
+sync nearby fresh 6 nearby before 0 4 551000 186000 360000
+sync nearby fresh 6 nearby stock 0 2 381000 237000
+sync nearby fresh 7 nearby candidate 0 4 405000 129000 327000
+sync nearby fresh 7 nearby stock 0 2 340000 231000
+sync nearby fresh 7 nearby before 0 4 455000 249000 228000
+sync nearby fresh 8 nearby before 0 4 366000 144000 298000
+sync nearby fresh 8 nearby candidate 0 4 434000 63000 215000
+sync nearby fresh 8 nearby stock 0 2 378000 243000
+sync nearby fresh 9 nearby before 0 4 404000 201000 215000
+sync nearby fresh 9 nearby stock 0 2 357000 185000
+sync nearby fresh 9 nearby candidate 0 4 398000 68000 236000
+sync nearby fresh 10 nearby stock 0 2 366000 192000
+sync nearby fresh 10 nearby candidate 0 4 346000 77000 319000
+sync nearby fresh 10 nearby before 0 4 428000 199000 221000
+sync nearby fresh 11 nearby stock 0 2 318000 191000
+sync nearby fresh 11 nearby before 0 4 392000 181000 223000
+sync nearby fresh 11 nearby candidate 0 4 345000 62000 260000
+sync nearby fresh 12 nearby candidate 0 4 361000 63000 214000
+sync nearby fresh 12 nearby before 0 4 406000 143000 280000
+sync nearby fresh 12 nearby stock 0 2 293000 248000
+sync nearby fresh 13 nearby before 0 4 379000 212000 216000
+sync nearby fresh 13 nearby candidate 0 4 370000 70000 281000
+sync nearby fresh 13 nearby stock 0 2 323000 192000
+sync nearby fresh 14 nearby candidate 0 4 415000 66000 264000
+sync nearby fresh 14 nearby stock 0 2 452000 294000
+sync nearby fresh 14 nearby before 0 4 539000 348000 623000
+sync nearby fresh 15 nearby stock 0 2 365000 241000
+sync nearby fresh 15 nearby candidate 0 4 376000 56000 196000
+sync nearby fresh 15 nearby before 0 4 457000 134000 314000
+sync nearby fresh 16 nearby before 0 4 385000 154000 339000
+sync nearby fresh 16 nearby stock 0 2 424000 259000
+sync nearby fresh 16 nearby candidate 0 4 447000 63000 273000
+sync nearby fresh 17 nearby stock 0 2 403000 285000
+sync nearby fresh 17 nearby before 0 4 393000 152000 305000
+sync nearby fresh 17 nearby candidate 0 4 392000 58000 202000
+sync nearby fresh 18 nearby stock 0 2 379000 220000
+sync nearby fresh 18 nearby before 0 4 392000 199000 252000
+sync nearby fresh 18 nearby candidate 0 4 399000 174000 300000
+sync nearby fresh 19 nearby before 0 4 413000 149000 319000
+sync nearby fresh 19 nearby stock 0 2 451000 241000
+sync nearby fresh 19 nearby candidate 0 4 445000 86000 286000
+sync nearby fresh 20 nearby stock 0 2 388000 242000
+sync nearby fresh 20 nearby candidate 0 4 417000 63000 264000
+sync nearby fresh 20 nearby before 0 4 561000 145000 370000
+sync nearby fresh 21 nearby candidate 0 4 359000 70000 272000
+sync nearby fresh 21 nearby stock 0 2 408000 220000
+sync nearby fresh 21 nearby before 0 4 415000 173000 303000
+sync nearby fresh 22 nearby before 0 4 363000 147000 349000
+sync nearby fresh 22 nearby candidate 0 4 400000 84000 279000
+sync nearby fresh 22 nearby stock 0 2 386000 202000
+sync nearby fresh 23 nearby candidate 0 4 361000 119000 303000
+sync nearby fresh 23 nearby before 0 4 383000 164000 298000
+sync nearby fresh 23 nearby stock 0 2 380000 216000
+sync nearby pinned 0 nearby stock 33 35 409000 194000
+sync nearby pinned 0 nearby before 33 38 505000
+sync nearby pinned 0 nearby candidate 33 38 461000
+sync nearby pinned 1 nearby stock 35 37 422000
+sync nearby pinned 1 nearby candidate 38 42 389000
+sync nearby pinned 1 nearby before 38 42 418000
+sync nearby pinned 2 nearby before 42 46 442000
+sync nearby pinned 2 nearby stock 37 39 395000
+sync nearby pinned 2 nearby candidate 42 46 378000
+sync nearby pinned 3 nearby before 46 50 395000
+sync nearby pinned 3 nearby candidate 46 50 402000
+sync nearby pinned 3 nearby stock 39 41 438000
+sync nearby pinned 4 nearby candidate 50 54 447000
+sync nearby pinned 4 nearby stock 41 43 437000
+sync nearby pinned 4 nearby before 50 54 418000
+sync nearby pinned 5 nearby candidate 54 58 423000
+sync nearby pinned 5 nearby before 54 58 473000
+sync nearby pinned 5 nearby stock 43 45 435000
+sync nearby pinned 6 nearby candidate 58 62 514000
+sync nearby pinned 6 nearby before 58 62 433000
+sync nearby pinned 6 nearby stock 45 47 395000
+sync nearby pinned 7 nearby candidate 62 66 428000
+sync nearby pinned 7 nearby stock 47 49 380000
+sync nearby pinned 7 nearby before 62 66 496000
+sync nearby pinned 8 nearby before 66 70 392000
+sync nearby pinned 8 nearby candidate 66 70 482000
+sync nearby pinned 8 nearby stock 49 51 400000
+sync nearby pinned 9 nearby before 70 74 422000
+sync nearby pinned 9 nearby stock 51 53 485000
+sync nearby pinned 9 nearby candidate 70 74 422000
+sync nearby pinned 10 nearby stock 53 55 434000
+sync nearby pinned 10 nearby candidate 74 78 399000
+sync nearby pinned 10 nearby before 74 78 496000
+sync nearby pinned 11 nearby stock 55 57 382000
+sync nearby pinned 11 nearby before 78 82 444000
+sync nearby pinned 11 nearby candidate 78 82 470000
+sync nearby pinned 12 nearby candidate 82 86 390000
+sync nearby pinned 12 nearby before 82 86 412000
+sync nearby pinned 12 nearby stock 57 59 383000
+sync nearby pinned 13 nearby before 86 90 578000
+sync nearby pinned 13 nearby candidate 86 90 570000
+sync nearby pinned 13 nearby stock 59 61 470000
+sync nearby pinned 14 nearby candidate 90 94 417000
+sync nearby pinned 14 nearby stock 61 63 425000
+sync nearby pinned 14 nearby before 90 94 424000
+sync nearby pinned 15 nearby stock 63 65 649000
+sync nearby pinned 15 nearby candidate 94 98 407000
+sync nearby pinned 15 nearby before 94 98 469000
+sync nearby pinned 16 nearby before 98 102 550000
+sync nearby pinned 16 nearby stock 65 67 372000
+sync nearby pinned 16 nearby candidate 98 102 396000
+sync nearby pinned 17 nearby stock 67 69 363000
+sync nearby pinned 17 nearby before 102 106 408000
+sync nearby pinned 17 nearby candidate 102 106 441000
+sync nearby pinned 18 nearby stock 69 71 442000
+sync nearby pinned 18 nearby before 106 110 465000
+sync nearby pinned 18 nearby candidate 106 110 417000
+sync nearby pinned 19 nearby before 110 114 411000
+sync nearby pinned 19 nearby stock 71 73 445000
+sync nearby pinned 19 nearby candidate 110 114 399000
+sync nearby pinned 20 nearby stock 73 75 458000
+sync nearby pinned 20 nearby candidate 114 118 444000
+sync nearby pinned 20 nearby before 114 118 537000
+sync nearby pinned 21 nearby candidate 118 122 958000
+sync nearby pinned 21 nearby stock 75 77 452000
+sync nearby pinned 21 nearby before 118 122 455000
+sync nearby pinned 22 nearby before 122 126 415000
+sync nearby pinned 22 nearby candidate 122 126 397000
+sync nearby pinned 22 nearby stock 77 79 357000
+sync nearby pinned 23 nearby candidate 126 130 459000
+sync nearby pinned 23 nearby before 126 130 556000
+sync nearby pinned 23 nearby stock 79 81 402000
+PASS release

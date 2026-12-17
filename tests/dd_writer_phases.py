@@ -8,7 +8,6 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from dd_writer_perf import compare, make_base
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
@@ -102,6 +101,7 @@ fn timed_sync<T>(file: const T&) -> i64 {
 
 
 def main():
+    from dd_writer_perf import compare, make_base
     assert __debug__ and sqlite3.sqlite_version=="3.46.1"
     archive = ROOT/"toolchain"/ARCHIVE
     assert sha256(archive.read_bytes()).hexdigest()==ARCHIVE

@@ -1,5 +1,9 @@
 # Runtime matrix at 21bf9ab
 
+See the [later isolated write comparison](WRITE_RUNTIME.md) for the
+ordinary writer change. The HTTP and rejected decoder results below
+belong to the original pins.
+
 **Keep the shipped decoder.** The [experimental short-cell decoder](benchmarks/dd-reads/runtime-revision.patch)
 passed conformance, but it did not produce a repeatable cold-list win.
 In release, the before and trial medians with no retained WAL were

@@ -1,11 +1,27 @@
 # Runtime acceptance
 
 The long-term goal is to beat both references on the operations they
-actually provide. No aggregate score can hide a losing case. The next
-checkpoint targets revision decoding during the first KV list.
+actually provide. No aggregate score can hide a losing case. The
+[revision decoding experiment](RUNTIME_RESULTS.md) stayed outside
+ordinary builds. The [writer follow-up](WRITE_RUNTIME.md)
+measures durable KV acknowledgment and shared lookup costs. The next
+write target is the cost of validating a growing committed WAL under
+independent statement visibility.
+
 The [sidecar experiment](SIDECARS.md) did not repeat. Reordering syncs
 or retaining a snapshot between independent SQL statements would
 change the contract. Neither is an eligible optimization.
+
+## Isolated write follow-up
+
+Run [the storage comparison](WRITE_RUNTIME.md#reproduction) to compare
+the `10ff0cb` worker and the checked lookup transfers at `89e67aa`.
+Keep a single commit after TRUNCATE separate from a sequence of
+single commits, a retained stock snapshot starting at 33 frames and
+an eight-key batch. Keep reply timing, syscall traces and phase probes
+in distinct runs. Require the same two-block rule on both repeats,
+stock integrity and exact versioned rows. The replacement and
+end-to-end gates remain independent.
 
 ## References and starting point
 

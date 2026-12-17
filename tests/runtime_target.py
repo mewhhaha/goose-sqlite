@@ -79,7 +79,7 @@ def peak(pid):
                     if line.startswith("VmHWM:")))
 
 
-def stock(path):
+def stock(path,nearby=()):
     from dd_write import RESERVE,UPSERT,FLOOR
     with closing(sqlite3.connect(path,isolation_level=None)) as db:
         assert db.execute("PRAGMA journal_mode=WAL").fetchone()==("wal",)
@@ -92,6 +92,16 @@ def stock(path):
                 db.execute("BEGIN IMMEDIATE")
                 assert db.execute(RESERVE,(1,1)).rowcount==1
                 assert db.execute(UPSERT,("w","b","k",b"single","text",0,0)).rowcount==1
+                reserved=db.execute(FLOOR).fetchone()
+                db.commit()
+                assert reserved==db.execute(FLOOR).fetchone()
+                result=reserved[0]
+            elif line=="nearby\n" and nearby:
+                db.execute("BEGIN IMMEDIATE")
+                assert db.execute(RESERVE,(1,len(nearby))).rowcount==1
+                for i,key in enumerate(nearby):
+                    args=("w","b",key,b"single","text",0,len(nearby)-1-i)
+                    assert db.execute(UPSERT,args).rowcount==1
                 reserved=db.execute(FLOOR).fetchone()
                 db.commit()
                 assert reserved==db.execute(FLOOR).fetchone()
@@ -118,21 +128,25 @@ def cpu(pid):
     return time.clock_gettime_ns((~pid << 3) | 2)
 
 
-def storage(workers,ddl):
+def storage_seed(seed,ddl):
     assert sha256(ddl.read_bytes()).hexdigest()==DDL
+    with closing(sqlite3.connect(seed,isolation_level=None)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript(ddl.read_text())
+        db.execute("BEGIN")
+        db.executemany("INSERT INTO worker_kv VALUES('w','b',?,zeroblob(151),'text',0,1)",
+                       [(f"k{i:06d}",) for i in range(5200)])
+        db.execute("INSERT INTO worker_kv VALUES('w','b','k',x'616263','text',0,1)")
+        db.execute("UPDATE state_floor SET version=1")
+        db.commit()
+    assert seed.stat().st_size>128*4096
+
+
+def storage(workers,ddl):
     with TemporaryDirectory() as tmp, ExitStack() as stack:
         root=Path(tmp)
         seed=root/"seed.db"
-        with closing(sqlite3.connect(seed,isolation_level=None)) as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(ddl.read_text())
-            db.execute("BEGIN")
-            db.executemany("INSERT INTO worker_kv VALUES('w','b',?,zeroblob(151),'text',0,1)",
-                           [(f"k{i:06d}",) for i in range(5200)])
-            db.execute("INSERT INTO worker_kv VALUES('w','b','k',x'616263','text',0,1)")
-            db.execute("UPDATE state_floor SET version=1")
-            db.commit()
-        assert seed.stat().st_size>128*4096
+        storage_seed(seed,ddl)
         paths,procs,readers={},{},{}
         for tag in TAGS:
             folder=root/tag
