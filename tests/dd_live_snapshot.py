@@ -1,4 +1,4 @@
-"""Linux L79 signed server and stock DD's actual default JS + Scriptw fixtures."""
+"""Linux L80 signed server and stock DD's actual default JS + Scriptw fixtures."""
 from contextlib import ExitStack, closing
 from hashlib import sha256
 import json
@@ -6,12 +6,14 @@ from pathlib import Path
 import shutil
 import sqlite3
 import sys
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import full_dd_native
 import live_registered
 import read_freshness
+import test_snapshot_transfer as transfer
 import memory_contract as contract
 from memory_contract import io
 
@@ -73,6 +75,50 @@ def check(stock,server):
                         print("PASS",mode,"stock" if reference else "registered","restart",restart,"two reads and integrity")
 
 
+def recycled_reads(oracle,server):
+    """Use L80's compact point request against a long-lived stock WAL."""
+    with TemporaryDirectory() as tmp:
+        base=Path(tmp)
+        io.prepare(base,oracle,"compact",1000)
+        for label,exe in (("stock",oracle),("registered",server)):
+            data=base/label
+            shutil.copytree(base/"data",data)
+            path=data/"state/shard-12.db"
+            wal=path.with_suffix(".db-wal")
+            times=[]
+            with io.serve(exe,data,label=="stock",None) as port, \
+                    closing(sqlite3.connect(path,isolation_level=None,timeout=1)) as db:
+                assert io.call(port,"read")== (200,io.value(1000))
+                db.execute("PRAGMA wal_autocheckpoint=0")
+                assert db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()==(0,0,0)
+                for _ in range(33):
+                    db.execute("UPDATE state_floor SET version=version+1")
+                extent=32+33*4120
+                inode=wal.stat().st_ino
+                for version in range(35,55):
+                    assert db.execute("PRAGMA wal_checkpoint(RESTART)").fetchone()[0]==0
+                    salts=wal.read_bytes()[16:24]
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("UPDATE state_floor SET version=?",(version,))
+                    db.execute("UPDATE memory_meta SET max_version=?",(version,))
+                    assert db.execute("UPDATE memory_state SET version=?,value=? WHERE item_key='k1000'",
+                                      (version,io.encoded(version))).rowcount==1
+                    db.commit()
+                    assert wal.stat().st_ino==inode and wal.stat().st_size==extent
+                    assert wal.read_bytes()[16:24]!=salts
+                    start=time.monotonic_ns()
+                    response=io.call(port,"read")
+                    times.append(time.monotonic_ns()-start)
+                    assert response==(200,io.value(version)),(label,version,response[0],response[1][:100])
+                assert db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()==(0,0,0)
+                assert db.execute("PRAGMA integrity_check").fetchone()==("ok",)
+            with io.serve(exe,data,label=="stock",None) as port:
+                assert io.call(port,"read")== (200,io.value(54))
+            times.sort()
+            print("PASS",label,"20 HTTP reads immediately after stock recycle, bytes",extent,
+                  "p50/p95 ns",times[9],times[18],"final 54 after restart")
+
+
 if __name__=="__main__":
     if not __debug__ or sqlite3.sqlite_version!="3.46.1":
         raise SystemExit("requires assertions and pinned stock SQLite")
@@ -82,7 +128,7 @@ if __name__=="__main__":
     work=Path.cwd()
     print("NOT RUN Linux historical read-cost comparison or extended transport")
     assert revision != full_dd_native.INDEXED
-    # Use the host's normal L79 registrations with the current SQLite
+    # Use the host's normal L80 registrations with the current SQLite
     # commit. Keep its historical comparison pins and tests separate.
     register=live_registered.install
     def install(tree):
@@ -95,6 +141,10 @@ if __name__=="__main__":
         oracle,server=Path(stock),work/revision
         check(oracle,server)
         contract.snapshot_limits(oracle,server)
+        for case in (transfer.snapshots,transfer.cancel_list):
+            with TemporaryDirectory() as tmp:
+                case(oracle,server,Path(tmp))
+        recycled_reads(oracle,server)
         read_freshness.verify(oracle,server)
         with TemporaryDirectory() as tmp:
             data=Path(tmp)

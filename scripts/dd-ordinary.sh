@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# L79 with the current committed SQLite provider. No consumer checkout edits.
+# L80 with the current committed SQLite provider. No consumer checkout edits.
 set -euo pipefail
 umask 077
 if [[ $# != 4 && $# != 5 ]]; then
@@ -16,7 +16,7 @@ if [[ $# -ge 5 ]]; then stock=$(realpath "$5"); fi
 cd "$(dirname "$0")/.."
 root=$PWD
 rev=$(git rev-parse HEAD)
-host=4c1a0a0aa7f0f47144845f7485bca3e165b1b565
+host=1d0d203a643abe5cec465d19d623fd67ed24c137
 codec=eda743b860182a4c4433940cc51680aa1b00bca0
 web=5e8e85621f8328757f691698e4cc4079d33e3c1e
 git -C "$linux" cat-file -e "$host^{commit}"
