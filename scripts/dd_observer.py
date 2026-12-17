@@ -61,6 +61,21 @@ def stage_observer(src, app):
         definition(storage,"fn state_mem_load_snapshot_json("),
         definition(storage,"fn memory_point("),
         definition(storage,"fn memory_items("),
+        definition(storage,"fn state_mem_get_command("),
+        definition(storage,"fn state_mem_commit_nodes("),
+        definition(storage,"fn shard_bump_floor("),
+        definition(storage,"fn apply_memory_nodes("),
+        definition(storage,"fn memory_step("),
+        definition(storage,"fn memory_replay("),
+        section(storage,"struct SqlJob {","struct SqlDone {"),
+        definition(storage,"fn add_memory_commit("),
+        definition(storage,"fn apply_memory_group("),
+        # Keep the original synchronous body including BEGIN and COMMIT.
+        # The harness supplies the job and consumes its result instead of qput.
+        "fn memory_worker(job: const SqlJob&, rows: u8[>..]&, memory: MemoryResult&) -> bool {\n"
+        "        var ok = false;\n"+
+        section(storage.split("thread_fn sql_worker()",1)[1],"        if job.memory {","        let token =")+
+        "    return ok;\n}",
         definition(storage,"fn state_kv_get("),
         section(storage,"struct KeySpan {","// --- Keyed Memory"),
         definition(storage,"fn storage_checkpoint_json("),

@@ -1130,6 +1130,43 @@ There is no separate upper-bound or cursor parameter.
   Empty-prefix SQL is tested directly. Materializing all 1,000 values in JS
   can exhaust the stock Scriptw fuel budget even with a small result limit.
 
+### DD raw Memory transactions
+
+Run `tests/gate.py dd-raw` after `scripts/dd.sh`. The disposable owner
+executes the [pinned worker body](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae/src/dd_storage.goose#L1385-L1415)
+between job delivery and completion. Include the original parser,
+parameter binding, single and grouped commit paths. Stock SQLite
+independently executes the inventoried SQL on a second database. Compare
+replies, committed count, cached floor and all typed rows with rowids.
+Bound each attempt timestamp by the test clock. Keep the ordinary native
+dispatcher and its typed adapter separate from this synchronous gate.
+
+* Hold one pinned snapshot and writer loan through command lookup,
+  revision check, conditional floor update and fallback RETURNING. Keep
+  repeated state edits visible to subsequent statements. Require the
+  matching meta, preserve owner epoch and bind the checked receipt key
+  before completion. Validate each outbox ID, ordinal and revision.
+* Support one named dd_item savepoint at a time. Snapshot dirty pages
+  and the floor, restore both on failure, then release. Publish one WAL
+  commit after the last successful release. A replay reserves nothing.
+  Refuse a partial command or an unfinished mutation. Rollback and close
+  discard private pages.
+* The compact writer accepts at most 128 pages with local Memory tables
+  and indexes. Use at most nine dirty roots plus the commit header.
+  The shared arena grows on first use per concurrent loan by 137 pages
+  (128 base and nine saved pages) with at most 34 loans. Current pages
+  and keys use the existing transaction buffer. Input fields are at most
+  4 KiB and MemoryVersion keys at most 256 bytes. A row and its index
+  entry must fit their respective leaves. No split Memory mutation,
+  mixed KV/Memory transaction, arbitrary SQL or nested savepoints.
+* Test a failed command after receipt and effects, same-group replay,
+  two entities on one shard, invalid bindings, abandoned loans, oversized
+  rows, pinned stock reads, stock writes above 2^53 and checkpoint.
+  Interrupt writes and final sync. A missing acknowledgement can mean
+  a fully visible commit on reopen. Never retry that mutation blindly.
+  The worker's provisional counts are invalid on outer failure. Only
+  a successful completion can release replies or actions.
+
 ### DD default Memory snapshot
 
 Run the unedited pinned DD state_mem_load_snapshot_json through `disposable-storage snapshot WORKER BINDING ENTITY`. The exact UNION returns a NULL / integer revision / NULL row even for an absent entity. Under that same reader mark, visit every live key in SQLite BINARY order including promoted entries. Preserve BLOB contents and encoding. The caller emits a decimal revision string. Support at most 1,024 live entries, 3,075 projected fields including the revision row, and 512 KiB of text and BLOB bytes combined. Refuse excess data before returning the first row. No automatic read scope or hidden marks between callbacks.

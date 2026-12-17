@@ -12,6 +12,7 @@ import sqlite.deployment;
 import sqlite.catalog;
 import sqlite.sql_control;
 import sqlite.sql_owner;
+import sqlite.sql_memory;
 import sqlite.sql_checkpoint;
 
 struct Item {
@@ -21,6 +22,7 @@ struct Item {
 }
 
 struct Pending {
+    raw: RawMemory = RawMemory {},
     window: bool = false,
     at_limit: bool = false,
     control: bool = false,
@@ -92,6 +94,7 @@ fn commit_window(c: Connection&, w: pager_linux::Window&) -> bool {
 }
 
 fn discard(tx: Pending&) {
+    release_memory(tx.raw);
     for i in tx.used { tx.data[i] = 0; }
     for i in tx.scratch { tx.data[tx.data.len-1-i] = 0; }
     tx.scratch = 0;
@@ -327,6 +330,7 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
 }
 
 fn publish<S>(c: Connection&, tx: const Pending&, hook: S&) -> sqlite::Outcome {
+    if tx.raw.slot >= 0 { return publish_memory(c,tx,hook); }
     if tx.control {
         var monitor = Recovery {};
         let op = sqlite::Deployment { history: tx.data[..tx.history_end], active: tx.data[tx.history_end..tx.used] };
@@ -399,7 +403,12 @@ fn execute(c: Connection&, tx: Pending&) -> i64 {
         discard(tx);
         return if release_writer(c) { 0 } else { -1 };
     }
-    if c.failed { return -1; }
+    if c.failed && c.plan != Plan.Undo { return -1; }
+    if memory_statement(c.plan) { return memory_execute(c,tx); }
+    if tx.raw.slot >= 0 {
+        if c.plan != Plan.Commit || tx.raw.save || !complete_memory(tx.raw) { return -1; }
+        return commit(c,tx);
+    }
     if tx.control {
         if c.plan != Plan.Commit { return bind_deployment(c,tx); }
         if tx.history_end == 0 || tx.used == tx.history_end { return -1; }

@@ -83,19 +83,26 @@ fn add_item(changes: Revisions&, entity: Key, item: const u8[:], value: const u8
 
 fn stage_command(tx: ChangeSet&, cmd: Command, items: const Revisions&, version: i64, epoch: i64) -> bool {
     if stage_rows(tx, 5, items, version-1).len != 0 { return false; }
+    return stage_meta(tx,cmd.entity,version,epoch) && stage_receipt(tx,cmd,version);
+}
+
+fn stage_meta(tx: ChangeSet&, entity: Key, version: i64, epoch: i64) -> bool {
     var meta = Revisions {};
     var record: u8[>..] = [];
-    key_header(record, cmd.entity);
+    key_header(record, entity);
     record.push(positive_type(version));
     record.push(positive_type(epoch));
-    key_body(record, cmd.entity);
+    key_body(record, entity);
     positive_body(record, version);
     positive_body(record, epoch);
-    if !append_change(meta, record[..], Action.Upsert)
-        || stage_rows(tx, 7, meta, version-1).len != 0 { return false; }
+    return append_change(meta, record[..], Action.Upsert)
+        && stage_rows(tx, 7, meta, version-1).len == 0;
+}
+
+fn stage_receipt(tx: ChangeSet&, cmd: Command, version: i64) -> bool {
     if cmd.token.len == 0 { return true; }
     var commands = Revisions {};
-    record.clear();
+    var record: u8[>..] = [];
     key_header(record, cmd.entity);
     write_varint(record, 13 + 2 * cmd.token.len);
     write_varint(record, 12 + 2 * cmd.result.len);
@@ -110,8 +117,12 @@ fn stage_command(tx: ChangeSet&, cmd: Command, items: const Revisions&, version:
 
 fn add_effect(changes: Revisions&, entity: Key, version: i64, kind: const u8[:],
         payload: const u8[:], now_ms: i64) -> bool {
-    if now_ms < 0 || kind.len == 0 { return false; }
-    let ordinal = changes.entries.len;
+    return add_effect_at(changes,entity,version,kind,payload,now_ms,changes.entries.len);
+}
+
+fn add_effect_at(changes: Revisions&, entity: Key, version: i64, kind: const u8[:],
+        payload: const u8[:], now_ms: i64, ordinal: i64) -> bool {
+    if now_ms < 0 || kind.len == 0 || ordinal < 0 { return false; }
     var id: u8[>..] = [];
     format_int(id, version);
     id.push(':');

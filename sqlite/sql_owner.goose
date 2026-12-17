@@ -13,6 +13,7 @@ import sqlite.leaf;
 import linux.file;
 import linux.lock;
 import sqlite.sql_write;
+import sqlite.sql_memory;
 import sqlite.window;
 import sqlite.read_prefix;
 import sqlite.sql_checkpoint;
@@ -20,7 +21,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Prefix, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, ListAll, ListWorker, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, Bump, Increment, StatePut, StateDelete, Meta, Receipt, Effect, Save, Undo, Release, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Prefix, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, ListAll, ListWorker, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -213,6 +214,16 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "DELETE FROM cache_entries WHERE namespace = ? AND cache_key = ?" { return Plan.CacheDelete; }
     if sql == "INSERT INTO cache_entries (namespace, cache_key, status, headers_json, body, vary, expires_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(namespace, cache_key) DO UPDATE SET status = excluded.status, headers_json = excluded.headers_json, body = excluded.body, vary = excluded.vary, expires_at_ms = excluded.expires_at_ms, updated_at_ms = excluded.updated_at_ms" { return Plan.CachePut; }
     if sql == "DELETE FROM cache_entries WHERE namespace = ? AND cache_key = ? AND expires_at_ms <= ?" { return Plan.CacheExpire; }
+    if sql == "UPDATE state_floor SET version = ? WHERE singleton = 1 AND version < ?" { return Plan.Bump; }
+    if sql == "UPDATE state_floor SET version = version + 1 WHERE singleton = 1 RETURNING version" { return Plan.Increment; }
+    if sql == "INSERT INTO memory_state (worker, binding, entity_key, item_key, value, encoding, deleted, version) VALUES (?, ?, ?, ?, ?, ?, 0, ?) ON CONFLICT(worker, binding, entity_key, item_key) DO UPDATE SET value = excluded.value, encoding = excluded.encoding, deleted = 0, version = excluded.version" { return Plan.StatePut; }
+    if sql == "DELETE FROM memory_state WHERE worker = ? AND binding = ? AND entity_key = ? AND item_key = ?" { return Plan.StateDelete; }
+    if sql == "INSERT INTO memory_meta (worker, binding, entity_key, max_version, owner_epoch) VALUES (?, ?, ?, ?, 1) ON CONFLICT(worker, binding, entity_key) DO UPDATE SET max_version = excluded.max_version" { return Plan.Meta; }
+    if sql == "INSERT INTO memory_commands (worker, binding, entity_key, idempotency_key, result_blob, revision) VALUES (?, ?, ?, ?, ?, ?)" { return Plan.Receipt; }
+    if sql == "INSERT INTO memory_outbox (worker, binding, entity_key, effect_id, revision, ordinal, kind, payload_blob, status, attempt_count, next_attempt_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)" { return Plan.Effect; }
+    if sql == "SAVEPOINT dd_item" { return Plan.Save; }
+    if sql == "ROLLBACK TO dd_item" { return Plan.Undo; }
+    if sql == "RELEASE dd_item" { return Plan.Release; }
     if sql == "BEGIN IMMEDIATE" { return Plan.Begin; }
     if sql == "COMMIT" { return Plan.Commit; }
     if sql == "ROLLBACK" { return Plan.Rollback; }
@@ -319,12 +330,15 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
         if p != Plan.Commit && p != Plan.Rollback {
             if writes[i].control {
                 if p != Plan.History && p != Plan.Activate { return -1; }
-            } else if p != Plan.Reserve && p != Plan.Upsert && p != Plan.Floor { return -1; }
+            } else if memory_statement(p) {
+                if writes[i].window || writes[i].count != 0 { return -1; }
+            } else if writes[i].raw.slot >= 0 || (p != Plan.Reserve && p != Plan.Upsert && p != Plan.Floor) { return -1; }
         }
-        if pool[i].failed && p != Plan.Rollback { return -1; }
+        if pool[i].failed && p != Plan.Rollback && p != Plan.Undo { return -1; }
     } else {
         if (p == Plan.Begin || p == Plan.Activate) && !pool[i].writable { return -1; }
-        if p == Plan.History || p == Plan.Reserve || p == Plan.Upsert || p == Plan.Commit || p == Plan.Rollback { return -1; }
+        if (memory_statement(p) && p != Plan.Saved && p != Plan.MemoryVersion)
+            || p == Plan.History || p == Plan.Reserve || p == Plan.Upsert || p == Plan.Commit || p == Plan.Rollback { return -1; }
     }
     let token = issue();
     if token < 0 { return -1; }
@@ -340,7 +354,7 @@ fn finish_on(db: i64, stmt: i64) -> bool {
     if scoped_reads >= 0 && pool[i].step == Step.Error { read_failed = true; }
     release_result(i);
     pool[i].stmt = 0;
-    if pool[i].active && (pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert
+    if pool[i].active && (memory_statement(pool[i].plan) || pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert
         || pool[i].plan == Plan.History || pool[i].plan == Plan.Activate)
         && pool[i].step != Step.Done { pool[i].failed = true; }
     pool[i].params = [Parameter {}; 10];
@@ -368,6 +382,11 @@ fn close(db: i64) {
 }
 
 fn parameters(p: Plan) -> i64 {
+    if p == Plan.Bump { return 2; }
+    if p == Plan.StateDelete || p == Plan.Meta { return 4; }
+    if p == Plan.Receipt { return 6; }
+    if p == Plan.StatePut { return 7; }
+    if p == Plan.Effect { return 9; }
     if p == Plan.KvList { return 5; }
     if p == Plan.KvTuple { return 3; }
     if p == Plan.Saved || p == Plan.Point || p == Plan.Get || p == Plan.Prefix { return 4; }

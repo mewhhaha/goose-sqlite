@@ -15,11 +15,11 @@ coverage of the pinned spellings, not runtime frequency or arbitrary SQL.
 | KV | Value, tuple, prefix and cursor list. IMMEDIATE, reserve, floor, upsert, commit and rollback | dd-write, dd-grouped-kv, dd-scatter. Includes tombstones and ordered coalescing. |
 | Cache | Get, upsert and key delete | dd-cache. The original expiry lookup and delete can race refresh. Conditional expiry is opt-in. |
 | Memory reads | Version, snapshot, initial items, point, exact item, prefix continuation and command receipt | dd-ranges, dd-observer, dd-split and [stock HTTP comparison](tests/dd_prefix_live.py). Complete prefix up to 1,024 live rows and 512 KiB of projected data. |
-| Memory writes | Typed grouped adapter for bounded state, meta, commands and outbox | Staged dispatcher and ordinary registered server. Raw SQL lacks conditional floor bump, increment RETURNING, state upsert and delete, meta upsert, command and outbox insert, SAVEPOINT, ROLLBACK TO and RELEASE. The adapter does not prove the original worker path. |
+| Memory writes | Conditional floor and increment RETURNING, state upsert and delete, meta upsert, command and outbox inserts, SAVEPOINT, ROLLBACK TO and RELEASE | [dd-raw](tests/dd_raw.py) executes the pinned worker body with the memory64 owner. Compact shards and local Memory roots only. The ordinary composed dispatcher still uses the typed grouped adapter. |
 | Deployment control | History and active publication, restore, detail, worker match, rollback lookup and reactivation, undeploy, expiry and both history lists | dd-deploy. At most 341 projected summaries. No control freelist. |
 | Deploy tokens | No token SQL | Insert, list, detail, delete, hash lookup and conditional use increment missing. Private admin authentication does not exercise token SQL. |
 
-46 recognized shapes, 16 missing. On SQLite provider 432f802 the ordinary
+56 recognized shapes, six missing. Of the previous 17 gaps, prefix continuation and all ten Memory transaction statements now have direct tests. On SQLite provider 432f802 the ordinary
 registered server returned 503 for authenticated deployment listing and
 undeploy on a stock-created control database. The active pointer remained
 on disk. Restoring an already expired temporary deployment entered DD's
@@ -31,11 +31,11 @@ restart, rollback, public responses and stock reopen. Both servers start
 from copies of one stock control with its temporary deadline moved into
 the past. The SQL test also covers a concurrent replacement and no-op writes.
 
-**Next executable gap.** Raw Memory transactions must reserve the floor
-and expose staged state on the same writer loan. Exercise the original
-DD callers, including stale floor fallback, savepoint rollback, duplicate
-receipt and outbox ordering. Never commit a floor on its own to claim
-support for one of the mutation shapes.
+**Next executable gap.** Exercise token creation, public lookup, use
+accounting and revocation against stock with competing requests. Preserve
+the original checks on expiry and limits. Separately test the actual native
+worker queue, acknowledgments and cancellation against the same raw SQL
+contract before treating the staged worker as a replacement.
 
 ## Release boundaries
 

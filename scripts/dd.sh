@@ -77,6 +77,7 @@ timeout 90 /usr/bin/python3 -B tests/gate.py dd-grouped-kv
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-scatter
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-ranges
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-split
+timeout 90 /usr/bin/python3 -B tests/gate.py dd-raw
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-tree
 timeout 90 /usr/bin/python3 -B tests/gate.py dd-recycle
 timeout 60 /usr/bin/python3 -B tests/gate.py wal-copy

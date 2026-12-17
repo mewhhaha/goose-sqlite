@@ -12,7 +12,6 @@ TOKEN = re.compile(r'//[^\n]*|"(?:[^"\\]|\\.)*"')
 # Lines are meaningful only in the archive checked by dd.sh. A pin change
 # requires review of both the literal and the runtime path that consumes it.
 GAPS = {
-    "memory-transaction": {311,319,997,1006,1021,1034,1066,1367,1372,1376},
     "deploy-token": {522,553,570,584,591,599},
 }
 

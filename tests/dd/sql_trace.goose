@@ -315,7 +315,71 @@ fn startup(argv: u8[:][:]) {
     ddsql::allow_storage_init = true;
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
-    if op == "bind-prefix" {
+    if op == "raw-guard" {
+        let db = ensure_state_shard(g_storage,state_shard_index("worker","binding","entity"));
+        let other = ensure_state_shard(g_storage,state_shard_index("worker","binding","other"));
+        assert(db > 0 && other > 0 && db != other);
+        var params = SqlParams {};
+        sqlp_reset(params);
+        sqlp_i64(params,1);
+        sqlp_i64(params,1);
+        let bump = "UPDATE state_floor SET version = ? WHERE singleton = 1 AND version < ?";
+        assert(sql_prepare(db,bump) < 0);
+        for id in [db,other] {
+            assert(dd_db_exec(id,"BEGIN IMMEDIATE","") >= 0);
+            assert(dd_db_exec(id,bump,sqlp_finish(params)) == 1);
+            assert(dd_db_exec(id,"COMMIT","") < 0);
+        }
+        dd_db_close(other);
+        assert(dd_db_exec(db,"ROLLBACK","") >= 0);
+        assert(read_floor(db) == 0);
+        assert(dd_db_exec(db,"BEGIN IMMEDIATE","") >= 0);
+        assert(dd_db_exec(db,"SAVEPOINT dd_item","") >= 0);
+        let stmt = sql_prepare(db,bump);
+        assert(stmt > 0 && sql_bind_number(stmt,1,1,1) == 0 && sql_bind_number(stmt,2,1,2) == 0);
+        assert(sql_next(stmt) < 0);
+        sql_finish(stmt);
+        stale(stmt);
+        assert(sql_prepare(db,"COMMIT") < 0);
+        assert(dd_db_exec(db,"ROLLBACK TO dd_item","") >= 0);
+        assert(dd_db_exec(db,"RELEASE dd_item","") >= 0);
+        assert(dd_db_exec(db,"COMMIT","") >= 0 && read_floor(db) == 0);
+    }
+    else if op == "raw" {
+        let idx = state_shard_index("worker","binding","entity");
+        let db = ensure_state_shard(g_storage,idx);
+        let floor,ok = parse_int(argv[3]);
+        assert(db > 0 && ok && argv.len >= 7 && (argv.len-4)%3 == 0);
+        let n = (argv.len-4)/3;
+        var job = SqlJob { db: db, token: idx, write: true, memory: n == 1, floor: floor,
+            name_len: 6, binding_len: 7, key_end: 13, batch: [], .. };
+        for i in n {
+            let expected,valid = parse_int(argv[4+3*i]);
+            let entity = argv[5+3*i];
+            assert(valid && state_shard_index("worker","binding",entity) == idx);
+            var data: u8[>..] = [];
+            data.append("binding");
+            data.append(entity);
+            data.append(argv[6+3*i]);
+            if n == 1 {
+                job.key_end = 7+entity.len;
+                job.expected = expected;
+                job.batch.append("worker");
+                job.batch.append(data);
+            } else {
+                add_memory_commit(job.batch,"worker",data[..],7,7+entity.len,expected);
+                job.group_count += 1;
+            }
+        }
+        var rows: u8[>..] = [];
+        var result = MemoryResult {};
+        let success = memory_worker(job,rows,result);
+        print(if success { 1 } else { 0 });
+        print(result.floor);
+        print(result.committed);
+        write_stdout(rows[..]);
+    }
+    else if op == "bind-prefix" {
         let db = ensure_state_shard(g_storage,state_shard_index("worker","binding","entity"));
         let stmt = sql_prepare(db,MEMORY_PREFIX_SQL);
         assert(stmt > 0 && sql_parameters(stmt) == 4 && sql_columns(stmt) == 2);
