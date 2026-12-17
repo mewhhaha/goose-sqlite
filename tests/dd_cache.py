@@ -257,32 +257,38 @@ class TestCache(unittest.TestCase):
             self.assertEqual(self.log.stat().st_size,0)
 
     def test_capacity(self):
-        # Enough stock-built table and index leaves to cross the original
-        # extent cap. Keep the index at one interior level.
-        keys = [("ns",f"{i:04d}/"+"p"*151) for i in range(360)]
+        self.capacity(151,3,1)
+
+    def test_deep(self):
+        self.capacity(228,1,3)
+
+    def capacity(self,width,repeats,branches):
+        keys = [("ns",f"{i:04d}/"+"p"*width) for i in range(360)]
         rng = random.Random(7890)
         rng.shuffle(keys)
         self.db.execute("BEGIN")
         self.db.executemany("INSERT INTO cache_entries VALUES(?,?,200,'{}',?,'',NULL,1)",
-                            [(*key,key[1].encode()*3) for key in keys])
+                            [(*key,key[1].encode()*repeats) for key in keys])
         self.db.commit()
         self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
         pages,_ = audit(self,self.db)
         self.assertGreater(pages,64)
         self.assertLessEqual(pages,128)
         nodes = self.db.execute("SELECT name,count(*) FROM dbstat WHERE pagetype='internal' GROUP BY name").fetchall()
-        self.assertEqual(dict(nodes),{"cache_entries":1,"sqlite_autoindex_cache_entries_1":1})
+        self.assertEqual(dict(nodes),{"cache_entries":1,"sqlite_autoindex_cache_entries_1":branches})
         old = self.db.execute("SELECT rowid,namespace,cache_key,body FROM cache_entries ORDER BY rowid").fetchall()
         ref = self.connect()
         ref.execute("BEGIN")
         ref.execute("SELECT count(*) FROM cache_entries").fetchone()
         for key in keys[::89]:
-            self.assertEqual(self.compare(key)[0][2],key[1].encode()*3)
+            self.assertEqual(self.compare(key)[0][2],key[1].encode()*repeats)
             self.assertEqual(self.cache("delete",key=key),b"1\n")
         for key in keys[::89]:
             self.assertEqual(self.cache("put",payload(b"replaced"),key=key),b"1\n")
         self.assertEqual(ref.execute("SELECT rowid,namespace,cache_key,body FROM cache_entries ORDER BY rowid").fetchall(),old)
         ref.rollback()
+        if branches>1:
+            self.assertGreater(self.db.execute("SELECT count(*) FROM dbstat WHERE name='sqlite_autoindex_cache_entries_1' AND pagetype='internal'").fetchone()[0],1)
         self.assertTrue(json.loads(run(self.data,"checkpoint"))["checkpoint"]["cache"])
         self.assertEqual(self.log.stat().st_size,0)
         self.assertEqual(audit(self,self.db)[0],pages)
@@ -291,11 +297,14 @@ class TestCache(unittest.TestCase):
         self.db = self.connect()
         self.assertEqual(self.db.execute("SELECT count(*) FROM cache_entries").fetchone(),(len(keys),))
         self.assertEqual(dict(self.db.execute("SELECT cache_key,body FROM cache_entries")),
-                         {k:b"replaced" if (ns,k) in keys[::89] else k.encode()*3 for ns,k in keys})
+                         {k:b"replaced" if (ns,k) in keys[::89] else k.encode()*repeats for ns,k in keys})
         audit(self,self.db)
 
     def test_index(self):
         self.index_cycle(48,390,30)
+
+    def test_collapse(self):
+        self.index_cycle(32,810,24)
 
     def index_cycle(self,count,width,seed_count):
         # Stock builds the original interior node with its own split policy.
@@ -358,7 +367,9 @@ class TestCache(unittest.TestCase):
                 put(key,b"fresh")
             peak,_,nodes = check()
             self.assertGreaterEqual(len(nodes),6)
-            divider = twin.execute(rows).fetchall()[nodes[1][2]][1:3]
+            leftmost, = self.db.execute("""SELECT ncell FROM dbstat WHERE name=? AND pagetype='leaf'
+                                           ORDER BY path LIMIT 1""",(name,)).fetchone()
+            divider = twin.execute(rows).fetchall()[leftmost][1:3]
             before = index_bytes()
             put(divider,b"refresh",FUTURE)
             fetch(divider)

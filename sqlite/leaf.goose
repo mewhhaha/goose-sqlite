@@ -43,7 +43,7 @@ const CONTROL_ROOTS: i64 = 8;
 // past the size of a shard, so a page count cannot identify the schema.
 fn history_leaves(db: Database, leaves: i64[>..]&) -> bool {
     var seen: u8[MAX_PAGER_PAGES] = [0; MAX_PAGER_PAGES];
-    return children(db,2,seen[..],leaves,CONTROL_ROOTS,false,MAX_HISTORY_RECORD);
+    return table_children(db,2,seen[..],leaves,CONTROL_ROOTS,MAX_HISTORY_RECORD);
 }
 
 fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
@@ -77,7 +77,7 @@ fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
     sort(keys[..]) { a,b => index_less(a,b) };
     var layout = TreeLayout {};
     if !control && (number == 2 || number == 3) && !mutable_children(db,number,layout) { return false; }
-    return check_index(db,number+1,layout.indexes[..],keys[..]);
+    return check_index(db,number+1,layout.runs[..],keys[..]);
 }
 
 // Token tables and their two indexes are opaque to the writer. Require
@@ -356,7 +356,7 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
     sort(keys[..]) { a, b => index_less(a, b) };
     var layout = TreeLayout {};
     if mutable && !mutable_children(db,number,layout) { return "unsupported shard layout"; }
-    if !check_index(db, number+1, layout.indexes[..], keys[..]) {
+    if !check_index(db, number+1, layout.runs[..], keys[..]) {
         return if number == 3 { "inconsistent KV index" } else { "inconsistent primary index" };
     }
     var rebuild = false;

@@ -535,7 +535,24 @@ class TestPager(unittest.TestCase):
         self.assertEqual(query(self.path,"""SELECT ncell FROM dbstat
                          WHERE name='sqlite_autoindex_worker_kv_1' AND pagetype='internal'"""),
                          [{"ncell":4}])
-        self.stage(image,24,"w","b","zz"+"q"*990,"raw","",error="KV index page limit")
+        # Promote past the original root twice. Stock must see the
+        # complete sorted projection including every interior key.
+        deep = image
+        for i in range(24,130):
+            args = deep,i,"w","b",f"{i:03d}"+"q"*989,"raw",""
+            grown = self.stage(*args)
+            if i in (24,124):
+                self.assertEqual(self.replay(grown,self.stage(*args,output="journal")),deep)
+            deep = grown
+        self.verify(deep,130)
+        with closing(sqlite3.connect(self.path)) as db:
+            depth = db.execute("""SELECT max(length(path)-length(replace(path,'/','')))
+                                  FROM dbstat WHERE name='sqlite_autoindex_worker_kv_1'""").fetchone()
+            self.assertEqual(depth,(4,))
+            rows = db.execute("""SELECT key,rowid FROM worker_kv INDEXED BY sqlite_autoindex_worker_kv_1
+                                 ORDER BY worker,binding,key""").fetchall()
+            self.assertEqual(rows,sorted([(f"{i:02d}"+"q"*990,i+1) for i in range(24)]+
+                                         [(f"{i:03d}"+"q"*989,i+1) for i in range(24,130)]))
         # An update preserves the preexisting branch and every index leaf.
         changed = self.stage(image,24,"w","b","04"+"q"*990,"raw","ff")
         self.verify(changed,25)

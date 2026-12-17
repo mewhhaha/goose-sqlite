@@ -108,7 +108,11 @@ class TestRecycle(unittest.TestCase):
             self.assertEqual(db.execute(self.query).fetchall(),expected)
             self.assertEqual(audit(self,db),inventory)
             if self.index_mode:
-                self.assertEqual(raw(path)[8192],2 if len(expected)==5 else 10)
+                self.assertEqual(raw(path)[8192],2 if len(expected)>=5 else 10)
+                if self.index_mode=="promote":
+                    count = db.execute("""SELECT count(*) FROM dbstat WHERE
+                        name='sqlite_autoindex_cache_entries_1' AND pagetype='internal'""").fetchone()
+                    self.assertEqual(count,(3 if visible else 1,))
                 db.execute("UPDATE cache_entries SET body=x'aa' WHERE rowid=1")
                 audit(self,db)
                 return
@@ -157,18 +161,25 @@ class TestRecycle(unittest.TestCase):
     def test_index(self):
         # Four long keys fit both roots. A fifth splits both, then removal
         # returns all four children. Exercise append, collapse and reuse.
-        for mode in ("split","merge","refill"):
+        for mode in ("split","merge","refill","promote"):
             with self.subTest(mode=mode):
                 self.seed(True,index_mode=mode)
                 self.schedule()
 
     def seed_index(self,path):
-        keys = [str(i)+"q"*840 for i in range(5)]
+        promote = self.index_mode=="promote"
+        total = 25 if promote else 5
+        keys = [f"{i:02d}"+"q"*840 for i in range(total)]
         merge = self.index_mode=="merge"
         self.query = "SELECT rowid,cache_key,body FROM cache_entries ORDER BY rowid"
         with closing(sqlite3.connect(path,isolation_level=None)) as db:
+            count = 23 if promote else 5 if merge else 4
             db.executemany("INSERT INTO cache_entries VALUES('ns',?,200,'{}',x'01','',NULL,1)",
-                           [(k,) for k in keys[:5 if merge else 4]])
+                           [(k,) for k in keys[:count]])
+            if promote:
+                self.assertEqual(run(self.seed_dir,"cache","put","ns",keys[23],payload(b"four")),b"1\n")
+                self.assertEqual(db.execute("""SELECT count(*) FROM dbstat WHERE
+                    name='sqlite_autoindex_cache_entries_1' AND pagetype='internal'""").fetchone(),(1,))
             if self.index_mode=="refill":
                 db.execute("UPDATE cache_entries SET body=zeroblob(12288) WHERE rowid=1")
                 db.execute("UPDATE cache_entries SET body=x'01' WHERE rowid=1")
@@ -177,14 +188,14 @@ class TestRecycle(unittest.TestCase):
             self.old = db.execute(self.query).fetchall()
             self.before = audit(self,db)
             self.base,self.prefix = raw(path),raw(path.with_suffix(".db-wal"))
-            self.assertEqual(self.base[8192],2 if merge else 10)
+            self.assertEqual(self.base[8192],2 if merge or promote else 10)
         pair(path,self.base,self.prefix)
-        self.new = self.old[:-1] if merge else [*self.old,(5,keys[4],b"new")]
-        self.after = (7,set(range(4,8)) if merge else set())
-        self.frames = 4 if merge else 7
+        self.new = self.old[:-1] if merge else [*self.old,(total,keys[-1],b"new")]
+        self.after = (18 if promote else 7,set(range(4,8)) if merge else set())
+        self.frames = 18 if promote else 4 if merge else 7
         if self.index_mode=="refill":
             self.assertEqual(self.before,(6,{4,5,6}))
-        self.write = [*CMD,"disposable-storage","cache","delete" if merge else "put","ns",keys[4]]
+        self.write = [*CMD,"disposable-storage","cache","delete" if merge else "put","ns",keys[-1]]
         if not merge:
             self.write.append(payload(b"new"))
         self.data = b""
