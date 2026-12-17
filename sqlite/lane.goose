@@ -15,6 +15,8 @@ struct Slot {
     serial: i64 = 0,
     write: bool = false,
     cancelled: bool = false,
+    memory: bool = false,
+    position: i64 = -1,
 }
 
 root struct Inbox {
@@ -52,14 +54,15 @@ fn attach(box: Inbox&, db: i64, generation: i64) -> bool {
     return true;
 }
 
-fn reserve(box: Inbox&, lane: i64, write: bool) -> Stamp {
+fn reserve(box: Inbox&, lane: i64, write: bool, memory: bool = false) -> Stamp {
     let slot = ddsql::owner(box.db);
     if box.stopping || lane < 0 || lane >= box.slots.len || box.slots[lane].serial != 0
         || slot < 0 || (write && !ddsql::pool[slot].writable) { return Stamp {}; }
     let id = ddsql::issue();
     if id <= 0 { return Stamp {}; }
-    box.slots[lane] = Slot { serial: id, write: write, .. };
+    box.slots[lane] = Slot { serial: id, write: write, memory: memory, .. };
     if write { ddsql::owned_sql_pending_write(box.db,1); }
+    if memory { ddsql::owned_sql_memory_pending(box.db,1); }
     return Stamp { box.generation,id,lane };
 }
 
@@ -68,16 +71,35 @@ fn current(box: const Inbox&, stamp: Stamp) -> bool {
         && stamp.lane < box.slots.len && box.slots[stamp.lane].serial == stamp.serial;
 }
 
-// A failed claim never borrows a handle, including on a duplicate dequeue.
-fn claim(box: Inbox&, stamp: Stamp, write: bool) -> i64 {
-    if box.running != 0 || box.stopping || !current(box,stamp)
-        || box.slots[stamp.lane].write != write || !available(box.db) { return -1; }
-    box.running = stamp.serial;
+// Validate the complete FIFO prefix before changing any member. A read
+// cannot cross a write. Memory point reads retain one callback per lease.
+fn claim_batch(box: Inbox&, stamps: const Stamp[:], write: bool) -> i64 {
+    if box.running != 0 || box.stopping || stamps.len == 0 || stamps.len > box.slots.len
+        || !available(box.db) { return -1; }
+    var previous: i64 = 0;
+    for stamp in stamps {
+        if !current(box,stamp) || stamp.serial <= previous { return -1; }
+        let member = box.slots[stamp.lane];
+        if member.write != write || (member.memory && (stamps.len != 1
+            || ddsql::owned_sql_memory_pinned(box.db) != 0)) { return -1; }
+        for slot in box.slots {
+            if slot.serial > previous && slot.serial < stamp.serial { return -1; }
+        }
+        previous = stamp.serial;
+    }
+    for stamp,i in stamps { box.slots[stamp.lane].position = i; }
+    box.running = stamps.len;
     return box.db;
+}
+
+fn claim(box: Inbox&, stamp: Stamp, write: bool) -> i64 {
+    let one = [stamp];
+    return claim_batch(box,one[..],write);
 }
 
 fn release_slot(box: Inbox&, lane: i64) {
     if box.slots[lane].write { ddsql::owned_sql_pending_write(box.db,-1); }
+    if box.slots[lane].memory { ddsql::owned_sql_memory_pending(box.db,-1); }
     box.slots[lane] = Slot {};
 }
 
@@ -85,7 +107,7 @@ fn release_slot(box: Inbox&, lane: i64) {
 // must finish or roll back under the original stamp before dropping pending.
 fn cancel(box: Inbox&, stamp: Stamp) -> Cancel {
     if !current(box,stamp) { return Cancel.Stale; }
-    if box.running == stamp.serial {
+    if box.slots[stamp.lane].position >= 0 {
         box.slots[stamp.lane].cancelled = true;
         return Cancel.Draining;
     }
@@ -93,15 +115,31 @@ fn cancel(box: Inbox&, stamp: Stamp) -> Cancel {
     return Cancel.Withdrawn;
 }
 
-fn finish(box: Inbox&, stamp: Stamp, known: bool) -> Delivery {
-    if !current(box,stamp) || stamp.serial != box.running { return Delivery.Stale; }
-    let drop = box.slots[stamp.lane].cancelled || box.stopping;
+// Do not accept partial or reordered acknowledgements. Callers publish
+// the committed floor before resuming any member, including for a batch
+// whose clients all disconnected. A known rollback also retires the group.
+fn finish_batch(box: Inbox&, stamps: const Stamp[:], known: bool, results: Delivery[:]) -> bool {
+    if stamps.len == 0 || stamps.len != box.running || results.len != stamps.len { return false; }
+    for stamp,i in stamps {
+        if !current(box,stamp) || box.slots[stamp.lane].position != i { return false; }
+    }
     let uncertain = !known || !available(box.db);
     if uncertain { box.stopping = true; }
+    for stamp,i in stamps {
+        let drop = box.slots[stamp.lane].cancelled || box.stopping;
+        results[i] = if uncertain { Delivery.Uncertain } else if drop { Delivery.Discard } else { Delivery.Reply };
+        release_slot(box,stamp.lane);
+    }
     box.running = 0;
-    release_slot(box,stamp.lane);
-    if uncertain { ddsql::close(box.db); return Delivery.Uncertain; }
-    return if drop { Delivery.Discard } else { Delivery.Reply };
+    if uncertain { ddsql::close(box.db); }
+    return true;
+}
+
+fn finish(box: Inbox&, stamp: Stamp, known: bool) -> Delivery {
+    let one = [stamp];
+    var results = [Delivery.Stale];
+    if !finish_batch(box,one[..],known,results[..]) { return Delivery.Stale; }
+    return results[0];
 }
 
 // Reject further admissions first. Queued envelopes are now stale. A

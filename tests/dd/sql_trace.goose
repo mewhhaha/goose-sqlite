@@ -354,6 +354,7 @@ fn write_batch(path: const u8[:], mode: const u8[:]) {
     var batch: u8[>..] = [];
     var rows: u8[>..] = [];
     if mode == "inbox" { inbox_trace(db,path); return; }
+    if mode == "grouped" { grouped_inbox(db); return; }
     if mode == "stale" { stale_batch(batch,7); }
     else if mode == "raw" {
         while batch.len <= 262144 && read_stdin(batch,262145) {}
@@ -597,4 +598,44 @@ fn inbox_trace(db: i64,path: const u8[:]) {
     assert(fresh != db && lanes::attach(box,fresh,3));
     assert(lanes::claim(box,gone,true) == -1 && lanes::detach(box));
     dd_db_close(fresh);
+}
+
+fn grouped_inbox(db: i64) {
+    var box = lanes::Inbox {};
+    let obs = sql_observer(db);
+    let initial = sql_version(obs);
+    assert(initial > 0 && lanes::attach(box,db,1));
+    let a = lanes::reserve(box,4,true);
+    let b = lanes::reserve(box,2,true);
+    let c = lanes::reserve(box,6,true);
+    let read = lanes::reserve(box,0,false);
+    let later = lanes::reserve(box,5,true);
+    let reversed = [b,a,c];
+    let skip = [a,c];
+    let mixed = [a,b,c,read];
+    let group = [a,b,c];
+    assert(lanes::claim_batch(box,reversed[..],true) < 0 && lanes::claim_batch(box,skip[..],true) < 0);
+    assert(lanes::claim_batch(box,mixed[..],true) < 0 && lanes::claim(box,later,true) < 0);
+    assert(lanes::claim_batch(box,group[..],true) == db);
+    assert(lanes::cancel(box,b) == lanes::Cancel.Draining);
+    var receipts = [lanes::Delivery.Stale;3];
+    assert(lanes::finish(box,a,true) == lanes::Delivery.Stale);
+    assert(!lanes::finish_batch(box,reversed[..],true,receipts[..]) && sql_version(obs) < 0);
+    assert(lanes::finish_batch(box,group[..],true,receipts[..]));
+    assert(receipts[0] == lanes::Delivery.Reply && receipts[1] == lanes::Delivery.Discard
+        && receipts[2] == lanes::Delivery.Reply);
+    assert(!lanes::finish_batch(box,group[..],true,receipts[..]) && sql_version(obs) < 0);
+    assert(lanes::cancel(box,later) == lanes::Cancel.Withdrawn && sql_version(obs) == initial);
+    assert(lanes::claim(box,read,false) == db && lanes::finish(box,read,true) == lanes::Delivery.Reply);
+    assert(sql_memory_try_pin(db) == 1);
+    let pending = lanes::reserve(box,0,false,true);
+    assert(lanes::claim(box,pending,false) < 0 && sql_memory_unpin(db) == 1);
+    assert(sql_memory_try_pin(db) == 0 && lanes::cancel(box,pending) == lanes::Cancel.Withdrawn);
+    assert(sql_memory_try_pin(db) == 1 && sql_memory_unpin(db) == 0);
+    let active = lanes::reserve(box,0,false,true);
+    assert(lanes::claim(box,active,false) == db && lanes::cancel(box,active) == lanes::Cancel.Draining);
+    assert(sql_memory_try_pin(db) == 0 && lanes::finish(box,active,true) == lanes::Delivery.Discard);
+    assert(sql_memory_try_pin(db) == 1 && sql_memory_unpin(db) == 0);
+    assert(lanes::detach(box));
+    dd_db_close(db);
 }

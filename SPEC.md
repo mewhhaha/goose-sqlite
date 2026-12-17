@@ -230,6 +230,12 @@ Require 32 real Scriptw replies on two native lanes with a shared core and clean
 
 This registered driver binds guest reset. The older dd-launch negative control above deliberately omits that registration. The newer direct server build still produces no server executable. Require the [precise 14 unresolved signatures](https://github.com/mewhhaha/goose-linux/blob/5e710baf615d9a952e5b0ee79dc5b69b424b8e49/integration/full_dd_native.py) for six HTTP operations, five cryptographic operations and three encoder operations. The separate probe ELF exercises a selected caller. Passing its tests gives no credit for unverified worker queues, arbitrary JS modules or full server cutover.
 
+### Serialized batch ownership
+
+`dd-write` requires TestBound.test_grouped in both profiles. Admit only a contiguous prefix in registration order on a shard, with the same operation kind. Memory point reads own an individual callback registration. Validate every stamp before assigning positions. Reject incomplete, stale, mixed and reordered requests or acknowledgements without partially releasing members. A queued cancellation withdraws its registration. After claim, cancellation suppresses only that lane's delivery and the whole group retains ownership until the transaction ends. Pending writes behind the group continue to suppress observer hits. Memory admission waits for a prior point pin, then excludes new pins until completion or cancellation. Verify both release paths, exact version visibility and unchanged stock bytes.
+
+The dispatcher must map a logical shard to a process-local connection after fork. Keep the supervisor's observer, Memory grant counters and stamps local. Resolve an outcome before advancing the shard queue. Worker loss during a write requires retiring the affected generation and independent reconciliation before retry. The serialized inbox by itself does not launch any SQL worker.
+
 ### Suspended native KV writes
 
 [The serialized inbox](sqlite/lane.goose) admits one outstanding operation per Scriptw lane on a supervisor-local connection. Only the owner may claim a single job, finish it and release registrations. A stamp includes the generation, lane and a nonrecycled serial. Stopping blocks admission and withdraws queued work. A claimed operation must drain. A lost connection or unknown outcome retires the owner and prohibits successful delivery. Do not retry a write on receipt loss.

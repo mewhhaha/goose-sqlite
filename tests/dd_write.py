@@ -108,6 +108,12 @@ class Bound(Fixture):
 
 
 class TestBound(Bound):
+    def test_grouped(self):
+        before = raw(self.wal)
+        self.run_write(b"","grouped")
+        self.assertEqual(raw(self.wal),before)
+        self.compare()
+
     def test_inbox(self):
         before = raw(self.wal)
         self.run_write(b"","inbox")
