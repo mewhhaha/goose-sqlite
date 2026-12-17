@@ -213,8 +213,16 @@ fn recognized_suffix(w: Window&, header: const u8[:], length: i64) -> bool {
         || (size%sqlite::FRAME_SIZE != 0 && size%sqlite::FRAME_SIZE != 24) { return false; }
     var tail: u8[>..] = [];
     tail.resize(size,0);
-    if !read_exact(w.wal,start,tail[..])
-        || !unfinished_cells(tail[..],w.head[16..24],w.pages,sqlite::Target.Shard,true,true) { return false; }
+    if !read_exact(w.wal,start,tail[..]) { return false; }
+    // Stock SQLite overwriting existing DD keys can finish on the
+    // unchanged-size KV root after updating the floor. It has no
+    // page-one frame. Require the exact pair and both full checksums.
+    let f = sqlite::FRAME_SIZE;
+    let stock = size == 2*f && binary::u32be(tail[..],0) == 2 && binary::u32be(tail[..],4) == 0
+        && binary::u32be(tail[..],f) == 3 && binary::u32be(tail[..],f+4) == w.pages
+        && tail[8..16] == w.head[16..24] && tail[f+8..f+16] == w.head[16..24]
+        && tail[24] == 13 && tail[f+24] == 13;
+    if !stock && !unfinished_cells(tail[..],w.head[16..24],w.pages,sqlite::Target.Shard,true,true) { return false; }
     var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };
     for i in (size/sqlite::FRAME_SIZE) {
         let frame = tail[i*sqlite::FRAME_SIZE..(i+1)*sqlite::FRAME_SIZE];

@@ -295,3 +295,5 @@ For a recognized shard tail, acquire WRITE, CKPT, RECOVER and all five reader by
 The next stage must recover a split header under the same lock exclusions from a validated WAL and a complete lookup. Keep cold ownership, durable device testing and scheduler-level resolution of an unknown job separate.
 
 Live split repair now takes all eight lock bytes together and checks again after exclusion. Preserve a valid copy across the stores. Derive the native change counter from a sealed copy or one proved DD transition. On an interrupted restart with a backfilled WAL, restore its nonzero end as a stock opener would. Sync before publishing. Keep the active directory and marks in place. Release before attempting normal checkpoint admission, which rechecks the current snapshot under its own locks. The next interoperability target is the stock writer's distinct frame order at transaction sync.
+
+Stock existing-key updates now have their own validated two-leaf shape inside the common suffix verifier. No SQL dispatch, recovery log or retry mechanism is added. Next measure checkpoint work as log length grows independently of the database size.

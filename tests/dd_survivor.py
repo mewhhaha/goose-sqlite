@@ -263,3 +263,58 @@ class TestSurvivor(Observed):
                 step("checkpoint")
                 self.assertEqual(state(db),self.new)
                 step("evidence",17)
+
+    def test_stock_writer(self):
+        import sys
+        from pathlib import Path
+        # Determine the sync immediately following the last page write
+        # on this filesystem. Directory sync behavior varies by VFS.
+        code="""
+import sqlite3,sys
+from dd_write import apply
+assert sqlite3.sqlite_version=="3.46.1"
+db=sqlite3.connect(sys.argv[1],isolation_level=None)
+db.execute("PRAGMA wal_autocheckpoint=0")
+db.execute("PRAGMA synchronous=FULL")
+apply(db)
+db.close()
+"""
+        def producer(n=0):
+            log=self.ref.root/"stock-writer.log"
+            args=["strace","-qq","-o",log,"-e","trace=fdatasync,pwrite64"]
+            if n:
+                args+=["-e",f"inject=fdatasync:signal=SIGKILL:when={n}"]
+            p=subprocess.run([*args,sys.executable,"-B","-c",code,self.path],timeout=10,
+                             cwd=Path(__file__).resolve().parent,capture_output=True)
+            self.assertEqual((p.returncode,p.stdout,p.stderr),(-9 if n else 0,b"",b""))
+            lines=log.read_text().splitlines()
+            end=max(i for i,line in enumerate(lines) if line.startswith("pwrite64("))
+            self.assertTrue(lines[end].endswith(" = 4096"),lines[end])
+            self.assertTrue(lines[end+1].startswith("fdatasync("))
+            if n:
+                self.assertIn("SIGKILL",lines[-1])
+            return 1+sum(line.startswith("fdatasync(") for line in lines[:end])
+        for mode in ("append","FULL","TRUNCATE"):
+            with self.subTest(mode=mode):
+                with self.live("calibrate"+mode,mode) as db:
+                    n=producer()
+                    self.assertEqual(state(db),self.new)
+                with self.live("stock"+mode,mode) as stock:
+                    self.assertEqual(producer(n),n)
+                    self.assertEqual(state(stock),self.old)
+                    self.assertEqual(checkpoint(stock,"TRUNCATE"),(0,0,0))
+                    expected=raw(self.path)
+                with self.live("candidate"+mode,mode) as db, self.owner() as (step,_):
+                    step("floor",12)
+                    self.assertEqual(producer(n),n)
+                    self.assertEqual(recover(raw(self.path),raw(self.wal)),self.new)
+                    step("evidence",-1)
+                    step("floor",12)
+                    step("checkpoint")
+                    self.assertEqual((raw(self.path),raw(self.wal)),(expected,b""))
+                    step("evidence",12)
+                    self.assertEqual(state(db),self.old)
+                    step("worker",17)
+                    self.assertEqual(state(db),self.new)
+                with closing(sqlite3.connect(self.path)) as reopened:
+                    self.assertEqual(state(reopened),self.new)
