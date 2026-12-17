@@ -18,23 +18,24 @@ matrix](READINESS.md) covers all 62 pinned runtime SQL literals,
 including prefix continuation and [raw Memory transactions](SPEC.md#dd-raw-memory-transactions).
 The six [deploy-token statements](SPEC.md#deploy-token-storage) have staged storage tests. HTTP policy and replacement remain unverified.
 
-On the ordinary 100,000-key late list with a stock reader retaining
-33 WAL frames per shard, release **warm p50 was 8.46 ms**, down from
-12.88 ms and below stock DD’s 10.13 ms in the pooled series. All four
-trials favored the candidate at p50. Stock still led at p95 and on
-each first response. The first response took 81–133 ms on the candidate
-and 42–80 ms on stock.
+On the ordinary 100,000-key list after `k090000`, with stock readers
+retaining 33 WAL frames per shard, release **warm p50 / p95 was
+7.35 / 10.49 ms** against stock DD’s 8.85 / 11.31. Goose led stock
+in all four warm medians and three trial p95s. The previous provider
+was faster warm in the pooled run. The new provider improved first
+response time in all four paired trials against that provider, but
+**first response remains slower than stock overall**. First requests
+took 71.61–77.41 ms versus 36.28–76.27 on stock.
 
-Warm HTTP p50 / p95, in ms. The read comparison pins SQLite 61de324
-before the independent deploy-token change. List scope is off.
+Release HTTP warm p50 / p95 in ms. List scope is off.
 
-| Request | Previous 26f7194 | Candidate 61de324 | Stock DD |
+| Request | Previous 61de324 | Candidate 7951dc8 | Stock DD |
 |---|---:|---:|---:|
-| Late list, 33 frames | 12.88 / 17.55 | 8.46 / 16.26 | 10.13 / 13.72 |
-| Late list, 1 frame | 6.28 / 10.56 | 5.26 / 6.12 | 9.92 / 12.85 |
-| Late list, checkpointed with no retained reader | 5.27 / 6.27 | 4.58 / 5.39 | 8.91 / 10.92 |
-| Default JS, 1,000-field Memory snapshot, 33 frames | 11.38 / 22.29 | 11.57 / 15.64 | 4.17 / 5.07 |
-| Scriptw Memory point, 33 frames | 1.37 / 2.59 | 1.17 / 1.36 | 7.23 / 9.96 |
+| Late list, 33 frames | 7.01 / 8.51 | 7.35 / 10.49 | 8.85 / 11.31 |
+| Late list, 1 frame | 5.41 / 8.44 | 5.18 / 5.94 | 8.88 / 19.06 |
+| Late list, checkpointed with no retained reader | 4.60 / 5.30 | 4.90 / 9.23 | 8.67 / 9.28 |
+| Default JS, 1,000-field Memory snapshot, 33 frames | 11.64 / 14.64 | 10.18 / 14.27 | 4.11 / 4.97 |
+| Scriptw Memory point, 33 frames | 1.09 / 1.29 | 1.09 / 1.27 | 7.05 / 9.69 |
 
 The 33-frame list still validates 5,711,664 WAL bytes. The JS snapshot
 gap remains open. The point comparison includes different guest runtimes.

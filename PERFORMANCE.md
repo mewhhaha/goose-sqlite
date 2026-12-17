@@ -17,6 +17,122 @@ Short WALs and pread fallback use the same word checksum as mapped
 reads. Each fresh mark still verifies every frame. The pager retains
 the same lock, checkpoint and durability requirements.
 
+### Final ordinary list
+
+Both profiles beat stock on pooled warm p50 and p95. **First response
+is still slower overall**. In release, the revised owner beat the earlier
+Goose build on all four first responses, but that earlier build won the
+warm medians. We kept 7951dc8 for the cold result, the restored snapshot
+performance, and the six additional deploy-token statements. The trials
+do not support a general tail guarantee.
+
+In this table each cell is **first / warm p50 / warm p95** in ms. The
+same 100,000-key fixture, 32 pinned 33-frame WALs, k090000 cursor,
+ten live values and ordinary policy apply throughout. Raw trial IDs
+are zero-based. See [release](benchmarks/dd-reads/7951dc8-release.txt)
+and [fast](benchmarks/dd-reads/7951dc8-fast.txt) for all requests.
+
+| Profile and trial | Stock DD | Earlier 61de324 | Revised 7951dc8 |
+|---|---:|---:|---:|
+| release 1 | 43.953 / 10.149 / 15.439 | 72.748 / 7.094 / 8.264 | 71.608 / 7.327 / 7.939 |
+| release 2 | 39.375 / 8.913 / 9.521 | 74.820 / 7.145 / 9.673 | 73.835 / 7.561 / 12.824 |
+| release 3 | 36.276 / 8.661 / 9.803 | 204.954 / 6.814 / 7.999 | 77.407 / 7.202 / 7.692 |
+| release 4 | 76.272 / 8.670 / 9.428 | 100.820 / 7.000 / 8.506 | 75.945 / 7.341 / 8.242 |
+| fast 1 | 39.485 / 8.903 / 10.539 | 83.483 / 7.236 / 16.162 | 78.590 / 7.488 / 8.500 |
+| fast 2 | 35.468 / 9.036 / 11.464 | 82.630 / 8.179 / 24.942 | 89.388 / 7.441 / 8.301 |
+| fast 3 | 35.683 / 8.422 / 8.853 | 90.355 / 8.931 / 12.210 | 86.838 / 8.109 / 8.878 |
+| fast 4 | 66.516 / 8.842 / 9.967 | 81.213 / 7.140 / 7.946 | 76.411 / 7.778 / 8.951 |
+
+Pooled warm p50 / p95 across 124 requests per provider, in ms.
+
+| Profile | Stock DD | Earlier 61de324 | Revised 7951dc8 |
+|---|---:|---:|---:|
+| Release | 8.852 / 11.314 | 7.005 / 8.511 | 7.348 / 10.492 |
+| Fast | 8.689 / 10.539 | 7.471 / 13.554 | 7.675 / 8.835 |
+
+The [release controls](README.md#dd-read-measurements) include the
+checkpointed list. Its warm p95 rose to 9.229 ms from 5.301 at 61de324,
+close to stock's 9.282. In fast, one frame took 5.602 / 8.216 ms and
+zero frames took 5.006 / 6.654 versus stock's 8.886 / 9.525 and
+9.051 / 9.838. The 33-frame fast Scriptw point measured 1.117 / 1.366
+and default snapshot 13.394 / 18.986 against 6.885 / 19.392 and
+4.555 / 7.205 on stock. Runtime differences apply to the cross-server
+comparison. Linux owns guest construction profiling.
+
+### Evidence and limits
+
+The [release CPU diagnostic](benchmarks/dd-reads/7951dc8-profile.dat)
+ran every provider order twice. Median first HTTP / server CPU in ms
+was 82.825 / 79.175 before, 75.206 / 71.282 after, and 41.984 / 41.582
+for stock. Median minor faults fell from 3,907.5 to 3,095 per first call.
+The revised provider had a median of zero measured runqueue delay at
+first use. The remaining difference is largely server CPU time.
+
+Across 372 warm diagnostic calls per provider the revised p50 / p95
+was 7.805 / 11.690 versus 7.808 / 10.209 before and 9.385 / 11.870
+on stock. The 19 slowest revised calls had median wall / summed CPU
+of 13.775 / 13.409 ms versus 13.162 / 12.579 for stock. The slowest
+revised request took 58.097 ms with 51.722 ms summed CPU and 7.504 ms
+aggregate runqueue delay. Scheduling alone cannot explain the common
+slow case. There were no endpoint task changes. These are separate
+runs and cannot identify the cause of individual historical spikes.
+
+In the [storage-only release probe](benchmarks/dd-reads/7951dc8-storage.dat)
+the largest remaining first-call costs were the repeated WAL prefix
+scans and DD's MAX queries. They accounted for about 40 ms across the
+32 shards. Keeping validation scoped to the current mark prevents
+amortizing that work across independently opened statements.
+
+| First list component, median ms | 61de324 | 7951dc8 |
+|---|---:|---:|
+| Total storage and JSON | 90.412 | 76.503 |
+| Connection slots | 9.855 | 6.758 |
+| Other open work | 11.455 | 8.793 |
+| WAL validation and prefix setup | 26.115 | 24.223 |
+| Catalog | 6.481 | 5.953 |
+| Revision maxima | 19.912 | 16.110 |
+| Other rows | 2.498 | 2.452 |
+| Other window work | 6.580 | 6.147 |
+| Remaining DD work | 6.838 | 6.968 |
+
+Warm storage p50 / p95 was 6.195 / 9.468 ms versus 6.499 / 11.058
+before. The revised prefix median increased from 2.377 ms across
+all warm calls to 5.067 in the slowest seven. Row work increased from
+1.678 to 2.271. Prefix processing is the largest measured contributor
+to this storage tail. This probe includes data transfer, checksum,
+private index construction and extent checks in that timer. It does
+not isolate those costs or measure guest execution.
+
+An additional [control probe](benchmarks/dd-reads/7951dc8-phases.tsv)
+checked the complete 212,025-byte snapshot and 174-byte point output.
+At 33 frames, the median snapshot time fell from 4.100 to 3.336 ms.
+Its query time outside the window fell from 1.372 to 0.696 ms. The
+point took 0.126 ms versus 0.125 before. The ordinary list median in
+this shorter, 31-sample warm probe was 6.728 versus 5.909 ms before.
+That reversal and the HTTP trial differences are why we do not claim
+a repeatable warm improvement over the prior Goose provider.
+
+The first ordinary list on both Goose builds validates 426 complete
+prefixes. At 33 frames this covers 57,932,592 bytes plus 32 floor-page
+reads. Independent traces show 2,226,992 WAL pread bytes and 55,836,672
+mapped WAL bytes. The 42 prefixes per subsequent warm call account for
+5,711,664 bytes, in addition to 917,504 base pread bytes. Stock showed
+131,072 WAL pread bytes and 21,769,344 base pread bytes on first use
+and zero of either in the traced warm calls. The counters cover the
+shard files and are logical transfers. Base revision mappings are
+outside those pread totals. A shorter path cannot assume that a floor
+or an unchanged file size certifies a subsequent mark.
+
+Both clean local runs used goosew v2026.6-2 direct memory64 and
+wtime-aot v0.14.0 x64 for DD, plus SQLite 3.46.1 as the independent
+oracle. Each passed 394 tests in 35 suites and recognized 62 pinned
+literal shapes. Each ordinary four-provider server passed stock reopen,
+integrity, cancellation, deployment and reset freshness checks. Raw logs
+pin the exact benchmark ELF hashes. The 61de324 binaries match their
+previously published digests. Hosted Actions remain billing-blocked.
+The replacement command exits 2. A fixture pass does not establish
+production supervision, general WAL reset or device durability.
+
 ### Intermediate projection experiment
 
 We kept the [release](benchmarks/dd-reads/fb86ea6-release.txt) and
