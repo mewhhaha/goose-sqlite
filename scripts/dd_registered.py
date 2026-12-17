@@ -1,6 +1,7 @@
 """Select this checkout in a disposable Linux L49 registration build."""
 from pathlib import Path
 import sys
+import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,7 +19,7 @@ def build(work, checkout, src):
         shutil.copytree(checkout/name,work/name)
     for name in ("sqlite.goose","tests/dd/sql_trace.goose","tests/dd/points.goose","tests/dd/cache.goose",
                  "scripts/dd_relocate.py","scripts/dd_link.py","scripts/dd_observer.py",
-                 "scripts/dd_cache_stage.py","scripts/reference.sh"):
+                 "scripts/dd_cache_stage.py","scripts/dd_registered.py","tests/dd/native_lanes.goose","scripts/reference.sh"):
         (work/name).parent.mkdir(exist_ok=True,parents=True)
         shutil.copy2(checkout/name,work/name)
     # No provisioning, checkpoint or write privileges for the ABI verifier.
@@ -42,5 +43,43 @@ def build(work, checkout, src):
 '''+text[end:])
 
 
+def extend(integration):
+    # Only the separate probe receives a disposable-write entry point.
+    build = integration/"native_build.py"
+    marker = '        w.build_linux_host(goosew, flags("probe.wasm", 4194304)'
+    text = build.read_text()
+    if text.count(marker)!=1:
+        raise ValueError("review registered probe build")
+    build.write_text(text.replace(marker,'''        import dd_registered
+        entry = tree/"src/guest/registered_guest.goose"
+        entry.write_text(dd_registered.lanes(entry.read_text(),storage))
+'''+marker))
+    shutil.copy2(ROOT/"tests/dd_lanes.py",integration)
+    gate = integration/"full_dd_native.py"
+    text = gate.read_text()
+    start = text.index('        subprocess.run(["bash","-ec",')
+    end = text.index('        print("::warning::',start)
+    if text[start:end].count("registered_kv.py")!=1:
+        raise ValueError("review registered KV test")
+    gate.write_text(text[:end]+text[start:end].replace("registered_kv.py","dd_lanes.py")+text[end:])
+
+
+def lanes(program,storage):
+    import dd_link
+    from dd_observer import section
+    marker = "    let fd = tcp::completion_fd();"
+    if program.count(marker)!=1:
+        raise ValueError("review DD native lane entry")
+    helpers = [section(storage,"fn sqlp_blob(","// --- Storage root state"),
+               section(storage,"const KV_UPSERT_SQL:","fn kv_params("),
+               section(storage,"fn kv_write_params(","fn kv_group_write("),
+               dd_link.kv_worker(storage)]
+    return program.replace(marker,marker+"""
+    var argv = args();
+    if argv.len == 2 { exercise_lanes(fd,argv[1]); return; }""")+"\n"+"\n".join(helpers)+(
+        ROOT/"tests/dd/native_lanes.goose").read_text()
+
+
 if __name__=="__main__":
     stage(Path(sys.argv[1]))
+    extend(Path(sys.argv[1]))

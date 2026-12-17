@@ -4,6 +4,7 @@ import os;
 // imports. The executable gates exercise relocated calls in both directions.
 import sqlite.sql_abi;
 import sqlite.sql_owner;
+import sqlite.lane;
 import sqlite.sql_checkpoint;
 import linux.wakeup;
 import linux.poll;
@@ -352,6 +353,7 @@ fn write_batch(path: const u8[:], mode: const u8[:]) {
     if db <= 0 { exit(3); return; }
     var batch: u8[>..] = [];
     var rows: u8[>..] = [];
+    if mode == "inbox" { inbox_trace(db,path); return; }
     if mode == "stale" { stale_batch(batch,7); }
     else if mode == "raw" {
         while batch.len <= 262144 && read_stdin(batch,262145) {}
@@ -555,4 +557,44 @@ fn phase(h: ResetCut&, label: const u8[:], n: i64) {
     var point: u8[>..] = [];
     format(point,label,n);
     if point[..] == h.stop { pause(); }
+}
+
+fn inbox_trace(db: i64,path: const u8[:]) {
+    let obs = sql_observer(db);
+    let initial = sql_version(obs);
+    var box = lanes::Inbox {};
+    var duplicate = lanes::Inbox {};
+    assert(initial > 0 && !lanes::attach(box,-1,1));
+    assert(lanes::attach(box,db,1) && !lanes::attach(duplicate,db,2));
+    assert(lanes::reserve(box,-1,true).serial == 0 && lanes::reserve(box,8,true).serial == 0);
+    var ids: lanes::Stamp[8] = [lanes::Stamp {};8];
+    for i in 8 {
+        ids[i] = lanes::reserve(box,i,i%2 == 0);
+        assert(ids[i].serial > 0 && lanes::reserve(box,i,true).serial == 0);
+    }
+    assert(sql_version(obs) == -1);
+    assert(lanes::claim(box,ids[0],false) == -1);
+    assert(lanes::claim(box,ids[0],true) == db);
+    assert(lanes::claim(box,ids[1],false) == -1);
+    assert(lanes::finish(box,ids[2],true) == lanes::Delivery.Stale);
+    assert(!lanes::detach(box) && sql_version(obs) == -1);
+    assert(lanes::cancel(box,ids[0]) == lanes::Cancel.Draining);
+    assert(lanes::finish(box,ids[0],true) == lanes::Delivery.Discard);
+    assert(sql_version(obs) == initial && lanes::detach(box));
+    assert(!lanes::attach(box,db,1) && lanes::attach(box,db,2));
+    let current = lanes::reserve(box,1,false);
+    for id in ids {
+        assert(lanes::claim(box,id,false) == -1 && lanes::cancel(box,id) == lanes::Cancel.Stale);
+    }
+    assert(lanes::claim(box,current,false) == db);
+    assert(lanes::finish(box,current,true) == lanes::Delivery.Reply);
+    assert(lanes::finish(box,current,true) == lanes::Delivery.Stale);
+    let gone = lanes::reserve(box,0,true);
+    assert(lanes::claim(box,gone,true) == db);
+    assert(lanes::finish(box,gone,false) == lanes::Delivery.Uncertain);
+    assert(sql_version(obs) == -1 && sql_prepare(db,FLOOR) == -1 && lanes::detach(box));
+    let fresh = dd_db_open(path);
+    assert(fresh != db && lanes::attach(box,fresh,3));
+    assert(lanes::claim(box,gone,true) == -1 && lanes::detach(box));
+    dd_db_close(fresh);
 }

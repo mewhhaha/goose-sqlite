@@ -122,14 +122,22 @@ class TestCache(unittest.TestCase):
                     self.stock(b"old",1)
                     with self.paused(mode) as p:
                         self.stock(b"new",expiry)
+                        refreshed = self.log.read_bytes()
                         twin.execute("UPDATE t SET expires_at_ms=?",(expiry,))
                         sql = "DELETE FROM t WHERE namespace=? AND cache_key=?"
                         guard = mode=="guard"
                         twin.execute(sql+(" AND expires_at_ms<=?" if guard else ""),
                                      (*KEY,time.time_ns()//1000000) if guard else KEY)
                         self.resume(p,b"0\n")
-                    self.assertEqual([r[4] for r in self.compare()],
+                    rows = self.compare()
+                    self.assertEqual([r[4] for r in rows],
                                      [r[0] for r in twin.execute("SELECT expires_at_ms FROM t")])
+                    if guard and expiry!=1:
+                        self.assertEqual(rows[0][2],b"new")
+                        self.assertEqual(self.log.read_bytes(),refreshed)
+                    else:
+                        self.assertEqual(rows,[])
+                        self.assertNotEqual(self.log.read_bytes(),refreshed)
 
     def test_revision(self):
         self.stock(b"one")

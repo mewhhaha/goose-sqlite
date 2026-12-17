@@ -123,7 +123,7 @@ Both profiles require `source scripts/reference.sh && /usr/bin/python3 -B tests/
 | [TestCache](tests/dd_cache.py) | Required comparison |
 | --- | --- |
 | bridge, expiry | Compare all five selected columns in DD's binary result format with stock SQLite. Check rowid-preserving overwrite, header pairs, BLOB including empty and NUL, namespace isolation, missing DELETE, NULL, future and elapsed TTL. DD maps nonpositive input TTL to NULL on put. A stored integer expiry at or before the wall clock triggers cleanup on lookup. |
-| race | Pause after an expired SELECT. A stock writer replaces the row. DD's unconditional DELETE can erase a fresh response. Compare that outcome with stock SQL. Separately try an explicit conditional DELETE in a staged caller only. Its predicate under WRITE must preserve NULL and future replacements. Consumer adoption is pending. |
+| race | Pause after an expired SELECT. A stock writer replaces the row. DD's unconditional DELETE can erase a fresh response. Compare that outcome with stock SQL. Separately try an explicit conditional DELETE in a staged caller only. The opt-in predicate `AND expires_at_ms <= ?` uses the original read time under WRITE. Require the exact refreshed BLOB and unchanged WAL for NULL and future replacements. A still-expired replacement must be deleted. Consumer adoption is pending. |
 | revision, readers | Compare observer transitions with PRAGMA data_version across uncommitted, rolled-back and committed stock updates. Keep both stock and Goose readers pinned across replacement. Refuse stock TRUNCATE until release, then delete in a fresh WAL generation. |
 | cancel, bounds | Cancel a registered statement before stepping, close with pending work, reject stale handles, wrong target and malformed bindings. Check the exact example body boundary of 4012 bytes and key boundary of 995 bytes in the specified fixture, plus 4097-byte binding refusals. Require unchanged WAL on rejection. Capacity depends on other columns, rows, record encoding and index occupancy. |
 | interrupted | Trace six WAL writes on a three-page insert. Kill at each write and sync, inject ENOSPC on final payload and EIO on sync. Compare Goose recovery to a cold stock sibling and integrity_check. A complete frame may survive without a successful reply. |
@@ -229,6 +229,25 @@ After the regular direct build, run `./scripts/dd-registered.sh /path/to/goose-l
 Require 32 real Scriptw replies on two native lanes with a shared core and clean reset. The immutable generation rejects a late module. Check a real KV suspension, expiry, cancellation reply and lane reuse after an independent stock commit. A DB opened after fork must be observed only by the parent. Validate the typed SQL result, strict observer transition, stale observer refusal, child joins, TRUNCATE and stock integrity. The core receives neither an observer nor a database handle.
 
 This registered driver binds guest reset. The older dd-launch negative control above deliberately omits that registration. The newer direct server build still produces no server executable. Require the [precise 14 unresolved signatures](https://github.com/mewhhaha/goose-linux/blob/5e710baf615d9a952e5b0ee79dc5b69b424b8e49/integration/full_dd_native.py) for six HTTP operations, five cryptographic operations and three encoder operations. The separate probe ELF exercises a selected caller. Passing its tests gives no credit for unverified worker queues, arbitrary JS modules or full server cutover.
+
+### Suspended native KV writes
+
+[The serialized inbox](sqlite/lane.goose) admits one outstanding operation per Scriptw lane on a supervisor-local connection. Only the owner may claim a single job, finish it and release registrations. A stamp includes the generation, lane and a nonrecycled serial. Stopping blocks admission and withdraws queued work. A claimed operation must drain. A lost connection or unknown outcome retires the owner and prohibits successful delivery. Do not retry a write on receipt loss.
+
+Default CI requires TestBound.test_inbox in `dd-write` in both profiles. Exercise all eight slots and invalid bounds, a duplicate owner, wrong operation kind, stale and duplicate claims and completions, pending observer suppression, a busy drain, generation reuse and retirement, with unchanged stock WAL and a fresh connection. This test does not launch native workers.
+
+The private [registered diagnostic](#registered-native-dd-storage) additionally requires [real suspended KV puts](tests/dd/native_lanes.goose). Compile actual JS through DD's Scriptw compiler, park on the KV operation and use Linux's registered reset, native core, completion descriptor and reply parser. After fork, open one existing stock WAL shard in the supervisor. The probe alone grants write access for that open. Capture the actual binding, key and value, use DD's parameter and batch functions and dispatch its KV worker branch on the serialized owner. The probe controls the queue and event order. It does not run DD's four-worker dispatcher, authorize arbitrary bindings, lend SQL to a forked child or test Memory callbacks.
+
+All four [stock comparisons](tests/dd_lanes.py) cancel a queued put, deliver a KV rejection, reuse the lane and retire two suspended lanes with queued batches. Join the old core and discard its templates before compiling the replacement. Both old envelopes must be inert even with the same lane in use. A stock reader pins revision 100. The only permitted mutation stores the new generation's bytes at revision 101. Check stock integrity on a cold copy of the database and WAL without SHM.
+
+| Case | Proof required |
+| --- | --- |
+| handoff | Claim once, complete once and resume the correct guest to produce its HTTP success response. Reject a duplicate completion. |
+| cut | Kill the owner and core after commit before delivery. Reap the orphan. Require a single visible update and no response. |
+| drain | Stop after BEGIN IMMEDIATE and the mutation. Cancellation must leave the loan and pending marker intact. Require SQLITE_BUSY from a second writer, then commit and suppress delivery before shutdown. |
+| sync | Inject EIO at WAL sync. Require failed dispatch, stale observer, no new admission and no success. A live stock reader still sees revision 100 after ending its transaction. A cold copy can recover 101. Reconcile independently before deciding whether a retry is safe. |
+
+This immutable-generation test uses separate control points for cancellation and completion. It does not establish concurrent in-process SQL safety, asynchronous multi-shard scheduling, exactly-once network delivery, controller-cache persistence or device power-loss behavior. The replacement command remains blocked.
 
 ### Stock DD loopback restart
 

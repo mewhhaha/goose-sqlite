@@ -163,6 +163,22 @@ def load(name, path):
     return module
 
 
+def kv_worker(storage):
+    # Keep the KV-only worker branch, excluding scheduling, qput and Memory
+    # dispatch. Reject upstream changes to the split instead of guessing.
+    worker = storage[storage.index("thread_fn sql_worker()"):]
+    start = worker.index('if !job.write || dd_db_exec(job.db, "BEGIN IMMEDIATE"')
+    end = worker.index("        let token =",start)
+    group = "            if job.group_count > 1 { ok = apply_memory_group(job,memory,rows); }\n            else { ok = db_batch(job.db, job.write, job.batch[..], rows); }"
+    branch = worker[start:end]
+    if branch.count(group) != 1:
+        raise ValueError("DD KV worker dispatch changed")
+    return """struct BatchJob { db: i64, write: bool, batch: const u8[:] }
+fn run_job(job: BatchJob, rows: u8[>..]&) -> bool {
+    var ok = false;
+    """ + branch.replace(group,"            ok = db_batch(job.db, job.write, job.batch[..], rows);") + "    return ok;\n}\n"
+
+
 def guest(src, app):
     shutil.copytree(ROOT/"sqlite",app/"sqlite")
     shutil.copy2(ROOT/"sqlite.goose", app)
@@ -194,19 +210,7 @@ def guest(src, app):
     helpers = "".join(re.search(r"^fn "+fn+r"\(.*?^}",storage,re.M|re.S)[0]+"\n"
                       for fn in ["kv_params","memory_version","sql_batch_add","kv_batch_begin","kv_batch_end","kv_write_params"])
     helpers += re.search(r"^const KV_UPSERT_SQL: .*?;$",storage,re.M)[0]+"\n"
-    # Keep the KV-only worker branch, excluding scheduling, qput and Memory
-    # dispatch. Reject upstream changes to the split instead of guessing.
-    worker = storage[storage.index("thread_fn sql_worker()"):]
-    start = worker.index('if !job.write || dd_db_exec(job.db, "BEGIN IMMEDIATE"')
-    end = worker.index("        let token =",start)
-    group = "            if job.group_count > 1 { ok = apply_memory_group(job,memory,rows); }\n            else { ok = db_batch(job.db, job.write, job.batch[..], rows); }"
-    branch = worker[start:end]
-    if branch.count(group) != 1:
-        raise ValueError("DD KV worker dispatch changed")
-    helpers += """struct BatchJob { db: i64, write: bool, batch: const u8[:] }
-fn run_job(job: BatchJob, rows: u8[>..]&) -> bool {
-    var ok = false;
-    """ + branch.replace(group,"            ok = db_batch(job.db, job.write, job.batch[..], rows);") + "    return ok;\n}\n"
+    helpers += kv_worker(storage)
     bench = (src/"dd_storage_bench.goose").read_text()
     start = bench.index("    kv_batch_begin(batch, floor, 2);",bench.index("fn check_batch("))
     end = bench.index("    var poll =",start)
