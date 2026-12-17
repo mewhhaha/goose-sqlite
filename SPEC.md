@@ -1033,3 +1033,16 @@ TestSurvivor.invalid_base damages the checkpointed KV primary-index root after a
 The window's latest-frame map is bounded by the validated WAL prefix. Require
 `dd-survivor`, `dd-reuse` and `dd-ranges` for interrupted publication, scoped
 restoration and multi-page reads after compaction of repeated frame numbers.
+
+### Matched DD startup and request costs
+
+With the pinned stock server argument, both ordinary profiles also run
+`populated_io` in a separate traced clone of the 134,000-key deployment.
+Count successful base and WAL calls and bytes on state shards through
+health, first request, warm request, a stock WAL append with unchanged
+floor, TRUNCATE and a new-generation append. Check that all ten values are
+current at every step and stock integrity and revision maxima survive close.
+Health alone does not initialize the lazy shards. The first response
+includes their startup and the first query. Use the standalone DD trace
+marker to separate shard initialization from query work. Never use traced
+wall times as latency samples.

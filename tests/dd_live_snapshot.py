@@ -120,6 +120,47 @@ def recycled_reads(oracle,server):
 
 
 
+def populated_io(root,relative,first,expected,label,exe):
+    """Trace a separate clone so tracing never contributes to HTTP latency."""
+    data = root/(label+"-io")
+    trace = root/(label+"-trace")
+    trace.mkdir()
+    shutil.copytree(root/"data",data)
+    path = data/relative
+    def sample(phase,value):
+        before = io.offsets(trace)
+        status,body = io.call(port,"read")
+        expected[0]["value"] = value*3072
+        assert status==200 and json.loads(body)==expected,(phase,status,body[:120])
+        counts = io.io_counts(trace,before)
+        print("IO populated",label,phase,"base calls/bytes WAL calls/bytes",counts,flush=True)
+        return counts
+    with io.serve(exe,data,label=="stock",trace) as port:
+        print("IO populated",label,"through-health base calls/bytes WAL calls/bytes",
+              io.io_counts(trace,{}),flush=True)
+        cold = sample("first","A")
+        warm = sample("warm","A")
+        with closing(sqlite3.connect(path,isolation_level=None)) as writer:
+            # Leave the floor unchanged. Neither it nor the database file
+            # header identifies this WAL revision.
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            assert writer.execute("UPDATE worker_kv SET value=?,version=97 WHERE key=?",
+                                  (b"C"*3072,first)).rowcount==1
+            changed = sample("stock-append","C")
+            assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()==(0,0,0)
+            sample("backfilled","C")
+            assert writer.execute("UPDATE worker_kv SET value=?,version=98 WHERE key=?",
+                                  (b"D"*3072,first)).rowcount==1
+            sample("recycled","D")
+            if label=="registered":
+                assert cold[1]>128*1024*1024 and 0<warm[1]<2*1024*1024
+                assert changed[3]>=4152
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
+        assert db.execute("SELECT MAX(version) FROM worker_kv").fetchone()==(98,)
+        assert db.execute("SELECT version FROM state_floor").fetchone()==(1,)
+
+
 def populated_list(oracle,server):
     """Same late cursor and routed large shard for stock and registered DD."""
     with TemporaryDirectory() as tmp:
@@ -164,7 +205,9 @@ def populated_list(oracle,server):
                     elapsed = time.perf_counter_ns()-start
                     assert status==200 and json.loads(body)==expected,(label,status,body[:120])
                     return elapsed
+                start = time.perf_counter_ns()
                 with io.serve(exe,data,label=="stock",None) as port:
+                    startup = time.perf_counter_ns()-start
                     cold = request()
                     times = sorted(request() for _ in range(20))
                     if not restart:
@@ -184,7 +227,8 @@ def populated_list(oracle,server):
                     assert db.execute("SELECT count(*) FROM worker_kv").fetchone()==(rows,)
                     assert db.execute("SELECT version FROM state_floor").fetchone()==(2,)
                 print("PASS populated",label,"restart",restart,"134000 KV keys, shard",bucket,
-                      "rows",rows,"bytes",size,"first/warm p50/p95 ns",cold,times[9],times[18],flush=True)
+                      "rows",rows,"bytes",size,"first/warm p50/p95 ns",cold,times[9],times[18],"through-health ns",startup,flush=True)
+            populated_io(root,relative,first,expected,label,exe)
 
 
 if __name__=="__main__":
