@@ -1,4 +1,4 @@
-"""Linux L78 signed server and stock DD's actual default JS + Scriptw fixtures."""
+"""Linux L79 signed server and stock DD's actual default JS + Scriptw fixtures."""
 from contextlib import ExitStack, closing
 from hashlib import sha256
 import json
@@ -82,7 +82,7 @@ if __name__=="__main__":
     work=Path.cwd()
     print("NOT RUN Linux historical read-cost comparison or extended transport")
     assert revision != full_dd_native.INDEXED
-    # Use the host's normal L78 registrations with the current SQLite
+    # Use the host's normal L79 registrations with the current SQLite
     # commit. Keep its historical comparison pins and tests separate.
     register=live_registered.install
     def install(tree):

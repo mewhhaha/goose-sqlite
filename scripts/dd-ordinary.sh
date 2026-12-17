@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# L78 with the current committed SQLite provider. No consumer checkout edits.
+# L79 with the current committed SQLite provider. No consumer checkout edits.
 set -euo pipefail
 umask 077
 if [[ $# != 4 && $# != 5 ]]; then
@@ -16,7 +16,7 @@ if [[ $# -ge 5 ]]; then stock=$(realpath "$5"); fi
 cd "$(dirname "$0")/.."
 root=$PWD
 rev=$(git rev-parse HEAD)
-host=1cc64ed18c13c74a5979fbb6746ffff483a03dd6
+host=4c1a0a0aa7f0f47144845f7485bca3e165b1b565
 codec=eda743b860182a4c4433940cc51680aa1b00bca0
 web=5e8e85621f8328757f691698e4cc4079d33e3c1e
 git -C "$linux" cat-file -e "$host^{commit}"
@@ -41,6 +41,4 @@ for h in 836c4efae609a4bff5a58fbf4290801073ee5f4162d8fee6ea07c93d68f19892 f87b98
     if [[ -f toolchain/$h ]]; then cp "toolchain/$h" "$stage/build/$h.tar.gz"; fi
 done
 cd "$stage"
-# Adapt only the pinned Linux test probe to the executor-token handoff.
-patch --batch --fuzz=0 -p1 <"$root/tests/dd/linux-scope-v1.patch"
 PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$rev" "$codecs" "$https" "$stock"
