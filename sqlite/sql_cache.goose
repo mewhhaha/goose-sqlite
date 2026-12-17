@@ -82,18 +82,17 @@ fn window_cache(c: Connection&, key: sqlite::CacheKey, value: sqlite::CacheValue
                 action: sqlite::CacheAction, cutoff: i64) -> i64 {
     var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
     var record: u8[>..] = [];
-    var dirty = sqlite::ChangeSet { db: sqlite::Database { image: "", .. }, .. };
     var outcome = sqlite::Outcome.Rejected;
     var changed = 0;
     if names_match(c) && sqlite::valid_utf8(key.ns) && sqlite::valid_utf8(key.key)
         && pager_linux::pinned_window(w,c.reader,c.target)
         && (action != sqlite::CacheAction.Put || sqlite::cache_record(record,key,value,action)) {
-        changed = pager_linux::mutate_window(w,dirty,bound_key(c,true),record[..],
+        changed = pager_linux::mutate_window(w,bound_key(c,true),record[..],
             action == sqlite::CacheAction.Expire,cutoff);
         if changed == 0 { outcome = sqlite::Outcome.Committed; }
         if changed == 1 {
             var monitor = Recovery {};
-            outcome = pager_linux::publish_window(w,dirty,c.reader,c.dir,monitor);
+            outcome = pager_linux::publish_window(w,c.reader,c.dir,monitor);
         }
     }
     let done = finish_implicit(c,outcome);

@@ -27,6 +27,13 @@ root struct Window {
     // A writer may choose a lower dirty ceiling. Allocation stays
     // private to the generation and only a changed trunk needs a frame.
     budget: i64 = sqlite::WINDOW_DIRTY,
+    // Private edits are distinct from evictable clean pages. Never
+    // cache a borrowed dirty slice across a stage or allocation.
+    added: i64 = 0,
+    numbers: i64[>..] = [],
+    dirty: u8[>..] = [],
+    operation: i64 = 0,
+    touched: i64[sqlite::WINDOW_DIRTY] = [0;sqlite::WINDOW_DIRTY],
     free_head: i64 = 0,
     free_left: i64 = 0,
     consumed: i64 = 0,
@@ -88,6 +95,16 @@ fn latest_frame(w: const Window&, page: i64) -> i64 {
 }
 
 fn fetch(w: Window&, n: i64) -> const u8[:] {
+    if w.numbers.len > 0 {
+        if n > 0 && n <= w.ownership.len && w.ownership[n-1] == 3 { return ""; }
+        for number,i in w.numbers {
+            if number == n { return w.dirty[i*4096..(i+1)*4096]; }
+        }
+    }
+    return pinned_page(w,n);
+}
+
+fn pinned_page(w: Window&, n: i64) -> const u8[:] {
     if !sqlite::live_page(n) || n > w.pages { return ""; }
     w.clock += 1;
     var slot = 0;
@@ -467,7 +484,7 @@ root struct RevisionMap {
 }
 
 fn revision_page(w: Window&, m: RevisionMap&, n: i64) -> const u8[:] {
-    if m.disabled || !sqlite::live_page(n) || n > w.pages
+    if w.numbers.len != 0 || m.disabled || !sqlite::live_page(n) || n > w.pages
         || n > w.size/4096 || latest_frame(w,n) != 0 { return fetch(w,n); }
     if n < m.first || n-m.first >= m.count {
         if m.region.token != 0 && linux::unmap(m.region) != 0 { return ""; }

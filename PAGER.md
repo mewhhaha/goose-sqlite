@@ -234,7 +234,7 @@ The first step replaces the 36-page cap with a 128-page policy across allocation
 
 **Long term.** Keep the page source independent of logical tree size. Separate dirty pages and overflow loans from evictable reads. Add ancestor repair, audited freelist access and transaction-local reads after proving bounded dirty publication. Move from streaming an entire committed WAL prefix to validating incremental frames across a lifetime-bound generation. Never reuse an earlier generation's mapping after reset or an uncertain close.
 
-A window belongs exclusively to one operation. A fetched view lasts until the next fetch. Copy row data before fetching overflow or another node. A reader retains its mark through result ownership and takes a shared checkpoint guard during WAL lookup and base reads. Slot zero uses only the protected base. For other slots, validate salts, checksum chain, commit end, extent and frame coverage against the captured header. Reconstruct the native directory and keep only final frame numbers. An ordered MAX scan retains page numbers and reacquires ancestors on demand. DD point queries binary-search composite index pages, consume promoted entries and seek the matching rowid, then recheck all key fields. As with the offline contract, only use intact independently checked stock catalogs. Point lookup does not audit unreachable pages.
+A window belongs exclusively to one pinned read or writer transaction. A fetched view lasts until the next fetch. Copy row data before fetching overflow or another node. A reader retains its mark through result ownership and takes a shared checkpoint guard during WAL lookup and base reads. Slot zero uses only the protected base. For other slots, validate salts, checksum chain, commit end, extent and frame coverage against the captured header. Reconstruct the native directory and keep only final frame numbers. An ordered MAX scan retains page numbers and reacquires ancestors on demand. DD point queries binary-search composite index pages, consume promoted entries and seek the matching rowid, then recheck all key fields. As with the offline contract, only use intact independently checked stock catalogs. Point lookup does not audit unreachable pages.
 
 ### Local sibling redistribution
 
@@ -392,3 +392,29 @@ one transaction. Keep legacy schemas fully readable. Require equivalence on
 external updates and deletes, checkpoint, reset and interrupted commits
 before changing schema admission. Until then every maximum scans the
 current snapshot. Preserve the independent bounds on write sets and WALs.
+
+### A single private writer view
+
+**Current step.** Share one window across all KV operations under WRITE
+and the checkpoint guard. Keep the pinned page count separate from the
+provisional dense extent. Look up staged bytes first, then the immutable
+WAL and clean base. Re-seek paths after each edit. Overwrite an existing
+dirty slot only on a later operation, preserving allocation order and
+rejecting aliasing within one repair. Reserve one slot for the generation
+header. Stage the floor once. The same path serves cache and single KV
+changes. Publishing individual statements would expose intermediate
+floors and repeated-key values.
+
+Read the original freelist from pinned pages, track loans and returns,
+reuse retired pages first and clear any superseded staged bytes left on
+free pages. Seal trunk metadata and freeze the distinct images for the
+common validator and WAL encoder. Only the final frame carries a commit
+size. Discard private staging on any refusal. If publication loses its
+outcome, retire the owner and reconcile through recovery.
+
+**Next.** Exercise every frame and synchronization cut in a full batch.
+Keep the twelve-frame recovery lookback and dirty budget coupled. Measure
+both write amplification and peak memory before extending capacity.
+Larger sets require a matching recovery bound, staged overflow ownership
+and fault coverage at the new edge. Keep Memory command savepoints and
+outbox atomicity on the same eventual pager, with no per-command commit.

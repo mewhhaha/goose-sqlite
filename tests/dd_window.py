@@ -169,7 +169,7 @@ class TestWindow(unittest.TestCase):
         for dest in (db,ref):
             apply(dest,8,1,[("k",b"external",0,0)])
         write([("k",b"",1,0)])
-        write([("k",b"old",0,1),("k",b"new",0,0)],7)
+        write([("k",b"old",0,1),("k",b"new",0,0)])
         write([("k",bytes(4061),0,0)],7)
         run(self.root,"checkpoint","x")
         self.assertEqual(self.state.with_suffix(".db-wal").stat().st_size,0)
@@ -177,7 +177,7 @@ class TestWindow(unittest.TestCase):
         db = sqlite3.connect(self.state,isolation_level=None)
         self.addCleanup(db.close)
         compare()
-        self.assertEqual(run(self.root,"init","x").split()[-1],b"10")
+        self.assertEqual(run(self.root,"init","x").split()[-1],b"12")
 
     def test_revision_map(self):
         self.revision_map(1400,3072,1)

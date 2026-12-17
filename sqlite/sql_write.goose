@@ -229,9 +229,15 @@ fn put(c: Connection&, tx: Pending&) -> i64 {
     return 0;
 }
 
-fn publish_kv_window(c: Connection&, pending: const Pending&, op: sqlite::Mutation) -> sqlite::Outcome {
+fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqlite::Mutation[:], hook: S&) -> sqlite::Outcome {
     var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
-    if !names_match(c) || sqlite::validate_mutation(op).len != 0
+    if ops.len == 0 || ops.len != pending.size || pending.positions[ops.len-1] != pending.count {
+        return sqlite::Outcome.Rejected;
+    }
+    for op in ops {
+        if sqlite::validate_mutation(op).len != 0 { return sqlite::Outcome.Rejected; }
+    }
+    if !names_match(c)
         || !pager_linux::pinned_window(w,c.reader,sqlite::Target.Shard)
         || pager_linux::window_floor(w) != pending.initial { return sqlite::Outcome.Rejected; }
     // Preserve the floor invariant even after an external stock commit.
@@ -241,20 +247,23 @@ fn publish_kv_window(c: Connection&, pending: const Pending&, op: sqlite::Mutati
         let highest = pager_linux::window_max(w,table,col);
         if highest < 0 || highest > pending.floor-pending.count { return sqlite::Outcome.Rejected; }
     }
-    var tx = sqlite::ChangeSet { db: sqlite::Database { image: "", .. }, .. };
     var floor: u8[>..] = [3,0,sqlite::positive_type(pending.floor)];
     sqlite::positive_body(floor,pending.floor);
     var data: u8[4096] = [0;4096];
     sqlite::clear_leaf(data[..],13);
     if sqlite::insert_leaf(data[..],0,1,floor[..]).len != 0
-        || !pager_linux::stage_page(w,tx,2,data[..]) { return sqlite::Outcome.Rejected; }
+        || !pager_linux::stage_page(w,2,data[..]) { return sqlite::Outcome.Rejected; }
     var record: u8[>..] = [];
-    sqlite::kv_record(record,op,pending.floor);
-    let k = op.identity;
-    let key = sqlite::IndexKey { parts: [k.worker,k.binding,k.key,""], arity: 3, rowid: 0, slot: 0 };
-    if pager_linux::mutate_window(w,tx,key,record[..],false,0) != 1 { return sqlite::Outcome.Rejected; }
-    var hook = Recovery {};
-    return pager_linux::publish_window(w,tx,c.reader,c.dir,hook);
+    let base = pending.floor-pending.count;
+    for op,i in ops {
+        // DD may coalesce commands but reserves all revision positions.
+        record.clear();
+        sqlite::kv_record(record,op,base+pending.positions[i]);
+        let k = op.identity;
+        let key = sqlite::IndexKey { parts: [k.worker,k.binding,k.key,""], arity: 3, rowid: 0, slot: 0 };
+        if pager_linux::mutate_window(w,key,record[..],false,0) != 1 { return sqlite::Outcome.Rejected; }
+    }
+    return pager_linux::publish_window(w,c.reader,c.dir,hook);
 }
 
 fn publish<S>(c: Connection&, tx: const Pending&, hook: S&) -> sqlite::Outcome {
@@ -272,14 +281,13 @@ fn publish<S>(c: Connection&, tx: const Pending&, hook: S&) -> sqlite::Outcome {
             encoding: tx.data[it.ends[3]..it.ends[4]], deleted: it.deleted });
     }
     if tx.window {
-        if ops.len != 1 { return sqlite::Outcome.Rejected; }
-        return publish_kv_window(c,tx,ops[0]);
+        return publish_kv_window(c,tx,ops[..],hook);
     }
     let batch = sqlite::Batch { ops: ops[..], floor: tx.hint, positions: tx.positions[..tx.size], .. };
     let result = pager_linux::append_locked(c.reader,c.dir,batch,hook);
     // Rejected precedes all writes. Never retry an uncertain append.
-    if result == sqlite::Outcome.Rejected && tx.at_limit && ops.len == 1 {
-        return publish_kv_window(c,tx,ops[0]);
+    if result == sqlite::Outcome.Rejected && tx.at_limit {
+        return publish_kv_window(c,tx,ops[..],hook);
     }
     return result;
 }

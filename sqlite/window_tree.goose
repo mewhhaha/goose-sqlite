@@ -6,17 +6,26 @@ import sqlite.index;
 import binary;
 import std;
 
-fn stage_page(w: Window&, tx: sqlite::ChangeSet&, n: i64, data: const u8[:]) -> bool {
-    if n <= 1 || !sqlite::live_page(n) || n > w.pages+tx.added || data.len != 4096 || w.budget > sqlite::WINDOW_DIRTY { return false; }
-    for old in tx.numbers { if old == n { return false; } }
+fn stage_page(w: Window&, n: i64, data: const u8[:]) -> bool {
+    if n <= 1 || !sqlite::live_page(n) || n > w.pages+w.added || data.len != 4096 || w.budget > sqlite::WINDOW_DIRTY { return false; }
+    for old,i in w.numbers {
+        if old != n { continue; }
+        // A later operation may rewrite a prior sibling or ancestor.
+        // Two emissions within one tree repair still indicate aliasing.
+        if w.touched[i] == w.operation { return false; }
+        w.touched[i] = w.operation;
+        copy_from(w.dirty[i*4096..(i+1)*4096],data);
+        return true;
+    }
     if n <= w.pages {
-        let before = fetch(w,n);
+        let before = pinned_page(w,n);
         if before.len != 4096 { return false; }
         if before == data { return true; }
     }
-    if tx.numbers.len+1 >= w.budget { return false; }
-    tx.numbers.push(n);
-    tx.dirty.append(data);
+    if w.numbers.len+1 >= w.budget { return false; }
+    w.touched[w.numbers.len] = w.operation;
+    w.numbers.push(n);
+    w.dirty.append(data);
     return true;
 }
 
@@ -36,7 +45,7 @@ fn inspect_space(w: Window&) -> bool {
     var left = w.free_left;
     while head != 0 {
         if head <= roots || head > w.pages || left <= 0 { return false; }
-        let data = fetch(w,head);
+        let data = pinned_page(w,head);
         if data.len != 4096 { return false; }
         let count: i64 = binary::u32be(data,4);
         if count > 1022 || count >= left { return false; }
@@ -51,16 +60,24 @@ fn inspect_space(w: Window&) -> bool {
     return left == 0;
 }
 
-fn take_page(w: Window&, tx: sqlite::ChangeSet&) -> i64 {
+fn take_page(w: Window&) -> i64 {
     if !inspect_space(w) { return 0; }
+    if w.retired.len != 0 {
+        let reused = w.retired[w.retired.len-1];
+        let _ = w.retired.pop();
+        w.ownership[reused-1] = 2;
+        return reused;
+    }
     if w.free_head == 0 {
-        let number = sqlite::next_page(w.pages+tx.added);
+        let number = sqlite::next_page(w.pages+w.added);
         if number > SPACE_PAGES { return 0; }
-        tx.added = number-w.pages;
+        w.added = number-w.pages;
+        w.ownership.resize(number,0);
+        w.ownership[number-1] = 2;
         return number;
     }
     var n = w.free_head;
-    let data = fetch(w,n);
+    let data = pinned_page(w,n);
     if data.len != 4096 { return 0; }
     let count: i64 = binary::u32be(data,4);
     if w.consumed < count {
@@ -76,26 +93,32 @@ fn take_page(w: Window&, tx: sqlite::ChangeSet&) -> i64 {
 }
 
 fn retire_page(w: Window&, n: i64) -> bool {
-    if n <= sqlite::root_count(w.target) || !sqlite::live_page(n) || n > w.pages || !inspect_space(w)
-        || w.ownership[n-1] != 0 || w.retired.len >= sqlite::WINDOW_DIRTY { return false; }
+    if n <= sqlite::root_count(w.target) || !sqlite::live_page(n) || n > w.pages+w.added || !inspect_space(w)
+        || (w.ownership[n-1] != 0 && w.ownership[n-1] != 2) || w.retired.len >= sqlite::WINDOW_DIRTY { return false; }
     w.ownership[n-1] = 3;
     w.retired.push(n);
     return true;
 }
 
-fn seal_space(w: Window&, tx: sqlite::ChangeSet&) -> bool {
+fn seal_space(w: Window&) -> bool {
     if w.ownership.len == 0 { return true; }
-    for n in tx.numbers {
-        if n <= w.pages && (w.ownership[n-1] == 1 || w.ownership[n-1] == 3) { return false; }
+    // Retired pages may include new allocations. Preserve their slot
+    // and dense extent, but never publish a superseded row as free bytes.
+    w.operation += 1;
+    for n,i in w.numbers {
+        if w.ownership[n-1] == 1 { return false; }
+        if w.ownership[n-1] == 3 {
+            for j in 4096 { w.dirty[i*4096+j] = 0; }
+        }
     }
     var data: u8[4096] = [0;4096];
     if w.consumed > 0 {
-        let old = fetch(w,w.free_head);
+        let old = pinned_page(w,w.free_head);
         if old.len != 4096 { return false; }
         copy_from(data[..],old);
         let count: i64 = binary::u32be(old,4);
         sqlite::put32(data[..],4,count-w.consumed);
-        if !stage_page(w,tx,w.free_head,data[..]) { return false; }
+        if !stage_page(w,w.free_head,data[..]) { return false; }
     }
     if w.retired.len > 0 {
         for i in data.len { data[i] = 0; }
@@ -104,7 +127,7 @@ fn seal_space(w: Window&, tx: sqlite::ChangeSet&) -> bool {
         for i in 1..w.retired.len { sqlite::put32(data[..],4+4*i,w.retired[i]); }
         w.free_head = w.retired[0];
         w.free_left += w.retired.len;
-        if !stage_page(w,tx,w.free_head,data[..]) { return false; }
+        if !stage_page(w,w.free_head,data[..]) { return false; }
     }
     return true;
 }
@@ -169,7 +192,7 @@ fn load_node(w: Window&, n: i64, kind: u8, node: Node&) -> bool {
     if !leaf {
         node.links.push(binary::u32be(data,8));
         for link in node.links {
-            if link <= sqlite::root_count(w.target) || link > w.pages || link == n { return false; }
+            if link <= sqlite::root_count(w.target) || link > w.pages+w.added || link == n { return false; }
         }
     }
     return true;
@@ -180,7 +203,7 @@ fn node_size(node: const Node&, lo: i64, hi: i64) -> i64 {
     return header+(hi-lo)*(header-6)+start_key(node,hi)-start_key(node,lo);
 }
 
-fn emit_node(w: Window&, tx: sqlite::ChangeSet&, n: i64, node: const Node&, lo: i64, hi: i64) -> bool {
+fn emit_node(w: Window&, n: i64, node: const Node&, lo: i64, hi: i64) -> bool {
     let leaf = node.kind == 10;
     if hi < lo || hi > node.ends.len || (!leaf && (node.links.len != node.ends.len+1 || lo == hi))
         || node_size(node,lo,hi) > 4096 { return false; }
@@ -200,7 +223,7 @@ fn emit_node(w: Window&, tx: sqlite::ChangeSet&, n: i64, node: const Node&, lo: 
         sqlite::put16(data[..],(if leaf { 8 } else { 12 })+2*(i-lo),pos);
     }
     sqlite::put16(data[..],5,pos);
-    return stage_page(w,tx,n,data[..]);
+    return stage_page(w,n,data[..]);
 }
 
 // Replace one divider, insert with a new right link or remove the
@@ -274,7 +297,7 @@ struct Promotion {
     key: u8[>..] = [],
 }
 
-fn repair(w: Window&, tx: sqlite::ChangeSet&, path: const Path&, depth: i64,
+fn repair(w: Window&, path: const Path&, depth: i64,
           node: Node&, shrink: bool, replacement: const Promotion&) -> bool {
     let branch: u8 = if node.kind == 5 { 5 } else { 2 };
     var level = depth;
@@ -286,7 +309,7 @@ fn repair(w: Window&, tx: sqlite::ChangeSet&, path: const Path&, depth: i64,
         let size = node_size(node,0,node.ends.len);
         let split = size > 4096;
         if !split && (level == 0 || !shrink || (level > 1 && size >= 2048)) {
-            if !emit_node(w,tx,n,node,0,node.ends.len) { return false; }
+            if !emit_node(w,n,node,0,node.ends.len) { return false; }
             if level <= replacement.depth || replacement.depth < 0 { return true; }
             level = replacement.depth;
             if !load_node(w,path.pages[level],branch,node) { return false; }
@@ -302,16 +325,16 @@ fn repair(w: Window&, tx: sqlite::ChangeSet&, path: const Path&, depth: i64,
         if split {
             let mid = pivot(node);
             if mid < 1 { return false; }
-            let a = if level == 0 { take_page(w,tx) } else { n };
-            let b = take_page(w,tx);
-            if a == 0 || b == 0 || !emit_node(w,tx,a,node,0,mid)
-                || !emit_node(w,tx,b,node,mid+1,node.ends.len) { return false; }
+            let a = if level == 0 { take_page(w) } else { n };
+            let b = take_page(w);
+            if a == 0 || b == 0 || !emit_node(w,a,node,0,mid)
+                || !emit_node(w,b,node,mid+1,node.ends.len) { return false; }
             if level == 0 {
                 reset_node(parent,branch);
                 parent.links.push(a);
                 parent.links.push(b);
                 add_key(parent,cell(node,mid));
-                return emit_node(w,tx,n,parent,0,1);
+                return emit_node(w,n,parent,0,1);
             }
             splice(parent,path.slots[level-1],false,cell(node,mid),b);
         } else {
@@ -325,18 +348,18 @@ fn repair(w: Window&, tx: sqlite::ChangeSet&, path: const Path&, depth: i64,
             if node_size(merged,0,merged.ends.len) <= 4096 {
                 if !retire_page(w,b) { return false; }
                 if level == 1 && parent.ends.len == 1 {
-                    return retire_page(w,a) && emit_node(w,tx,path.pages[0],merged,0,merged.ends.len);
+                    return retire_page(w,a) && emit_node(w,path.pages[0],merged,0,merged.ends.len);
                 }
-                if !emit_node(w,tx,a,merged,0,merged.ends.len) { return false; }
+                if !emit_node(w,a,merged,0,merged.ends.len) { return false; }
                 splice(parent,left,true,"",0);
             } else if node.ends.len == 0 {
                 let mid = pivot(merged);
-                if mid < 1 || !emit_node(w,tx,a,merged,0,mid)
-                    || !emit_node(w,tx,b,merged,mid+1,merged.ends.len) { return false; }
+                if mid < 1 || !emit_node(w,a,merged,0,mid)
+                    || !emit_node(w,b,merged,mid+1,merged.ends.len) { return false; }
                 splice(parent,left,true,cell(merged,mid),0);
             } else {
                 // No divider changed unless the predecessor must move up.
-                if !emit_node(w,tx,n,node,0,node.ends.len) { return false; }
+                if !emit_node(w,n,node,0,node.ends.len) { return false; }
                 if replacement.depth < 0 || replacement.depth >= level { return true; }
             }
         }

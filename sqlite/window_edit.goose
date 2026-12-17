@@ -39,7 +39,7 @@ fn siblings(w: Window&, loc: Location, list: sqlite::Child[>..]&) -> bool {
             high = id;
         }
         let n: i64 = binary::u32be(data,off);
-        if n <= sqlite::root_count(w.target) || n > w.pages || n == loc.parent { return false; }
+        if n <= sqlite::root_count(w.target) || n > w.pages+w.added || n == loc.parent { return false; }
         list.push(sqlite::Child { n,high });
     }
     return list[loc.child].number == loc.leaf;
@@ -88,7 +88,7 @@ fn gather(w: Window&, loc: Location, c: Cells&, list: const sqlite::Child[:], lo
 
 // Combine encoded rows under one parent. Preserve the old range bound
 // at the right edge, even when stock left a gap after deleting a key.
-fn balance(w: Window&, tx: sqlite::ChangeSet&, loc: Location, record: const u8[:], adding: bool) -> bool {
+fn balance(w: Window&, loc: Location, record: const u8[:], adding: bool) -> bool {
     if record.len > 4061 { return false; }
     var list: sqlite::Child[>..] = [];
     let root = loc.rows.depth == 0;
@@ -117,12 +117,12 @@ fn balance(w: Window&, tx: sqlite::ChangeSet&, loc: Location, record: const u8[:
             if !root {
                 for old in list { if !retire_page(w,old.number) { return false; } }
             }
-            return stage_page(w,tx,loc.table,data[..]);
+            return stage_page(w,loc.table,data[..]);
         }
         if first == index || children.len >= 5 { return false; }
         let slot = lo+children.len;
-        let number = if !root && slot < hi { list[slot].number } else { take_page(w,tx) };
-        if number == 0 || !stage_page(w,tx,number,data[..]) { return false; }
+        let number = if !root && slot < hi { list[slot].number } else { take_page(w) };
+        if number == 0 || !stage_page(w,number,data[..]) { return false; }
         children.push(sqlite::Child { number,if done { outer } else { c.ids[index-1] } });
         if done { break; }
     }
@@ -144,10 +144,10 @@ fn balance(w: Window&, tx: sqlite::ChangeSet&, loc: Location, record: const u8[:
         }
     }
     var none = Promotion {};
-    return repair(w,tx,loc.rows,max(0,loc.rows.depth-1),node,total < list.len,none);
+    return repair(w,loc.rows,max(0,loc.rows.depth-1),node,total < list.len,none);
 }
 
-fn edit_index(w: Window&, tx: sqlite::ChangeSet&, loc: Location&, key: sqlite::IndexKey, adding: bool) -> bool {
+fn edit_index(w: Window&, loc: Location&, key: sqlite::IndexKey, adding: bool) -> bool {
     var node = Node {};
     var replacement = Promotion {};
     var n = loc.index;
@@ -190,11 +190,12 @@ fn edit_index(w: Window&, tx: sqlite::ChangeSet&, loc: Location&, key: sqlite::I
         if replacement.depth >= 0 { replacement.key.append(cell(node,at)); }
         splice(node,at,true,"",0);
     }
-    return repair(w,tx,loc.keys,loc.keys.depth,node,!adding,replacement);
+    return repair(w,loc.keys,loc.keys.depth,node,!adding,replacement);
 }
 
-fn mutate_window(w: Window&, tx: sqlite::ChangeSet&, key: sqlite::IndexKey, record: const u8[:],
+fn mutate_window(w: Window&, key: sqlite::IndexKey, record: const u8[:],
                  expiry: bool, cutoff: i64) -> i64 {
+    w.operation += 1;
     var loc = Location {};
     var row = sqlite::Row {};
     let hit = locate(w,key,loc,row);
@@ -203,17 +204,20 @@ fn mutate_window(w: Window&, tx: sqlite::ChangeSet&, key: sqlite::IndexKey, reco
         if hit == 0 || (expiry && (row.values[6].kind != sqlite::Kind.Integer
             || row.values[6].integer > cutoff)) { return 0; }
     } else if hit == 0 && !table_seek(w,loc,true) { return -1; }
-    if !balance(w,tx,loc,record,hit == 0) { return -1; }
-    if (hit == 0 || record.len == 0) && !edit_index(w,tx,loc,key,hit == 0) { return -1; }
+    if !balance(w,loc,record,hit == 0) { return -1; }
+    if (hit == 0 || record.len == 0) && !edit_index(w,loc,key,hit == 0) { return -1; }
     return 1;
 }
 
-fn publish_window<S>(w: Window&, tx: sqlite::ChangeSet&, r: WalReader&, dir: const linux::Directory&,
+fn publish_window<S>(w: Window&, r: WalReader&, dir: const linux::Directory&,
                      observer: S&) -> sqlite::Outcome {
-    if !seal_space(w,tx) || tx.numbers.len >= w.budget { return sqlite::Outcome.Rejected; }
+    if !seal_space(w) || w.numbers.len >= w.budget { return sqlite::Outcome.Rejected; }
     let db,err = sqlite::parse_geometry(fetch(w,1),w.pages*4096,true);
     if err.len != 0 { return sqlite::Outcome.Rejected; }
-    tx.db = db;
+    // Freeze the bounded set before the shared WAL encoder takes over.
+    var tx = sqlite::ChangeSet { db: db, added: w.added, .. };
+    tx.numbers.append(w.numbers[..]);
+    tx.dirty.append(w.dirty[..]);
     sqlite::bump_generation(tx);
     if w.ownership.len != 0 {
         let header = sqlite::edit(tx,1);
