@@ -127,6 +127,12 @@ fn retry(w: BusyWait&) -> bool {
         sleep_ms(5 * w.attempt);
         return true;
     }
+    return busy_delay(w);
+}
+
+// SQL callers supply DD's outer retry loop themselves.
+fn busy_delay(w: BusyWait&) -> bool {
+    if w.elapsed >= 500 { return false; }
     let delays: i64[12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
     let delay = min(delays[min(w.calls, 11)], 500 - w.elapsed);
     w.calls += 1;

@@ -1,0 +1,23 @@
+import	i64_arguments	result	ownership
+sql_open	path_ptr,path_len	i64	new owned shard
+dd_db_close	db	void	consume shard after joins
+dd_db_checkpoint	db	i64	exclusive writer
+sql_observer	db	i64	borrow shard with auxiliary reader
+sql_pending_write	db,delta	void	atomic writer registration
+sql_memory_pending	db,delta	void	atomic callback registration
+sql_memory_pinned	db	i64	read pin bit
+sql_memory_try_pin	db	i64	acquire local reader
+sql_memory_unpin	db	i64	release reader and report waiter
+sql_version	observer	i64	try auxiliary reader
+sql_prepare	db,sql_ptr,sql_len	i64	borrow exclusive cached statement
+sql_parameters	stmt	i64	statement metadata
+sql_bind_number	stmt,index,tag,bits	i64	statement parameter
+sql_bind_bytes	stmt,index,tag,ptr,len	i64	copy parameter into statement
+sql_columns	stmt	i64	statement metadata
+sql_type	stmt,column	i64	current row
+sql_number	stmt,column	i64	current row
+sql_size	stmt,column	i64	current row
+sql_copy	stmt,column,dst_ptr,dst_len	i64	copy out of current row
+sql_next	stmt	i64	invalidate previous row
+sql_changes	stmt	i64	borrow underlying writer
+sql_finish	stmt	void	end borrow and clear bindings

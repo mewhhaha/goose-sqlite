@@ -1,0 +1,180 @@
+import std;
+import os;
+// Import the pager first, so only the explicitly bound symbols form
+// the final run of imports in the direct Wasm module.
+import sqlite.sql_owner;
+import sqlite.sql_abi;
+import sqlite.host;
+import dd_floor;
+
+const FLOOR = "SELECT version FROM state_floor WHERE singleton = 1";
+
+fn query(db: i64, sql: const u8[:]) {
+    var out: u8[>..] = [];
+    if dd_db_query(db,sql,"",out) != 1 { abort("query"); }
+    write_stdout(out[..]);
+}
+
+fn pause() {
+    write_stderr("ready\n");
+    var line: u8[>..] = [];
+    if !read_line(line) { abort("lost parent"); }
+}
+
+fn stale(stmt: i64) {
+    if sql_columns(stmt) != -1 || sql_next(stmt) != -1 || sql_changes(stmt) != -1
+        || sql_parameters(stmt) != -1 || sql_number(stmt,0) != -1 || sql_size(stmt,0) != -1
+        || sql_type(stmt,0) != -1 { abort("stale lease"); }
+    sql_finish(stmt);
+}
+
+fn ownership(db: i64, path: const u8[:]) {
+    let other = dd_db_open(path);
+    let s = sql_prepare(db,FLOOR);
+    let t = sql_prepare(other,FLOOR);
+    if other <= 0 || other == db || s <= 0 || t <= 0 || s == t
+        || ddsql::finish_on(db,t) || ddsql::finish_on(other,s)
+        || sql_prepare(s,FLOOR) != -1 || sql_prepare(db,FLOOR) != -1 { abort("owner"); }
+    dd_db_close(t);
+    stale(db);
+    if sql_parameters(s) != 0 || sql_columns(s) != 1 || sql_changes(s) != 0
+        || sql_type(s,0) != -1 || sql_next(s) != 1 || sql_type(s,0) != 1
+        || sql_type(s,1) != -1 || sql_type(s,-1) != -1 || sql_next(t) != 1 { abort("row"); }
+    let v = sql_number(t,0);
+    dd_db_close(db);
+    dd_db_close(db);
+    stale(s);
+    if sql_prepare(db,FLOOR) != -1 || sql_number(t,0) != v || sql_next(t) != 0
+        || sql_type(t,0) != -1 || sql_next(t) != -1 { abort("close ordering"); }
+    sql_finish(t);
+    stale(t);
+    let fresh = dd_db_open(path);
+    let newer = sql_prepare(fresh,FLOOR);
+    dd_db_close(db);
+    sql_finish(s);
+    if fresh <= 0 || newer <= 0 || fresh == db || newer == s
+        || sql_next(newer) != 1 || sql_number(newer,0) != v { abort("reused token"); }
+    sql_finish(newer);
+    dd_db_close(fresh);
+    if read_floor(other) != v { abort("sibling"); }
+    dd_db_close(other);
+    pause();
+}
+
+fn errors(db: i64) {
+    if sql_open("") != -1 || sql_open("abc\0def") != -1
+        || sql_prepare(db,"") != -1 || sql_prepare(db,"PRAGMA foreign_keys\0") != -1
+        || sql_prepare(db,"PRAGMA journal_mode=DELETE") != -1
+        || sql_prepare(db,"DELETE FROM state_floor") != -1 { abort("bad input"); }
+    var out: u8[>..] = [];
+    out.push(90);
+    if dd_db_query(db,FLOOR,"\x01\0\0\0\0",out) != -1
+        || dd_db_query(db,"BEGIN IMMEDIATE","",out) != -1
+        || out.len != 1 || out[0] != 90 { abort("partial output"); }
+    let s = sql_prepare(db,FLOOR);
+    if s <= 0 || sql_bind_number(s,1,1,1) != -1 || sql_bind_bytes(s,1,3,"x") != -1 {
+        abort("placeholder");
+    }
+    sql_finish(s);
+    let t = sql_prepare(db,"PRAGMA journal_mode=WAL");
+    var b: u8[4] = [90;4];
+    if sql_copy(t,0,b[..3]) != -1 || sql_next(t) != 1 || sql_size(t,0) != 3
+        || sql_copy(t,0,b[..]) != -1 || sql_copy(t,0,b[..2]) != -1
+        || b[..] != "ZZZZ" || sql_copy(t,0,b[..3]) != 0 || b[..] != "walZ" { abort("copy"); }
+    sql_finish(t);
+    let v = sql_prepare(db,FLOOR);
+    var buf: u8[20] = [0;20];
+    if sql_next(v) != 1 { abort("floor"); }
+    let n = sql_size(v,0);
+    if n < 1 || n > 19 || sql_copy(v,0,buf[..n]) != 0 { abort("number"); }
+    sql_finish(v);
+    write_stdout(buf[..n]);
+}
+
+fn capacity(path: const u8[:]) {
+    var ids: i64[34] = [0;34];
+    for i in ids.len {
+        let id = sql_open(path);
+        if id <= 0 { abort("early limit"); }
+        ids[i] = id;
+    }
+    if sql_open(path) != -1 { abort("missing limit"); }
+    for i in ids.len { dd_db_close(ids[i]); }
+    for i in 128 {
+        let id = dd_db_open(path);
+        if id <= 0 || read_floor(id) < 0 { abort("reuse"); }
+        dd_db_close(id);
+    }
+    pause();
+}
+
+fn main() {
+    var argv = args();
+    if argv.len != 3 { exit(2); return; }
+    let mode = argv[1];
+    let path = argv[2];
+    if mode == "capacity" { capacity(path); return; }
+    let db = dd_db_open(path);
+    if db <= 0 { exit(3); return; }
+    if mode == "owners" { ownership(db,path); return; }
+    if mode == "read" { print(read_floor(db)); }
+    else if mode == "meta" { meta(db); }
+    else if mode == "frames" {
+        query(db,"PRAGMA journal_mode=WAL");
+        query(db,"PRAGMA synchronous");
+        query(db,"PRAGMA foreign_keys");
+        query(db,FLOOR);
+    }
+    else if mode == "errors" { errors(db); }
+    else if mode == "pin" {
+        let s = sql_prepare(db,FLOOR);
+        if sql_next(s) != 1 { abort("pin"); }
+        let v = sql_number(s,0);
+        pause();
+        if v != sql_number(s,0) { abort("lost pin"); }
+        sql_finish(s);
+        print(v);
+        print(read_floor(db));
+    }
+    else if mode == "retry" {
+        pause();
+        var out: u8[>..] = [];
+        out.push(90);
+        let rc = dd_db_query(db,FLOOR,"",out);
+        if rc >= 0 || out.len != 1 || out[0] != 90 { abort("bad retry"); }
+        print(rc);
+        pause();
+        print(read_floor(db));
+    }
+    else { exit(2); }
+    dd_db_close(db);
+}
+
+fn meta(db: i64) {
+    let sql = "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?";
+    print(memory_version(db,"w","b","a\0b"));
+    print(memory_version(db,"w","b","absent"));
+    print(memory_version(db,"w","b",""));
+    let s = sql_prepare(db,sql);
+    var key: u8[3] = [97,0,98];
+    var huge: u8[257] = [90;257];
+    if s <= 0 || sql_parameters(s) != 3 || sql_bind_number(s,0,0,0) != -1
+        || sql_bind_number(s,4,1,0) != -1 || sql_bind_number(s,1,2,0) != -1
+        || sql_bind_bytes(s,1,3,huge[..]) != -1 || sql_bind_bytes(s,1,3,"w") != 0
+        || sql_bind_bytes(s,2,3,"b") != 0 || sql_bind_bytes(s,3,3,"absent") != 0
+        || sql_bind_bytes(s,3,3,key[..]) != 0 { abort("meta bind"); }
+    key[0] = 99;
+    if sql_next(s) != 1 || sql_bind_number(s,3,1,0) != -1 { abort("copy ownership"); }
+    print(sql_number(s,0));
+    sql_finish(s);
+    for tag in [0, 1, 4, -1] {
+        let t = sql_prepare(db,sql);
+        if sql_bind_bytes(t,1,3,"w") != 0 || sql_bind_bytes(t,2,3,"b") != 0 { abort("reset"); }
+        if tag == 4 && sql_bind_bytes(t,3,4,"a\0b") != 0 { abort("blob"); }
+        if (tag == 0 || tag == 1) && sql_bind_number(t,3,tag,-123) != 0 { abort("number"); }
+        let rc = sql_next(t);
+        if rc < 0 { abort("step"); }
+        print(if rc == 1 { sql_number(t,0) } else { 0 });
+        sql_finish(t);
+    }
+}

@@ -1,0 +1,2 @@
+The two files in SHA256SUMS are unmodified from [goose-linux integration](https://github.com/mewhhaha/goose-linux/tree/70e3f7ca6e51b432f5c70eea2161cc67326dadae/integration).
+They pin the DD memory64 catalog and Wasm signature reader independently of the Linux pager host snapshot. See the [ownership contract](https://github.com/mewhhaha/goose-linux/blob/70e3f7ca6e51b432f5c70eea2161cc67326dadae/SQL_ABI.md).

@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "dd-sql": ("dd_sql", {"TestOwner": "link frames cold owners capacity pin busy reject bindings"}),
     "wal-growth": ("wal_growth", {
         "TestGrowthWrite": "table index first interrupt",
         "TestResize": "stock_table stock_index goose_table goose_index kill faults short missing",
@@ -59,7 +60,7 @@ def flatten(suite):
 
 def main(gate):
     if gate == "replacement":
-        print("BLOCKED B1–B7 · bounded WAL recovery, PASSIVE, sole-owner reset and rollback fixtures only. General WAL, workers and full cutover missing.")
+        print("BLOCKED B1–B7 · bounded WAL and rollback fixtures, read-only DD SQL slice. Transactional ABI, workers, general WAL and full cutover missing.")
         return 2
     module, groups = REQUIRED[gate]
     required = {f"{module}.{group}.test_{name}" for group, names in groups.items()

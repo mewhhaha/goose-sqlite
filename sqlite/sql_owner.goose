@@ -1,0 +1,241 @@
+// One serialized DD executor. A slot owns its pager handles through close,
+// and its snapshot only through DONE or finish. Never recycle public IDs.
+namespace ddsql;
+import std;
+import sqlite.live_recover;
+import sqlite.linux_store;
+import sqlite.leaf;
+import linux.file;
+
+enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion }
+enum Step { Ready, Row, Done, Error }
+
+// For the three BINARY, TEXT-affinity key comparisons. Unbound, NULL
+// and blob operands never match a valid text key.
+struct Parameter {
+    text: u8[256] = [0;256],
+    length: i64 = -1,
+}
+
+struct Connection {
+    params: Parameter[3] = [Parameter {}; 3],
+    reader: pager_linux::WalReader = pager_linux::WalReader {},
+    db: i64 = 0,
+    stmt: i64 = 0,
+    plan: Plan = Plan.Invalid,
+    step: Step = Step.Ready,
+    value: i64 = 0,
+    foreign: bool = false,
+    sync: i64 = 2,
+}
+
+const LIMIT: i64 = 34;
+var pool: Connection[34] = [Connection {}; 34];
+var serial: i64 = 0;
+
+fn issue() -> i64 {
+    if serial == 9223372036854775807 { return -1; }
+    serial += 1;
+    return serial;
+}
+
+fn owner(id: i64) -> i64 {
+    if id <= 0 { return -1; }
+    for i in LIMIT { if pool[i].db == id { return i; } }
+    return -1;
+}
+
+fn borrower(id: i64) -> i64 {
+    if id <= 0 { return -1; }
+    for i in LIMIT { if pool[i].stmt == id { return i; } }
+    return -1;
+}
+
+struct Recovery {}
+fn phase(h: Recovery&, label: const u8[:], n: i64) {}
+
+fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:]) -> bool {
+    if pager_linux::attach_live(r, dir, path, true, false, false) {
+        return pager_linux::journal_absent(dir,path) && pager_linux::separate_files(r.db,r.log)
+            && pager_linux::separate_files(r.db,r.shm) && pager_linux::separate_files(r.log,r.shm);
+    }
+    if !pager_linux::end_read(r) { return false; }
+    var hook = Recovery {};
+    return pager_linux::recover_live(r,dir,path,hook) == sqlite::Outcome.Recovered;
+}
+
+fn open(path: const u8[:]) -> i64 {
+    if path.len > 247 || !linux::leaf(path) { return -1; }
+    for i in LIMIT {
+        if pool[i].db != 0 { continue; }
+        var dir = linux::Directory {};
+        if linux::directory(".", dir) != 0 { return -1; }
+        pool[i] = Connection {};
+        let ok = attach(pool[i].reader, dir, path);
+        if linux::close(dir) == 0 && ok {
+            let id = issue();
+            if id > 0 { pool[i].db = id; return id; }
+        }
+        let _ = pager_linux::end_read(pool[i].reader);
+        return -1;
+    }
+    return -1;
+}
+
+fn plan(sql: const u8[:]) -> Plan {
+    if sql == "PRAGMA journal_mode=WAL" { return Plan.Wal; }
+    if sql == "PRAGMA synchronous=FULL" { return Plan.SetFull; }
+    if sql == "PRAGMA foreign_keys=ON" { return Plan.SetForeign; }
+    if sql == "PRAGMA synchronous" { return Plan.Full; }
+    if sql == "PRAGMA foreign_keys" { return Plan.Foreign; }
+    if sql == "SELECT version FROM state_floor WHERE singleton = 1" { return Plan.Floor; }
+    if sql == "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?" {
+        return Plan.MemoryVersion;
+    }
+    return Plan.Invalid;
+}
+
+fn prepare(id: i64, sql: const u8[:]) -> i64 {
+    let i = owner(id);
+    if i < 0 || pool[i].stmt != 0 { return -1; }
+    let p = plan(sql);
+    if p == Plan.Invalid { return -1; }
+    let token = issue();
+    if token < 0 { return -1; }
+    pool[i].stmt = token;
+    pool[i].plan = p;
+    pool[i].step = Step.Ready;
+    return token;
+}
+
+fn finish_on(db: i64, stmt: i64) -> bool {
+    let i = owner(db);
+    if i < 0 || stmt <= 0 || pool[i].stmt != stmt { return false; }
+    pool[i].stmt = 0;
+    pool[i].params = [Parameter {}; 3];
+    pool[i].plan = Plan.Invalid;
+    pool[i].value = 0;
+    if !pager_linux::release_pin(pool[i].reader) {
+        close(db);
+        return false;
+    }
+    return true;
+}
+
+fn close(db: i64) {
+    let i = owner(db);
+    if i < 0 { return; }
+    pool[i].stmt = 0;
+    pool[i].db = 0;
+    let _ = pager_linux::end_read(pool[i].reader);
+}
+
+fn parameter_slot(stmt: i64, index: i64) -> i64 {
+    let i = borrower(stmt);
+    if i < 0 || pool[i].plan != Plan.MemoryVersion || pool[i].step != Step.Ready
+        || index < 1 || index > 3 { return -1; }
+    return i;
+}
+
+fn memory_version(c: Connection&, db: sqlite::Database) -> i64 {
+    var cur = sqlite::Cursor { db: db, .. };
+    var record = sqlite::Row {};
+    if sqlite::start(cur,7).len != 0 { return -1; }
+    var found: i64 = 0;
+    loop {
+        let more, err = sqlite::next(cur,record);
+        if err.len != 0 { return -1; }
+        if !more { return found; }
+        if !sqlite::valid_record(7,record.values[..],9223372036854775807,false) { return -1; }
+        var same = true;
+        for j in 3 {
+            let n = c.params[j].length;
+            if n < 0 || sqlite::bytes(record,record.values[j]) != c.params[j].text[..n] {
+                same = false;
+                break;
+            }
+        }
+        if same {
+            if found != 0 { return -1; }
+            found = 1;
+            c.value = record.values[3].integer;
+        }
+    }
+}
+
+fn read(c: Connection&) -> i64 {
+    var wait = pager_linux::BusyWait {};
+    loop {
+        if !pager_linux::index_header(c.reader.region,c.reader.header[..]) { return -1; }
+        let pin = pager_linux::pin_slot(c.reader,true);
+        if pin == pager_linux::Pin.Pinned { break; }
+        if pin != pager_linux::Pin.Busy { return -1; }
+        if !pager_linux::busy_delay(wait) { return -2; }
+    }
+    c.reader.pinned = true;
+    var image: u8[>..] = [];
+    if !pager_linux::read_snapshot(c.reader,image) { return -1; }
+    let db, err = sqlite::parse_header(image[..],true);
+    if err.len != 0 || !sqlite::shard_layout(db) { return -1; }
+    if c.plan == Plan.MemoryVersion { return memory_version(c,db); }
+    if c.plan == Plan.Floor {
+        c.value = sqlite::persisted_floor(db);
+        if c.value < 0 { return -1; }
+    }
+    return 1;
+}
+
+fn advance(c: Connection&) -> i64 {
+    if c.step == Step.Row {
+        c.value = 0;
+        c.step = Step.Error;
+        if !pager_linux::release_pin(c.reader) { return -1; }
+        c.step = Step.Done;
+        return 0;
+    }
+    if c.step != Step.Ready { return -1; }
+    c.step = Step.Error;
+    if c.plan == Plan.SetFull { c.sync = 2; c.step = Step.Done; return 0; }
+    if c.plan == Plan.SetForeign { c.foreign = true; c.step = Step.Done; return 0; }
+    if c.plan == Plan.Full { c.value = c.sync; }
+    else if c.plan == Plan.Foreign { c.value = if c.foreign { 1 } else { 0 }; }
+    else {
+        let status = read(c);
+        if status < 0 { return status; }
+        if status == 0 {
+            if !pager_linux::release_pin(c.reader) { return -1; }
+            c.step = Step.Done;
+            return 0;
+        }
+    }
+    c.step = Step.Row;
+    return 1;
+}
+
+fn row(stmt: i64, col: i64) -> i64 {
+    let i = borrower(stmt);
+    if i < 0 || col != 0 || pool[i].step != Step.Row { return -1; }
+    return i;
+}
+
+// SQLite's byte view of the current text or non-negative integer.
+fn bytes(i: i64, out: u8[:]) -> i64 {
+    if pool[i].plan == Plan.Wal {
+        out[0] = 119; out[1] = 97; out[2] = 108;
+        return 3;
+    }
+    var v = pool[i].value;
+    var n: i64 = 0;
+    loop {
+        out[n] = (48 + v%10) as u8;
+        n += 1;
+        v /= 10;
+        if v == 0 { break; }
+    }
+    for j in (n/2) {
+        let a = out[j];
+        out[j] = out[n-1-j];
+        out[n-1-j] = a;
+    }
+    return n;
+}

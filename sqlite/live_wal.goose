@@ -15,7 +15,8 @@ const WAL_READ: i64 = 123;
 const WAL_CKPT: i64 = 121;
 const SHM_SIZE: i64 = sqlite::REGION_BYTES;
 
-root struct WalReader {
+// Owned by the caller or a connection slot. Never copy an open reader.
+struct WalReader {
     db: linux::File = linux::File {},
     log: linux::File = linux::File {},
     shm: linux::File = linux::File {},
@@ -26,13 +27,20 @@ root struct WalReader {
     may_backfill: bool = false,
 }
 
-fn end_read(r: WalReader&) -> bool {
+fn release_pin(r: WalReader&) -> bool {
+    if r.slot >= 0 && linux::unlock(r.shm, WAL_READ+r.slot, 1) != 0 { return false; }
     r.pinned = false;
+    r.slot = -1;
+    return true;
+}
+
+fn end_read(r: WalReader&) -> bool {
     r.may_backfill = false;
     var ok = true;
     if r.region.token != 0 && linux::unmap(r.region) != 0 { ok = false; }
-    if r.slot >= 0 && linux::unlock(r.shm, WAL_READ+r.slot, 1) != 0 { ok = false; }
+    if !release_pin(r) { ok = false; }
     r.slot = -1;
+    r.pinned = false;
     if r.shm.handle != 0 {
         if linux::unlock(r.shm, WAL_DMS, 1) != 0 { ok = false; }
         if linux::close(r.shm) != 0 { ok = false; }

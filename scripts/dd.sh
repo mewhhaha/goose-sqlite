@@ -46,6 +46,8 @@ cp -R sqlite sqlite.goose vendor/goose-linux/src/linux "$src/dd_crypto.goose" te
     sed -n '/^fn state_mem_commit(/,/^}/p; /^fn now_unix_ms(/,/^}/p; /^root struct DdStorage {/,/^}/p; /^fn state_kv_put(/,/^}/p; /^fn state_kv_delete(/,/^}/p' "$src/dd_storage.goose"
 } > "$kv/dd_storage.goose"
 (cd vendor/goose-linux && sha256sum -c SHA256SUMS)
+(cd vendor/dd-abi && sha256sum -c SHA256SUMS)
+/usr/bin/python3 -B scripts/dd_link.py "$src" "${1:--O2}"
 BUILD_OUT="$PWD/toolchain/linux" GOOSE_OPT="${1:--O2}" /usr/bin/python3 vendor/goose-linux/build.py "$kv/state_candidate.goose"
 cp toolchain/linux/state_candidate.elf out/state-candidate
 
@@ -61,6 +63,7 @@ cp tests/dd/consumer.goose "$src/consumer.goose"
 "$aot" out/dd.wasm --backend x64 -o out/dd-consumer
 timeout 60 /usr/bin/python3 -B tests/gate.py reference
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-candidate
+timeout 60 /usr/bin/python3 -B tests/gate.py dd-sql
 timeout 60 /usr/bin/python3 -B tests/gate.py wal-copy
 if [[ -n "${2:-}" ]]; then
     /usr/bin/python3 -B tests/state_metrics.py "$kv/state_candidate.goose" "$2"
