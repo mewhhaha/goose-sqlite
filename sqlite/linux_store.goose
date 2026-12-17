@@ -33,7 +33,7 @@ fn open_files(f: Files&, name: const u8[:] = "shard.db") -> bool {
     copy_from(f.name[..f.length], name);
     if linux::directory(".", f.dir) < 0 || linux::open_file(f.dir, f.name[..f.length], f.db) < 0
         || linux::stat(f.db, f.identity) < 0 || f.identity.size < 3 * 4096
-        || f.identity.size > sqlite::MAX_SHARD_PAGES * 4096 {
+        || f.identity.size > sqlite::MAX_PAGER_PAGES * 4096 {
         let _ = close_files(f);
         return false;
     }
@@ -94,9 +94,9 @@ fn inspect_files(f: Files&) -> sqlite::Io {
 
 fn load(file: const linux::File&, size: i64, out: u8[>..]&) -> sqlite::Io {
     var info = linux::FileStat {};
-    if out.len != 0 || linux::stat(file, info) != 0 || info.size < 1 || info.size > 160000
+    if out.len != 0 || linux::stat(file, info) != 0 || info.size < 1 || info.size > sqlite::MAX_JOURNAL_BYTES
         || (size > 0 && size != info.size) { return sqlite::Io.Error; }
-    for i in info.size { out.push(0); }
+    out.resize(info.size,0);
     let n, rc = linux::read_at(file, 0, out[..]);
     return if rc == 0 && n == info.size { sqlite::Io.Ok } else { sqlite::Io.Error };
 }

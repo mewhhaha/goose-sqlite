@@ -434,8 +434,8 @@ class TestGrowthSequence(Growth):
         keys = [k for k in keys if dd_oracle.route(b"w",b"b",k.encode())==self.ref.shard]
         rng = random.Random(216)
         sizes = {12}
-        for i,key in enumerate(keys[:260]):
-            payload = rng.randbytes(rng.randrange(350,485))
+        for i,key in enumerate(keys[:380]):
+            payload = rng.randbytes(rng.randrange(350,485) if i<220 else 2500)
             if i%16==0:
                 before = raw(self.path)
                 prior = state(self.db)
@@ -449,7 +449,7 @@ class TestGrowthSequence(Growth):
             if result[0]==3:
                 self.assertEqual(result,(3,b"",b""))
                 self.assertEqual(raw(self.wal),log)
-                self.assertEqual(max(sizes),36)
+                self.assertEqual(max(sizes),128)
                 self.assertGreaterEqual(i,200)
             else:
                 self.assertEqual(result,(0,b"committed\n",b""))
@@ -459,7 +459,7 @@ class TestGrowthSequence(Growth):
                 stock.commit()
             self.assertEqual(state(self.db),state(stock))
             pages = self.db.execute("PRAGMA page_count").fetchone()[0]
-            self.assertLessEqual(pages,36)
+            self.assertLessEqual(pages,128)
             sizes.add(pages)
             if i%16==15 or result[0]==3:
                 end = (self.wal.stat().st_size-32)//STEP
@@ -473,7 +473,10 @@ class TestGrowthSequence(Growth):
                 break
         else:
             self.fail("growth never reached the shard limit")
-        self.assertEqual(sizes,{12,*range(14,37)})
+        # Two root splits allocate pairs of children. The index
+        # split coincides with a new table leaf, moving 66 to 69.
+        self.assertEqual(set(range(12,129))-sizes,{13,67,68})
+        self.assertEqual(i,309)
         self.db.close()
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(state(db),state(stock))

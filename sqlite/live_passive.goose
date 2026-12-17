@@ -100,7 +100,7 @@ fn passive_locked<S>(r: WalReader&, report: Progress&, observer: S&) -> Checkpoi
     log.resize(32+mx*sqlite::FRAME_SIZE,0);
     let n,rc = linux::read_at(r.log,0,log[..]);
     if rc != 0 || n != log.len || !commit_boundary(log[..],prior)
-        || !read_extent(r.db,4096*sqlite::MAX_SHARD_PAGES,base)
+        || !read_extent(r.db,4096*sqlite::MAX_PAGER_PAGES,base)
         || sqlite::recover_index(base[..],log[..],image,region).len != 0
         || !backfill_extent(base[..],image[..]) || !prefix_matches(r,region[..],mx) {
         return Checkpoint.Refused;

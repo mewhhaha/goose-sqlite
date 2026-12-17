@@ -232,15 +232,16 @@ class TestDeployment(unittest.TestCase):
             self.assertGreater(len(raw(self.path)),12*4096)
 
     def test_capacity(self):
-        for i in range(32):
+        for i in range(48):
             before = raw(self.path),raw(self.wal)
-            rc = self.invoke("save",str(i),"fixture","z"*12288)
+            rc = self.invoke("save",str(i),f"w{i}","z"*12288)
             if rc == b"0\n":
-                self.assertGreater(i,4)
+                self.assertGreater(i,32)
                 self.assertEqual((raw(self.path),raw(self.wal)),before)
                 self.assertEqual(len(self.check()["deployments"]),i)
                 self.assertEqual(self.invoke("checkpoint"),b"0\n")
-                self.assertLessEqual(len(raw(self.path)),36*4096)
+                self.assertIn(len(raw(self.path))//4096,range(125,129))
+                self.assertGreater(len(self.invoke("restore")),400000)
                 return
             self.assertEqual(rc,b"1\n")
         self.fail("pager extent cap not enforced")

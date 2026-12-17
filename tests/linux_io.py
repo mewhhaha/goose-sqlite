@@ -66,6 +66,35 @@ class TestLinuxIO(unittest.TestCase):
                              [("w","b","k",b"candidate","text",0,1)] if committed else [])
         self.assertEqual(self.db.read_bytes(), self.new if committed else self.base)
 
+    def test_large_journal(self):
+        # Force real preimages well beyond the old 160,000-byte read cap.
+        # Stock packed one BLOB per leaf. A new first version rewrites
+        # those leaves under the same transaction as its floor and index.
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executemany("INSERT INTO worker_kv VALUES('w','b',?,zeroblob(2500),'raw',0,0)",
+                           [(f"row-{n}",) for n in range(64)])
+            db.commit()
+            self.assertEqual(db.execute("PRAGMA page_count").fetchone(),(76,))
+        before = self.db.read_bytes()
+        with self.paused(70):
+            self.assertGreater(self.log.stat().st_size,160000)
+            self.assertNotEqual(self.db.read_bytes(),before)
+        twin = self.root/"stock.db"
+        twin.write_bytes(self.db.read_bytes())
+        twin.with_suffix(".db-journal").write_bytes(self.log.read_bytes())
+        self.invoke("recover")
+        self.assertFalse(self.log.exists())
+        for path in (twin,self.db):
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+                self.assertEqual(db.execute("SELECT version FROM state_floor").fetchone(),(0,))
+                self.assertEqual(db.execute("SELECT count(*) FROM worker_kv").fetchone(),(64,))
+            self.assertEqual(path.read_bytes(),before)
+        self.invoke()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT value FROM worker_kv WHERE key='k'").fetchone(),(b"candidate",))
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
     def test_commit(self):
         inode = self.db.stat().st_ino
         self.invoke()

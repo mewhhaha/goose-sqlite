@@ -5,7 +5,7 @@ import unittest
 
 REQUIRED = {
     "dd-recycle": ("dd_recycle", {"TestRecycle": "cache shard index reject"}),
-    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision overlap readers cancel bounds reuse evictions index bad_index interrupted front admission suspended mixed"}),
+    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision overlap readers cancel bounds reuse evictions index capacity bad_index interrupted front admission suspended mixed"}),
     "dd-storage": ("dd_storage", {"TestStorage": "attach routes prefixes maxima reject race creation migration_wal rebuild resize"}),
     "dd-provision": ("dd_provision", {"TestProvision": "new migration reject compete pinned creation_cuts torn wal_cuts stock_start first_generation resize control_tail"}),
     "dd-deploy": ("dd_deploy", {"TestDeployment": "settings publish stock_overflow bad_chain growth capacity record_bound mixed_growth rollback_source restore failure contention interrupted overflow_cuts checkpoint_cuts"}),
@@ -36,7 +36,7 @@ REQUIRED = {
     "dd-candidate": ("dd_candidate", {"CandidateContract": "routed_group index_trace group group_outer_failure cache cache_cut overflow_recovery cache_renewal memory memory_cuts repeated_recovery all_shards reader_isolation busy_schedule reserve_and_upgrade pending_window mixed_writers"}),
     "linux": ("linux_io", {
         "TestLinuxIO": """commit batch batch_rollback stock_owners goose_owners kill_reopen interrupted_recovery
-                          killed_stock_writer refusals kernel_faults extension extension_cuts extension_faults stock_extension_replay index_growth""",
+                          killed_stock_writer refusals kernel_faults extension extension_cuts extension_faults stock_extension_replay index_growth large_journal""",
     }),
     "kernel-oracle": ("locks", {
         "TestKernelOracle": "writer_and_pending stock_reader_prevents_upgrade",

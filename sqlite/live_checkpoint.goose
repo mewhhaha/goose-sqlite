@@ -120,7 +120,7 @@ fn checkpoint_locked<S>(r: const WalReader&, observer: S&) -> Checkpoint {
     var log: u8[>..] = [];
     var image: u8[>..] = [];
     var region: u8[>..] = [];
-    if !read_extent(r.db,4096*sqlite::MAX_SHARD_PAGES,base)
+    if !read_extent(r.db,4096*sqlite::MAX_PAGER_PAGES,base)
         || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log)
         || sqlite::recover_index(base[..],log[..],image,region).len != 0
         || !backfill_extent(base[..],image[..]) || region[..48] != r.header[..] || !lookup_matches(r,region[..]) {

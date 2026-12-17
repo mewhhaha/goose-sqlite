@@ -53,5 +53,6 @@ with TemporaryDirectory() as directory:
                    goosew_cold=summary(goose), aot_cold=summary(aot),
                    scan_4001=summary(scan), create_100=summary(create))
     metrics["dd_rollback"] = json.loads((ROOT / f"out/state-metrics-{profile}.json").read_text())
+    metrics["dd_cache"] = json.loads(subprocess.check_output([sys.executable,"-B",ROOT/"tests/capacity_metrics.py"],timeout=60))
     print(json.dumps(metrics, indent=2))
     (ROOT / f"out/metrics-{profile}.json").write_text(json.dumps(metrics, indent=2) + "\n")

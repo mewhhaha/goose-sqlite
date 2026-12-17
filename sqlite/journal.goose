@@ -43,12 +43,12 @@ fn journal(tx: const ChangeSet&, nonce: u32, out: u8[>..]&) -> const u8[:] {
 // hot-journal detection and exclusion of live writers. There is no database
 // identity in a rollback journal. Never select a journal by size alone.
 fn restore_snapshot(image: const u8[:], log: const u8[:], out: u8[>..]&) -> const u8[:] {
-    if out.len != 0 || log.len < 28 || image.len > MAX_SHARD_PAGES * PAGE_SIZE {
+    if out.len != 0 || log.len < 28 || log.len > MAX_JOURNAL_BYTES || image.len > MAX_PAGER_PAGES * PAGE_SIZE {
         return "unsupported recovery input";
     }
     // The interrupted file may end halfway through an appended page.
     let pages: i64 = binary::u32be(log, 16);
-    if pages < 3 || pages > MAX_SHARD_PAGES
+    if pages < 3 || pages > MAX_PAGER_PAGES
         || image.len < pages*PAGE_SIZE { return "journal geometry mismatch"; }
     let sector: i64 = binary::u32be(log, 20);
     if sector < 512 || sector > 4096 || sector & (sector - 1) != 0 {
@@ -56,7 +56,7 @@ fn restore_snapshot(image: const u8[:], log: const u8[:], out: u8[>..]&) -> cons
     }
     var restored: u8[>..] = [];
     restored.append(image[..pages*PAGE_SIZE]);
-    var seen: bool[MAX_SHARD_PAGES] = [false; MAX_SHARD_PAGES];
+    var seen: bool[MAX_PAGER_PAGES] = [false; MAX_PAGER_PAGES];
     var pos = 0;
     while pos < log.len {
         if log.len - pos < sector { return "short journal header"; }

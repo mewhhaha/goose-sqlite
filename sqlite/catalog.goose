@@ -70,7 +70,7 @@ fn catalog_base(image: const u8[:], target: Target) -> Database, bool {
     if image.len == 0 {
         return Database { image: image, page_size: PAGE_SIZE, usable: PAGE_SIZE, .. },target != Target.None;
     }
-    if image.len < PAGE_SIZE || image.len > MAX_SHARD_PAGES*PAGE_SIZE { return Database { image: image, .. },false; }
+    if image.len < PAGE_SIZE || image.len > MAX_PAGER_PAGES*PAGE_SIZE { return Database { image: image, .. },false; }
     let db,err = parse_header(image,image[18] == 2,true);
     return db,err.len == 0 && catalog_prefix(db,target);
 }
@@ -120,13 +120,13 @@ fn encode_frames(op: Catalog, image: const u8[:], prefix: const u8[:], out: u8[>
 // Regenerate the expected SQLite journal and target before authorizing replay.
 // The VFS owns the database EXCLUSIVE range and excludes WAL sidecars.
 fn catalog_undo(current: const u8[:], log: const u8[:], target_kind: Target, prior: u8[>..]&) -> bool {
-    if current.len > MAX_SHARD_PAGES*PAGE_SIZE || log.len > PAGE_SIZE+8208 || prior.len != 0 { return false; }
+    if current.len > MAX_PAGER_PAGES*PAGE_SIZE || log.len > PAGE_SIZE+8208 || prior.len != 0 { return false; }
     let published = log.len >= 28 && log[..8] == JOURNAL_MAGIC
         && (binary::u32be(log,16) == 0 || binary::u32be(log,8) > 0);
     if published {
         if log.len < PAGE_SIZE { return false; }
         let pages: i64 = binary::u32be(log,16);
-        if pages > MAX_SHARD_PAGES || pages*PAGE_SIZE > current.len { return false; }
+        if pages > MAX_PAGER_PAGES || pages*PAGE_SIZE > current.len { return false; }
         if pages != 0 {
             let records: i64 = binary::u32be(log,8);
             if records < 1 || records > min(pages,2) || log.len != PAGE_SIZE+records*4104 { return false; }

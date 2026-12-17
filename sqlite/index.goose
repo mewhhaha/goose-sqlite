@@ -93,6 +93,7 @@ fn insert_index(data: u8[:], keys: const IndexKey[:], item: IndexKey, lo: i64) -
 // map covers table and index children, including stock interleaved layouts.
 fn children(db: Database, root_number: i64, seen: u8[:], leaves: i64[>..]&,
             roots: i64, index: bool, payload_limit: i64 = PAGE_SIZE-35) -> bool {
+    if db.pages > seen.len { return false; }
     let root_page = page(db, root_number);
     let kind: u8 = if index { 10 } else { 13 };
     if root_page[0] == kind { return true; }
@@ -155,7 +156,7 @@ root struct TreeLayout {
 
 fn mutable_children(db: Database, table: i64, layout: TreeLayout&) -> bool {
     let roots = if table == 2 { 3 } else { 12 };
-    var seen: u8[MAX_SHARD_PAGES] = [0; MAX_SHARD_PAGES];
+    var seen: u8[MAX_PAGER_PAGES] = [0; MAX_PAGER_PAGES];
     return children(db,table,seen[..],layout.tables,roots,false,MAX_MUTABLE_RECORD)
         && children(db,table+1,seen[..],layout.indexes,roots,true);
 }
@@ -213,16 +214,22 @@ fn partition_index(prefix: const i64[:], minimum: i64, limit: i64, cuts: i64[>..
     var cost: i64[>..] = [];
     var parent: i64[>..] = [];
     var queue: i64[>..] = [];
-    cost.resize(stride*(limit+1), PAGE_SIZE+1);
-    parent.resize(cost.len, 0);
+    // Only the preceding level contributes to the next cost. Retain
+    // predecessor rows only for attempted levels, independent of unused
+    // space in the file. k leaves require at least 2*k-1 entries.
+    cost.resize(2*stride, PAGE_SIZE+1);
     queue.resize(stride, 0);
     for j in 1..stride {
         if prefix[j] <= PAGE_SIZE-8 { cost[stride+j] = 12; }
     }
-    for k in 2..(limit+1) {
+    let levels = min(limit,(n+1)/2);
+    for k in 2..(levels+1) {
+        parent.resize((k-1)*stride,0);
+        let current = (k%2)*stride;
+        for j in stride { cost[current+j] = PAGE_SIZE+1; }
         var head = 0;
         var tail = 0;
-        let prev = (k-1)*stride;
+        let prev = stride-current;
         for j in 3..stride {
             let i = j-2;
             let candidate = cost[prev+i]+4+prefix[i+1]-prefix[i];
@@ -238,15 +245,15 @@ fn partition_index(prefix: const i64[:], minimum: i64, limit: i64, cuts: i64[>..
             while head < tail && prefix[j]-prefix[queue[head]+1] > PAGE_SIZE-8 { head += 1; }
             if head < tail {
                 let best = queue[head];
-                cost[k*stride+j] = cost[prev+best]+4+prefix[best+1]-prefix[best];
-                parent[k*stride+j] = best;
+                cost[current+j] = cost[prev+best]+4+prefix[best+1]-prefix[best];
+                parent[(k-2)*stride+j] = best;
             }
         }
-        if k >= minimum && cost[k*stride+n] <= PAGE_SIZE {
+        if k >= minimum && cost[current+n] <= PAGE_SIZE {
             cuts.resize(k, n);
             var level = k;
             while level > 1 {
-                cuts[level-2] = parent[level*stride+cuts[level-1]];
+                cuts[level-2] = parent[(level-2)*stride+cuts[level-1]];
                 level -= 1;
             }
             return true;
@@ -279,7 +286,7 @@ fn pack_index(tx: ChangeSet&, root_page: i64, keys: const IndexKey[:], leaves: c
         return "";
     }
     var cuts: i64[>..] = [];
-    let limit = leaves.len + MAX_SHARD_PAGES - tx.db.pages - tx.added + tx.free.count;
+    let limit = leaves.len + MAX_PAGER_PAGES - tx.db.pages - tx.added + tx.free.count;
     if !partition_index(prefix[..], leaves.len, limit, cuts) { return if root_page == 4 { "KV index page limit" } else { "cache index page limit" }; }
     // Build the interior page separately so allocation cannot invalidate a
     // borrowed dirty-page slice. Each divider is absent from both leaves.

@@ -139,9 +139,9 @@ fn unfinished_append(log: const u8[:], pages: i64, mx: i64, target: sqlite::Targ
     if sqlite::scan_wal(log,end).len != 0 || end.width != sqlite::PAGE_SIZE
         || end.commit != mx || end.tail >= sqlite::FRAME_SIZE { return false; }
     let count = end.frames-mx+(if end.tail == 0 { 0 } else { 1 });
-    if count < 1 || count > sqlite::MAX_SHARD_PAGES { return false; }
+    if count < 1 || count > sqlite::MAX_PAGER_PAGES { return false; }
     var extent = pages;
-    var seen: u8[sqlite::MAX_SHARD_PAGES] = [0;sqlite::MAX_SHARD_PAGES];
+    var seen: u8[sqlite::MAX_PAGER_PAGES] = [0;sqlite::MAX_PAGER_PAGES];
     for i in count {
         let pos = 32+(mx+i)*sqlite::FRAME_SIZE;
         let frame = log[pos..min(pos+sqlite::FRAME_SIZE,log.len)];
@@ -150,7 +150,7 @@ fn unfinished_append(log: const u8[:], pages: i64, mx: i64, target: sqlite::Targ
             return true;
         }
         let n: i64 = binary::u32be(frame,0);
-        if n < 1 || n > sqlite::MAX_SHARD_PAGES || n > extent+1
+        if n < 1 || n > sqlite::MAX_PAGER_PAGES || n > extent+1
             || seen[n-1] != 0 { return false; }
         if target == sqlite::Target.Control && n >= 6 && n <= 8 { return false; }
         // Mutable transactions start on the KV floor or cache table.

@@ -586,18 +586,18 @@ class TestPager(unittest.TestCase):
 
     def test_shard_growth_bounds(self):
         image = self.base
-        for i in range(24):
-            args = image,i,"w","b",f"{23-i:02d}","raw",(bytes([i])*2500).hex()
+        for i in range(116):
+            args = image,i,"w","b",f"{115-i:03d}","raw",(bytes([i])*2500).hex()
             grown = self.stage(*args)
             self.assertEqual(len(grown),4096*(12 if i==0 else 13+i))
-            if i in (1,2,23):
+            if i in (1,2,23,24,115):
                 self.assertEqual(self.replay(grown,self.stage(*args,output="journal")),image)
             image = grown
         self.path.write_bytes(image)
         self.assertEqual(query(self.path,"PRAGMA integrity_check;"),[{"integrity_check":"ok"}])
         self.assertEqual(query(self.path,"SELECT key,rowid,version FROM worker_kv ORDER BY worker,binding,key;"),
-                         [dict(key=f"{i:02d}",rowid=24-i,version=24-i) for i in range(24)])
-        self.stage(image,24,"w","b","limit","raw","00"*2500,error="KV page limit")
+                         [dict(key=f"{i:03d}",rowid=116-i,version=116-i) for i in range(116)])
+        self.stage(image,116,"w","b","limit","raw","00"*2500,error="KV page limit")
         for kind in ("child","divider"):
             broken = bytearray(image)
             root = 2*4096
@@ -606,7 +606,7 @@ class TestPager(unittest.TestCase):
                 broken[first:first+4] = (4).to_bytes(4,"big")
             else:
                 broken[first+4] ^= 1
-            self.stage(broken,24,"w","b","bad",error="unsupported shard layout")
+            self.stage(broken,116,"w","b","bad",error="unsupported shard layout")
 
     def test_free_reuse(self):
         # Stock creates a multi-page value. Remove it with a Goose

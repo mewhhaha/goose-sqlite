@@ -5,10 +5,13 @@ import std;
 
 // Bound the mutable working set independently of the offline reader. All
 // clients validate ownership of every page beyond their fixed catalog roots.
-const MAX_SHARD_PAGES: i64 = 36;
+const MAX_PAGER_PAGES: i64 = 128;
+// At most one 4096-byte sector header per preimage, plus a final
+// unpublished sector. Stock FULL synchronization can spill many segments.
+const MAX_JOURNAL_BYTES: i64 = PAGE_SIZE + MAX_PAGER_PAGES*(2*PAGE_SIZE+8);
 
 fn state_size(n: i64) -> bool {
-    return n >= 12 && n <= MAX_SHARD_PAGES;
+    return n >= 12 && n <= MAX_PAGER_PAGES;
 }
 
 const MAX_BLOB: i64 = 12288;
@@ -18,7 +21,7 @@ const MAX_MUTABLE_RECORD: i64 = 16384;
 // Import stock chains with any number of trunks, including empty trunks.
 // Never follow a leaf as a trunk or lend pages until ownership is checked.
 struct FreePages {
-    slots: i64[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES],
+    slots: i64[MAX_PAGER_PAGES] = [0;MAX_PAGER_PAGES],
     count: i64 = 0,
     changed: bool = false,
 }
@@ -27,13 +30,13 @@ fn collect_free(db: Database, roots: i64, slots: FreePages&) -> bool {
     let header = page(db,1);
     let total: i64 = binary::u32be(header,36);
     var head: i64 = binary::u32be(header,32);
-    if total > db.pages-roots || slots.count != 0 { return false; }
-    var seen: u8[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES];
+    if db.pages > MAX_PAGER_PAGES || total > db.pages-roots || slots.count != 0 { return false; }
+    var seen: u8[MAX_PAGER_PAGES] = [0;MAX_PAGER_PAGES];
     while head != 0 {
         if head <= roots || head > db.pages || slots.count >= total { return false; }
         let trunk = page(db,head);
         let leaves: i64 = binary::u32be(trunk,4);
-        if leaves >= total-slots.count { return false; }
+        if leaves > (PAGE_SIZE-8)/4 || leaves >= total-slots.count { return false; }
         for i in (leaves+1) {
             let n: i64 = if i == 0 { head } else { binary::u32be(trunk,4+i*4) };
             if n <= roots || n > db.pages || seen[n-1] != 0 { return false; }
@@ -47,7 +50,7 @@ fn collect_free(db: Database, roots: i64, slots: FreePages&) -> bool {
 }
 
 fn retire(slots: FreePages&, n: i64) -> bool {
-    if n <= 0 || slots.count >= MAX_SHARD_PAGES { return false; }
+    if n <= 0 || slots.count >= MAX_PAGER_PAGES { return false; }
     for i in slots.count { if slots.slots[i] == n { return false; } }
     slots.slots[slots.count] = n;
     slots.count += 1;
@@ -92,7 +95,7 @@ fn allocate_page(tx: ChangeSet&) -> i64 {
         for i in data.len { data[i] = 0; }
         return n;
     }
-    if tx.db.pages + tx.added >= MAX_SHARD_PAGES { return 0; }
+    if tx.db.pages + tx.added >= MAX_PAGER_PAGES { return 0; }
     tx.added += 1;
     let n = tx.db.pages + tx.added;
     tx.numbers.push(n);
@@ -106,8 +109,9 @@ fn allocate_page(tx: ChangeSet&) -> i64 {
 fn allocate_chain(tx: ChangeSet&, suffix: const u8[:]) -> i64 {
     if tx.db.page_size != PAGE_SIZE || tx.db.usable != PAGE_SIZE || suffix.len == 0 { return 0; }
     let count = spill_pages(suffix.len);
-    if count > MAX_SHARD_PAGES-tx.db.pages-tx.added+tx.free.count { return 0; }
-    var chain: i64[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES];
+    if count > MAX_PAGER_PAGES-tx.db.pages-tx.added+tx.free.count { return 0; }
+    var chain: i64[>..] = [];
+    chain.resize(count,0);
     for i in count {
         chain[i] = allocate_page(tx);
         if chain[i] == 0 { return 0; }
@@ -149,11 +153,11 @@ fn prepared_pages(tx: const ChangeSet&) -> i64 {
     let count = tx.numbers.len;
     if !tx.ready || tx.db.local || tx.db.page_size != PAGE_SIZE || count < 1
         || tx.db.pages < 0 || (tx.db.pages == 0 && (tx.db.image.len != 0 || tx.added == 0))
-        || tx.db.pages > MAX_SHARD_PAGES || count > MAX_SHARD_PAGES
-        || tx.added < 0 || tx.added > MAX_SHARD_PAGES-tx.db.pages
+        || tx.db.pages > MAX_PAGER_PAGES || count > MAX_PAGER_PAGES
+        || tx.added < 0 || tx.added > MAX_PAGER_PAGES-tx.db.pages
         || tx.dirty.len != count*PAGE_SIZE { return 0; }
     let pages = tx.db.pages+tx.added;
-    var seen: u8[MAX_SHARD_PAGES] = [0; MAX_SHARD_PAGES];
+    var seen: u8[MAX_PAGER_PAGES] = [0; MAX_PAGER_PAGES];
     var extent = tx.db.pages;
     for number,i in tx.numbers {
         if number < 1 || number > pages || seen[number-1] != 0 { return 0; }

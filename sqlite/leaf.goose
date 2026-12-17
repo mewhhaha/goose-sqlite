@@ -32,7 +32,7 @@ fn shard_layout(db: Database) -> bool {
 }
 
 fn cache_layout(db: Database) -> bool {
-    return db.pages >= 3 && db.pages <= MAX_SHARD_PAGES && mutable_layout(db,true);
+    return db.pages >= 3 && db.pages <= MAX_PAGER_PAGES && mutable_layout(db,true);
 }
 
 const MAX_SOURCE: i64 = 12288;
@@ -42,7 +42,7 @@ const CONTROL_ROOTS: i64 = 8;
 // Keep the fixed catalog separate from the extent. History may grow
 // past the size of a shard, so a page count cannot identify the schema.
 fn history_leaves(db: Database, leaves: i64[>..]&) -> bool {
-    var seen: u8[MAX_SHARD_PAGES] = [0; MAX_SHARD_PAGES];
+    var seen: u8[MAX_PAGER_PAGES] = [0; MAX_PAGER_PAGES];
     return children(db,2,seen[..],leaves,CONTROL_ROOTS,false,MAX_HISTORY_RECORD);
 }
 
@@ -102,7 +102,7 @@ fn local_cells(data: const u8[:]) -> bool {
 }
 
 fn control_layout(db: Database) -> bool {
-    if db.pages < CONTROL_ROOTS || db.pages > MAX_SHARD_PAGES
+    if db.pages < CONTROL_ROOTS || db.pages > MAX_PAGER_PAGES
         || db.page_size != PAGE_SIZE || db.usable != PAGE_SIZE || page(db,3)[0] != 10 { return false; }
     let first = page(db,1);
     for i in [32,36,52,64] { if binary::u32be(first,i) != 0 { return false; } }

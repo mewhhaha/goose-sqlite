@@ -37,7 +37,7 @@ fn install_catalog(f: Files&, target: sqlite::Target) -> sqlite::Outcome {
     let state = inspect_files(f);
     if state != sqlite::Io.Ok && state != sqlite::Io.JournalPresent { return sqlite::lock_result(state); }
     var base: u8[>..] = [];
-    if !read_extent(f.db,sqlite::MAX_SHARD_PAGES*4096,base,true) { return sqlite::Outcome.Rejected; }
+    if !read_extent(f.db,sqlite::MAX_PAGER_PAGES*4096,base,true) { return sqlite::Outcome.Rejected; }
     if state == sqlite::Io.JournalPresent { return recover_catalog(f,base[..],target); }
     let db,valid = sqlite::catalog_base(base[..],target);
     if !valid { return sqlite::Outcome.Rejected; }

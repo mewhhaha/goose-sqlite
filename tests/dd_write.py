@@ -319,13 +319,13 @@ class TestBound(Bound):
         self.assertEqual(change([("k",b"",1,0)]),(15,{13,14,15}))
 
     def test_extent(self):
-        # Eight three-page values consume the shard's entire suffix.
+        # 37 three-page values plus five table leaves fill the shard.
         body = bytes(range(256))*48
-        for i in range(8):
+        for i in range(37):
             key = "k" if i==0 else str(i)
             ops = [(key,body,0,0)]
             self.run_write(apply(self.stock,0,1,ops),"raw",batch(0,1,ops))
-        self.assertEqual(audit(self,self.db),(36,set()))
+        self.assertEqual(audit(self,self.db),(128,set()))
         self.compare()
         before = raw(self.path),raw(self.wal)
         attempt = [("n",body[::-1],0,0)]
@@ -335,10 +335,10 @@ class TestBound(Bound):
         # Delete and replace in one transaction, reusing the old pages.
         replace = [("k",b"",1,1),*attempt]
         self.run_write(apply(self.stock,0,2,replace),"raw",batch(0,2,replace))
-        self.assertEqual(audit(self,self.db),(36,set()))
+        self.assertEqual(audit(self,self.db),(128,set()))
         self.compare()
         self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
-        self.assertEqual(self.path.stat().st_size,36*4096)
+        self.assertEqual(self.path.stat().st_size,128*4096)
 
     def test_bounds(self):
         # Seven key/encoding bytes plus 249 value bytes per operation.
