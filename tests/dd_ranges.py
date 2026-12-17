@@ -242,6 +242,38 @@ class TestRanges(unittest.TestCase):
             self.assertEqual(fresh.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
         fresh.close()
 
+    def test_cancel(self):
+        db = self.seed()
+        self.edit(db)
+        self.assertEqual(self.invoke(*self.point,mode="close",rc=8),b"")
+        with subprocess.Popen([*CMD,"disposable-storage",*self.point,"cancel"],cwd=self.root,
+                              env={},stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE,bufsize=0) as p:
+            def expect(msg):
+                self.assertTrue(select.select([p.stderr],[],[],10)[0])
+                self.assertEqual(p.stderr.readline(),msg)
+                self.assertFalse(select.select([p.stdout],[],[],0)[0])
+            def truncate():
+                return db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            try:
+                expect(b"measured\n")
+                expect(b"ready\n")
+                self.assertEqual(truncate()[0],1)
+                p.stdin.write(b"go\n")
+                expect(b"ready\n")
+                self.assertEqual(truncate(),(0,0,0))
+                self.edit(db)
+                p.stdin.write(b"go\n")
+                expect(b"ready\n")
+                self.assertEqual(truncate()[0],1)
+                out,err = p.communicate(b"go\n",timeout=10)
+                self.assertEqual((out,err,p.returncode),(self.stock_point(db),b"",0))
+                self.assertEqual(truncate(),(0,0,0))
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+            finally:
+                if p.poll() is None:
+                    p.kill()
+
     def test_busy(self):
         db = self.seed()
         self.edit(db)

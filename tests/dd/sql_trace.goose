@@ -192,14 +192,16 @@ fn read_trace(argv: u8[:][:]) {
     assert(valid);
     write_stderr("measured\n");
     var expected: u8[>..] = [];
+    var token: i64 = 0;
+    var generation: i64 = 73;
     if mode == "bench" {
         for i in 31 {
             for j in 3 {
                 var sample: u8[>..] = [];
                 let start = clock_ns();
-                if j == 1 { assert(ddsql::begin_reads()); }
+                if j == 1 { token = ddsql::begin_reads_v1(generation); assert(token > 0); }
                 assert(measured_read(argv,db,arg,sample));
-                if j == 2 { assert(ddsql::end_reads()); }
+                if j == 2 { assert(ddsql::end_reads_v1(generation,token,true) == 1); }
                 let elapsed = clock_ns()-start;
                 if i == 0 && j == 0 { expected.append(sample[..]); }
                 assert(sample[..] == expected[..]);
@@ -207,14 +209,39 @@ fn read_trace(argv: u8[:][:]) {
             }
         }
     } else {
-        if mode != "plain" { assert(ddsql::begin_reads() && !ddsql::begin_reads()); }
+        if mode != "plain" { token = ddsql::begin_reads_v1(generation); assert(token > 0 && ddsql::begin_reads_v1(generation) < 0); }
         var ok = measured_read(argv,db,arg,expected);
+        if ok && mode == "cancel" {
+            let stmt = sql_prepare(db,"SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?");
+            assert(stmt > 0 && ddsql::end_reads_v1(generation+1,token,false) == -1);
+            assert(ddsql::end_reads_v1(generation,token+1,false) == -1 && sql_parameters(stmt) == 3);
+            pause();
+            assert(ddsql::end_reads_v1(generation,token,false) == 0);
+            stale(stmt);
+            expected.clear();
+            pause();
+            let old = token;
+            generation += 1;
+            assert(ddsql::begin_reads_v1(0) == -1);
+            token = ddsql::begin_reads_v1(generation);
+            assert(token > old && ddsql::end_reads_v1(generation-1,old,false) == -1);
+            ok = measured_read(argv,db,arg,expected);
+            assert(ddsql::end_reads_v1(generation,old,false) == -1);
+            pause();
+        }
+        if ok && mode == "close" {
+            dd_db_close(db);
+            assert(ddsql::end_reads_v1(generation,token,true) == 0);
+            assert(ddsql::end_reads_v1(generation,token,false) == -1);
+            exit(8);
+            return;
+        }
         if ok && mode == "abandon" {
             let sql = "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?";
             let stmt = sql_prepare(db,sql);
-            assert(stmt > 0 && !ddsql::end_reads());
+            assert(stmt > 0 && ddsql::end_reads_v1(generation,token,true) == 0);
             stale(stmt);
-            assert(ddsql::begin_reads());
+            token = ddsql::begin_reads_v1(generation); assert(token > 0);
             for i in ddsql::READ_BUDGET {
                 let s = sql_prepare(db,sql);
                 assert(s > 0);
@@ -229,14 +256,18 @@ fn read_trace(argv: u8[:][:]) {
         }
         if ok && (mode == "race" || mode == "renew") {
             assert(dd_db_checkpoint(db) == -2 && sql_prepare(db,"BEGIN IMMEDIATE") == -1);
-            if mode == "renew" { assert(ddsql::end_reads()); }
+            if mode == "renew" { assert(ddsql::end_reads_v1(generation,token,true) == 1); }
             write_stdout(expected[..]);
             pause();
-            if mode == "renew" { assert(ddsql::begin_reads()); }
+            if mode == "renew" { token = ddsql::begin_reads_v1(generation); assert(token > 0); }
             expected.clear();
             ok = measured_read(argv,db,arg,expected);
         }
-        if mode != "plain" { assert(ddsql::end_reads() && !ddsql::end_reads()); }
+        if mode != "plain" {
+            let result = ddsql::end_reads_v1(generation,token,ok);
+            assert(result == (if ok { 1 } else { 0 }));
+            assert(ddsql::end_reads_v1(generation,token,true) == -1);
+        }
         if !ok { exit(8); return; }
     }
     write_stdout(expected[..]);

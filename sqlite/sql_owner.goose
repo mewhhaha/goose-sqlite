@@ -222,13 +222,24 @@ fn plan(sql: const u8[:]) -> Plan {
 const READ_BUDGET: i64 = 2048;
 var scoped_reads: i64 = -1;
 
-fn begin_reads() -> bool {
-    if scoped_reads >= 0 { return false; }
+// A token is private to this executor. A generation change must clean
+// the old token before admitting a new request. No cross-thread calls.
+var read_generation: i64 = 0;
+var read_token: i64 = 0;
+var read_failed: bool = false;
+
+fn begin_reads_v1(generation: i64) -> i64 {
+    if generation <= 0 || scoped_reads >= 0 { return -1; }
     for i in pool.len {
-        if pool[i].stmt != 0 || pool[i].active || pool[i].reader.pinned { return false; }
+        if pool[i].stmt != 0 || pool[i].active || pool[i].reader.pinned { return -1; }
     }
+    let token = issue();
+    if token <= 0 { return -1; }
+    read_token = token;
+    read_generation = generation;
+    read_failed = false;
     scoped_reads = READ_BUDGET;
-    return true;
+    return token;
 }
 
 fn drop_prefix(c: Connection&) -> bool {
@@ -238,18 +249,24 @@ fn drop_prefix(c: Connection&) -> bool {
     return false;
 }
 
-fn end_reads() -> bool {
-    if scoped_reads < 0 { return false; }
+// 1 permits delivery. 0 drained and discarded. -1 means mismatch
+// (leave the current owner untouched) or release failure (fail closed).
+fn end_reads_v1(generation: i64, token: i64, deliver: bool) -> i64 {
+    if scoped_reads < 0 || token != read_token || generation != read_generation { return -1; }
     scoped_reads = -1;
-    var ok = true;
+    read_token = 0;
+    read_generation = 0;
+    var ok = deliver && !read_failed;
+    var released = true;
     for i in pool.len {
         if pool[i].stmt != 0 {
-            let _ = finish_on(pool[i].db,pool[i].stmt);
+            if !finish_on(pool[i].db,pool[i].stmt) { released = false; }
             ok = false;
         }
-        if pool[i].prefix.slot != 0 && !drop_prefix(pool[i]) { ok = false; }
+        if pool[i].prefix.slot != 0 && !drop_prefix(pool[i]) { released = false; }
     }
-    return ok;
+    if !released { return -1; }
+    return if ok { 1 } else { 0 };
 }
 
 fn scoped_plan(p: Plan) -> bool {
@@ -299,6 +316,7 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
 fn finish_on(db: i64, stmt: i64) -> bool {
     let i = owner(db);
     if i < 0 || stmt <= 0 || pool[i].stmt != stmt { return false; }
+    if scoped_reads >= 0 && pool[i].step == Step.Error { read_failed = true; }
     release_result(i);
     pool[i].stmt = 0;
     if pool[i].active && (pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert
@@ -315,6 +333,7 @@ fn finish_on(db: i64, stmt: i64) -> bool {
 fn close(db: i64) {
     let i = owner(db);
     if i < 0 { return; }
+    if scoped_reads >= 0 { read_failed = true; }
     release_result(i);
     pool[i].stmt = 0;
     pool[i].db = 0;
