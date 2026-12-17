@@ -407,3 +407,32 @@ db.close()
                     run(root,"checkpoint","x")
                     with closing(sqlite3.connect(dest)) as db2:
                         self.assertEqual(state(db2),expected)
+
+    def test_invalid_base(self):
+        # A stock-created, checkpointed shard with a damaged PK root.
+        # Header and floor validation alone must never authorize trimming.
+        for edge in ("synced0","finalcopy48"):
+            with self.subTest(edge=edge):
+                self.invalid_root(edge)
+
+    def invalid_root(self,edge):
+        with self.live("invalid"+edge,"FULL") as db, self.owner() as (step,_):
+            step("floor",12)
+            self.kill(edge)
+            before=raw(self.path),raw(self.wal),raw(self.shm)
+            offset=3*4096
+            def change(value):
+                subprocess.run(["dd","of="+str(self.path),"bs=1","seek="+str(offset),
+                                "conv=notrunc","status=none"],input=value,check=True,timeout=5)
+            self.assertEqual(before[0][offset],10)
+            try:
+                change(b"\x00")
+                invalid=raw(self.path)
+                step("checkpoint",-1)
+                self.assertEqual(raw(self.wal),before[1])
+                self.assertEqual(raw(self.path),invalid)
+                self.assertEqual(raw(self.shm),before[2])
+            finally:
+                change(before[0][offset:offset+1])
+            step("checkpoint")
+            self.assertEqual(state(db),self.old if edge=="synced0" else self.new)

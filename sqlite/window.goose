@@ -473,7 +473,7 @@ fn verify_base(w: Window&, through: i64) -> bool {
 // database. Bound that cost by database pages, independently of mxFrame.
 // Match wal_snapshot's live base and partial extension checks.
 fn compact_image(w: Window&, blank: bool, image: u8[>..]&) -> bool {
-    if image.len != 0 || w.mx == 0 || w.pages > sqlite::MAX_PAGER_PAGES { return false; }
+    if image.len != 0 || w.pages > sqlite::MAX_PAGER_PAGES { return false; }
     var base: u8[20] = [0;20];
     if !read_exact(w.db,0,base[..]) || base[..16] != "SQLite format 3\0"
         || binary::u16be(base[..],16) != 4096 || base[18] != 2 || base[19] != 2 { return false; }

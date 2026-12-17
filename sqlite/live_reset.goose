@@ -4,6 +4,7 @@ namespace pager_linux;
 import sqlite.live_recover;
 import sqlite.live_passive;
 import sqlite.window;
+import sqlite.shard_audit;
 import linux.shared;
 import sqlite.wal_index;
 import sqlite.pager;
@@ -171,13 +172,16 @@ fn settle_shard<S>(r: WalReader&, mx: i64, observer: S&) -> sqlite::Outcome {
     let start = 32+mx*sqlite::FRAME_SIZE;
     if length < start || prior < 0 || attempted < prior || attempted > mx { return sqlite::Outcome.Rejected; }
     var w = Window { db: r.db, wal: r.log, .. };
-    if !scan_window(w,mx,r.header[..]) || !window_catalog(w,sqlite::Target.Shard)
-        || !admit_memory(w) || window_floor(w) < 0 { return sqlite::Outcome.Rejected; }
+    if !scan_window(w,mx,r.header[..]) || !verified_shard(w,prior) { return sqlite::Outcome.Rejected; }
+    if w.pages <= sqlite::MAX_PAGER_PAGES {
+        var image: u8[>..] = [];
+        if !compact_image(w,r.allow_blank,image) || !backfill_size(w.size,image[..],r.allow_blank)
+            || !observer.accept(image[..]) { return sqlite::Outcome.Rejected; }
+    }
     if mx > 0 {
-        var word: u8[4] = [0;4];
-        if !map_index(r,w.region.len,false,observer) || !prefix_matches(r,w.region[..],mx)
-            || !verify_base(w,prior) || (prior > 0 && (!read_exact(r.log,36+(prior-1)*sqlite::FRAME_SIZE,word[..])
-            || binary::u32be(word[..],0) == 0)) { return sqlite::Outcome.Rejected; }
+        if !map_index(r,w.region.len,false,observer) || !prefix_matches(r,w.region[..],mx) {
+            return sqlite::Outcome.Rejected;
+        }
     }
     if !recognized_suffix(w,r.header[..],length) || !consistent(r,mx) { return sqlite::Outcome.Rejected; }
     // Sync the authoritative base and prefix before reducing the extent.
@@ -313,8 +317,7 @@ fn repair_locked<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
     let attempted = linux::load_acquire(r.region,128);
     var w = Window { db: r.db, wal: r.log, .. };
     if prior < 0 || attempted < prior || attempted > mx || !scan_window(w,mx,"")
-        || !window_catalog(w,sqlite::Target.Shard) || !admit_memory(w) || window_floor(w) < 0
-        || !verify_base(w,prior) || !map_index(r,w.region.len,false,observer)
+        || !verified_shard(w,prior) || !map_index(r,w.region.len,false,observer)
         || !lookup_matches(r,w.region[..]) || !select_header(r,w,a[..],b[..]) {
         return sqlite::Outcome.Rejected;
     }
@@ -329,4 +332,17 @@ fn repair_locked<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
     if !publish_header(r,r.header[..],first,observer) || !publish_header(r,r.header[..],48-first,observer)
         || !consistent(r,mx) { return sqlite::Outcome.Uncertain; }
     return sqlite::Outcome.Recovered;
+}
+
+
+// Exceptional recovery has no ordinary writer's trusted input. Audit
+// the visible tree, including every primary index and overflow owner,
+// before the first file change or repair of a shared header.
+fn verified_shard(w: Window&, prior: i64) -> bool {
+    if prior < 0 || prior > w.mx || !window_catalog(w,sqlite::Target.Shard)
+        || window_floor(w) < 0 || !sqlite::audit_shard(w,w.pages) { return false; }
+    if prior == 0 { return true; }
+    var word: u8[4] = [0;4];
+    return read_exact(w.wal,36+(prior-1)*sqlite::FRAME_SIZE,word[..])
+        && binary::u32be(word[..],0) != 0 && verify_base(w,prior);
 }
