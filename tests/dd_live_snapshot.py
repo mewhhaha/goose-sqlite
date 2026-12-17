@@ -119,6 +119,74 @@ def recycled_reads(oracle,server):
                   "p50/p95 ns",times[9],times[18],"final 54 after restart")
 
 
+
+def populated_list(oracle,server):
+    """Same late cursor and routed large shard for stock and registered DD."""
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        io.prepare(root,oracle,"list",100000)
+        first = "k090001"
+        bucket = io.shard(first)
+        relative = Path("state")/f"shard-{bucket:02d}.db"
+        original = root/"data"/relative
+        def background():
+            remaining = 34000
+            for i in range(2000000):
+                key = f"a{i:07d}"
+                if io.shard(key)==bucket:
+                    yield ("w","STORE",key,key.encode().ljust(3072,b"x"),"text",0,1)
+                    remaining -= 1
+                    if not remaining:
+                        return
+            raise AssertionError("insufficient routed keys")
+        with closing(sqlite3.connect(original)) as db, db:
+            db.executemany("INSERT INTO worker_kv VALUES(?,?,?,?,?,?,?)",background())
+            # Append the first result at the new end so lookup really has
+            # to seek a large rowid tree. Do not reset the first revision.
+            assert db.execute("DELETE FROM worker_kv WHERE key=?",(first,)).rowcount==1
+            db.execute("INSERT INTO worker_kv VALUES('w','STORE',?,?,'text',0,1)",(first,b"A"*3072))
+            rows, = db.execute("SELECT count(*) FROM worker_kv").fetchone()
+            assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
+        size = original.stat().st_size
+        assert size>128*1024*1024
+        expected = [dict(key=f"k{i:06d}",value=io.value(i%1000).decode())
+                    for i in range(90001,90020) if i%101!=99][:10]
+        assert expected[0]["key"]==first
+        for label,exe in (("stock",oracle),("registered",server)):
+            data = root/label
+            shutil.copytree(root/"data",data)
+            path = data/relative
+            for restart in (0,1):
+                expected[0]["value"] = ("B" if restart else "A")*3072
+                def request():
+                    start = time.perf_counter_ns()
+                    status,body = io.call(port,"read")
+                    elapsed = time.perf_counter_ns()-start
+                    assert status==200 and json.loads(body)==expected,(label,status,body[:120])
+                    return elapsed
+                with io.serve(exe,data,label=="stock",None) as port:
+                    cold = request()
+                    times = sorted(request() for _ in range(20))
+                    if not restart:
+                        with closing(sqlite3.connect(path)) as old, closing(sqlite3.connect(path)) as writer:
+                            old.execute("BEGIN")
+                            get = "SELECT value,version FROM worker_kv WHERE key=?"
+                            assert old.execute(get,(first,)).fetchone()==(b"A"*3072,1)
+                            with writer:
+                                writer.execute("UPDATE state_floor SET version=2")
+                                assert writer.execute("UPDATE worker_kv SET value=?,version=2 WHERE key=?",
+                                                      (b"B"*3072,first)).rowcount==1
+                            expected[0]["value"] = "B"*3072
+                            request()
+                            assert old.execute(get,(first,)).fetchone()==(b"A"*3072,1)
+                with closing(sqlite3.connect(path)) as db:
+                    assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
+                    assert db.execute("SELECT count(*) FROM worker_kv").fetchone()==(rows,)
+                    assert db.execute("SELECT version FROM state_floor").fetchone()==(2,)
+                print("PASS populated",label,"restart",restart,"134000 KV keys, shard",bucket,
+                      "rows",rows,"bytes",size,"first/warm p50/p95 ns",cold,times[9],times[18],flush=True)
+
+
 if __name__=="__main__":
     if not __debug__ or sqlite3.sqlite_version!="3.46.1":
         raise SystemExit("requires assertions and pinned stock SQLite")
@@ -139,6 +207,7 @@ if __name__=="__main__":
     full_dd_native.check(args,revision,work)
     if stock:
         oracle,server=Path(stock),work/revision
+        populated_list(oracle,server)
         check(oracle,server)
         contract.snapshot_limits(oracle,server)
         for case in (transfer.snapshots,transfer.cancel_list):

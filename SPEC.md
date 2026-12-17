@@ -882,6 +882,20 @@ Both direct profiles require the following cases in `dd-window`.
 
 Run `scripts/dd-ordinary.sh fast /path/to/goose-linux /path/to/goose-codecs /path/to/goose-https` and repeat with `release`. Use git checkouts containing the script's pinned commits, Node v24.22.3, the usual Linux tool prerequisites and access to the pinned archives. The script stages Linux 1d0d203 in a temporary directory, checks the exact codec and HTTPS pins, uses the committed SQLite HEAD with Linux's signed snapshot registration and its opt-in v1 list probe and runs Linux's `integration/full_dd_native.py --persist --deployment` with all providers. The staged gate checks the static executable, native lost KV replies, grouped Memory results, authenticated deployment, rollback, stock disk contents and restarts. No consumer checkout edits are required. Run separately from the standalone dd-window profile tests. It uses the Linux test grants and instrumentation. It does not exercise large live deployments, unrelated outbound transport scenarios, general supervision or physical-device failure.
 
+**Populated shard comparison.** Supply the verified stock DD server as the
+fifth argument to both ordinary commands. Without it the comparison is
+explicitly unrun. The test uses Linux's pinned 100,000-key deployment,
+routes 34,000 extra 3 KiB values to shard 16 and places the first result
+at the end of that populated shard. Use independent copies of identical
+stock data. Execute DD's real HTTP list with prefix `k`, cursor `k090000`
+and limit 10 on stock and registered DD. Check all keys and values,
+change the first result and floor with a stock writer while a reader is
+pinned, then check the old revision, next response, restart and stock
+integrity. Report the first request after health and nearest-rank warm
+p50/p95 of 20 requests per launch in nanoseconds. This includes HTTP and
+runtime work. The first request can include linear MAX scans. The OS cache
+is uncontrolled. Timings are diagnostic, with no performance parity claim.
+
 **Fast-profile regression check.** At 57c371b the direct -O0 standalone WAL driver trapped after confirming WAL length, before the first database read. The release driver and the composed owner passed. Increasing the memory maximum in a disposable build did not fix the trap. Keep the lookup buffer local to the phase after frame encoding. Reproduce with `./scripts/check.sh fast` and the required wal-write gate, including its stale-floor rejection and all publication cuts. The precise backend cause remains unconfirmed.
 
 ### DD indexed range and point gate
