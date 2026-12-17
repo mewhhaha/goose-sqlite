@@ -138,7 +138,13 @@ fn children(db: Database, root_number: i64, seen: u8[:], leaves: i64[>..]&,
             if local + (if size > local { 4 } else { 0 }) > PAGE_SIZE-pos { return false; }
             previous = id;
         }
-        if !index && i < count && divider != previous { return false; }
+        if !index && i < count {
+            // A stock deletion can leave the former largest rowid as
+            // separator. It is an inclusive bound for this child and
+            // strictly below the first key of the following child.
+            if divider < previous { return false; }
+            previous = divider;
+        }
     }
     return true;
 }

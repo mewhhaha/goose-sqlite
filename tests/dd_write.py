@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 from pathlib import Path
 import random
+from freelist import audit
 import select
 import sqlite3
 import struct
@@ -278,6 +279,44 @@ class TestBound(Bound):
         self.assertGreater(self.db.execute("PRAGMA page_count").fetchone()[0],12)
         self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
         self.compare()
+
+    def test_reuse(self):
+        def change(ops,stock=False):
+            expected = apply(self.stock,0,len(ops),ops)
+            if stock:
+                self.assertEqual(apply(self.db,0,len(ops),ops),expected)
+            else:
+                self.run_write(expected,"raw",batch(0,len(ops),ops))
+            self.compare()
+            return audit(self,self.db)
+
+        body = bytes(range(256))*48
+        self.assertEqual(change([("k",body,0,0)],True),(15,set()))
+        ref = self.ref.connect(self.path)
+        ref.execute("BEGIN")
+        old = state(ref)
+        with self.paused("pin") as reader:
+            self.assertEqual(change([("k",b"",1,0)]),(15,{13,14,15}))
+            self.assertEqual(change([("k",body[::-1],0,0)]),(15,set()))
+            self.assertEqual(state(ref),old)
+            ref.rollback()
+            self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0],1)
+            self.finish(reader,b"5\n7\n")
+        # Stock releases pages that the next transaction can reclaim.
+        self.assertEqual(change([("k",b"",1,0)],True),(15,{13,14,15}))
+        self.assertEqual(change([("k",body,0,0)]),(15,set()))
+        # Allocate only the final value of the repeated key. No temporary
+        # chain may leak, including after an aborted reservation.
+        ops = [("k",body,0,2),("k",b"",1,1),("k",body[:5610],0,0)]
+        log = raw(self.wal)
+        self.run_write(b"","raw",batch(0,3,ops[:-1]),7)
+        self.assertEqual(raw(self.wal),log)
+        n,free = change(ops)
+        self.assertEqual((n,len(free)),(15,2))
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(self.path.stat().st_size,15*4096)
+        self.assertEqual(change([("k",body,0,0)]),(15,set()))
+        self.assertEqual(change([("k",b"",1,0)]),(15,{13,14,15}))
 
     def test_bounds(self):
         # Seven key/encoding bytes plus 249 value bytes per operation.

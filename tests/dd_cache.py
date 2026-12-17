@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import random
+from freelist import audit
 import select
 import sqlite3
 import subprocess
@@ -184,6 +185,70 @@ class TestCache(unittest.TestCase):
         self.cache("malformed")
         self.assertEqual(self.log.read_bytes(),before)
         self.assertEqual(self.compare()[0][2],b"intact")
+
+    def test_reuse(self):
+        old = bytes(range(256))*48
+        self.stock(old)
+        self.assertEqual(audit(self,self.db),(6,set()))
+        ref = self.connect()
+        ref.execute("BEGIN")
+        self.assertEqual(ref.execute(READ,KEY).fetchone()[2],old)
+        with self.paused("pin") as reader:
+            self.assertEqual(self.cache("delete"),b"1\n")
+            self.assertEqual(audit(self,self.db),(6,{4,5,6}))
+            body = old[::-1]
+            self.assertEqual(self.cache("put",payload(body)),b"1\n")
+            self.assertEqual(self.compare()[0][2],body)
+            self.assertEqual(audit(self,self.db),(6,set()))
+            self.assertEqual(ref.execute(READ,KEY).fetchone()[2],old)
+            ref.rollback()
+            self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0],1)
+            self.resume(reader,old)
+        self.assertTrue(json.loads(run(self.data,"checkpoint"))["checkpoint"]["cache"])
+        self.assertEqual((self.path.stat().st_size,self.log.stat().st_size),(6*4096,0))
+        self.assertEqual(self.compare()[0][2],body)
+        # Stock expiry followed by DD's live cleanup, then stock reuse.
+        self.stock(old,1)
+        self.assertEqual(self.cache("get"),b"null")
+        self.assertEqual(audit(self,self.db),(6,{4,5,6}))
+        self.stock(body)
+        self.assertEqual(self.compare()[0][2],body)
+        self.assertEqual(audit(self,self.db),(6,set()))
+
+    def test_evictions(self):
+        # Force a root split. Alternate stock and DD, shrink to an empty
+        # table, then fill it again without increasing the high water mark.
+        expected = {}
+        keys = [("ns",str(i)) for i in range(6)]
+        for cycle in range(4):
+            for i,key in enumerate(keys):
+                body = bytes([i+cycle])*5610
+                if cycle==0 and i<4:
+                    self.db.execute("INSERT INTO cache_entries VALUES(?,?,200,'{}',?,'',NULL,10)",(*key,body))
+                else:
+                    self.assertEqual(self.cache("put",payload(body),key=key),b"1\n")
+                expected[key] = body
+                self.assertEqual(self.compare(key)[0][2],body)
+                audit(self,self.db)
+            self.assertEqual(self.db.execute("SELECT pagetype FROM dbstat WHERE pageno=2").fetchone(),("internal",))
+            pages,free = audit(self,self.db)
+            if cycle==0:
+                peak = pages
+            self.assertEqual(pages,peak)
+            for i in (1,4,0,3,5,2):
+                key = keys[i]
+                if i==1:
+                    self.db.execute("DELETE FROM cache_entries WHERE namespace=? AND cache_key=?",key)
+                else:
+                    self.assertEqual(self.cache("delete",key=key),b"1\n")
+                del expected[key]
+                rows = self.db.execute("SELECT namespace,cache_key,body FROM cache_entries").fetchall()
+                self.assertEqual({(ns,k):v for ns,k,v in rows},expected)
+                self.assertEqual(audit(self,self.db)[0],peak)
+            self.assertEqual(audit(self,self.db),(peak,set(range(4,peak+1))))
+            self.assertTrue(json.loads(run(self.data,"checkpoint"))["checkpoint"]["cache"])
+            self.assertEqual(self.path.stat().st_size,peak*4096)
+            self.assertEqual(self.log.stat().st_size,0)
 
     def test_bounds(self):
         for size in (4012,4013,4097,12288,12289):

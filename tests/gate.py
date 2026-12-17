@@ -4,13 +4,13 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision readers cancel bounds interrupted front admission suspended mixed"}),
+    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision readers cancel bounds reuse evictions interrupted front admission suspended mixed"}),
     "dd-storage": ("dd_storage", {"TestStorage": "attach routes prefixes maxima reject race creation migration_wal rebuild resize"}),
     "dd-provision": ("dd_provision", {"TestProvision": "new migration reject compete pinned creation_cuts torn wal_cuts stock_start first_generation resize control_tail"}),
     "dd-deploy": ("dd_deploy", {"TestDeployment": "settings publish stock_overflow bad_chain growth capacity record_bound mixed_growth rollback_source restore failure contention interrupted overflow_cuts checkpoint_cuts"}),
     "dd-checkpoint": ("dd_checkpoint", {"TestCheckpoint": "truncate busy refusal dd faults interrupt live_cuts mixed reset_sequence waiting_writer"}),
     "dd-observer": ("dd_observer", {"TestObserver": "persistent external local cancel isolation pinned busy schedule", "TestLane": "stock local capture payload failed_release", "TestMemory": "point notify transfer revision race counter"}),
-    "dd-write": ("dd_write", {"TestBound": "commands reconcile grouped inbox worker mixed handoff abort invalid random growth bounds cold_write writer_busy", "TestInterruption": "kill fault"}),
+    "dd-write": ("dd_write", {"TestBound": "commands reconcile grouped inbox worker mixed handoff abort invalid random growth bounds reuse cold_write writer_busy", "TestInterruption": "kill fault"}),
     "dd-sql": ("dd_sql", {"TestOwner": "link relocate frames memory_open cold owners capacity pin busy reject bindings batch checkpoint publish unlock_fault"}),
     "wal-growth": ("wal_growth", {
         "TestGrowthWrite": "table index first interrupt",
