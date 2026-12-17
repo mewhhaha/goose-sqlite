@@ -5,7 +5,7 @@ import unittest
 
 REQUIRED = {
     "dd-tree": ("dd_tree", {"TestTree": "rowid index limit kv over promoted split_cuts merge_cuts floor_cuts growth_io"}),
-    "dd-ranges": ("dd_ranges", {"TestRanges": "reads"}),
+    "dd-ranges": ("dd_ranges", {"TestRanges": "reads generation damage bounds busy"}),
     "dd-window": ("dd_window", {"TestWindow": "cache_read kv_read ceiling siblings floor transition extent interrupt"}),
     "dd-recycle": ("dd_recycle", {"TestRecycle": "cache shard index reject"}),
     "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision overlap readers cancel bounds reuse evictions index collapse capacity deep bad_index interrupted front admission suspended mixed"}),

@@ -2,6 +2,7 @@
 import base64
 import json
 from pathlib import Path
+import select
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
@@ -18,18 +19,21 @@ class TestRanges(unittest.TestCase):
         self.root = Path(tmp.name)
         self.assertEqual(self.invoke("list","","","1"),b"[]")
 
-    def invoke(self,*args,trace=False,rc=0):
+    def invoke(self,*args,trace=False,rc=0,mode="plain",full_bytes=None):
         log = self.root/"trace"
         prefix = ["strace","-qq","-yy","-e","trace=pread64,pwrite64,write,writev","-o",log] if trace else []
-        p = subprocess.run([*prefix,*CMD,"disposable-storage",*args],cwd=self.root,
+        p = subprocess.run([*prefix,*CMD,"disposable-storage",*args,mode],cwd=self.root,
                            env={},capture_output=True,timeout=45)
-        self.assertEqual((p.returncode,p.stderr),(rc,b"measured\n"))
+        self.assertEqual((p.returncode,p.stderr),(rc,b"measured\n"+(b"warm\n" if mode=="pair" else b"")))
         if not trace:
             return p.stdout
         events = log.read_text().splitlines()
         begin, = [i for i,s in enumerate(events) if "measured\\n" in s and s.startswith("write")]
         counts = {}
-        for tag,lines in (("startup",events[:begin]),("query",events[begin+1:])):
+        split = len(events)
+        if mode=="pair":
+            split, = [i for i,s in enumerate(events) if "warm\\n" in s and s.startswith("write")]
+        for tag,lines in (("startup",events[:begin]),("query",events[begin+1:split]),("warm",events[split+1:])):
             db = wal = scans = 0
             for line in lines:
                 if "/state/shard-" not in line:
@@ -46,16 +50,39 @@ class TestRanges(unittest.TestCase):
                 elif ".db>" in line:
                     db += size
             counts[tag] = (db,wal,scans)
-        print("DD",args,"bytes (base, WAL) and header scans",counts,"reply",len(p.stdout),flush=True)
+        print("DD",args,mode,"bytes (base, WAL) and header scans",counts,"reply",len(p.stdout),flush=True)
         # These fixtures change only the floor in the WAL. No queried
-        # payload lives there. Require a full committed prefix per statement,
-        # regardless of host syscall chunk sizes.
+        # payload lives there. Count each full validation and every
+        # header recheck, regardless of host syscall chunk sizes.
         path = shard(self.root,"entity").with_suffix(".db-wal")
-        size = path.stat().st_size
+        size = full_bytes or path.stat().st_size
         scans = 42 if args[0]=="list" else (2 if args[1]=="get" else 1)
-        self.assertEqual(counts["query"][1:],(size*scans,scans))
+        full = scans
+        if mode=="pair":
+            full = 32 if args[0]=="list" else 1
+            self.assertEqual(counts["warm"],(counts["query"][0],(full_bytes or 32)*scans,scans))
+        self.assertEqual(counts["query"][1:],(size*full+32*(scans-full),scans))
         self.assertLessEqual(counts["query"][0],4096*(1200 if args[0]=="list" else 32))
         return p.stdout,counts["query"][1]
+
+    def compare(self,args):
+        body,baseline = self.invoke(*args,trace=True)
+        again,first = self.invoke(*args,trace=True,mode="pair")
+        self.assertEqual(body,again)
+        self.assertLessEqual(first,baseline)
+        # No strace in timing runs. Check all replies inside the guest
+        # and compare the final value with the independent stock fixture.
+        raw = self.invoke(*args,mode="bench")
+        *times,value = raw.split(b"\n",31*3)
+        self.assertEqual(value,body)
+        self.assertEqual(len(times),93)
+        report = {}
+        for i,name in enumerate(("full","cold","warm")):
+            ns = sorted(map(int,times[i::3]))
+            self.assertGreater(ns[0],0)
+            report[name] = (ns[15],ns[29])
+        print("DD latency ns p50 p95",args,report,flush=True)
+        return body,baseline
 
     def test_reads(self):
         keys = [""]+[f"k{i:06d}" for i in range(99997)]+["zé","λ"]
@@ -91,14 +118,14 @@ class TestRanges(unittest.TestCase):
             files.append((db,pin))
         def page(pre,cursor,limit,trace=False):
             args = ("list",pre,cursor,str(limit))
-            raw = self.invoke(*args,trace=trace)
+            raw = self.compare(args) if trace else self.invoke(*args)
             data,total = raw if trace else (raw,0)
             selected = [k for k in values if k.startswith(pre) and (not cursor or k>cursor)][:limit]
             self.assertEqual(json.loads(data),[dict(key=k,val_b64=base64.b64encode(values[k]).decode(),
                                                   enc="raw") for k in selected])
             return total
         def memory(op,key,prior):
-            data,n = self.invoke("entity",op,key,str(prior),trace=True)
+            data,n = self.compare(("entity",op,key,str(prior)))
             ver,body = data.split(b"\n",1)
             self.assertEqual(ver,b"1")
             if op=="point":
@@ -135,3 +162,139 @@ class TestRanges(unittest.TestCase):
         self.assertEqual(self.invoke("entity","point","k1000","-1"),b"2\nnew")
         for db,pin in files:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    point = ("entity","point","k1000","-1")
+
+    def seed(self):
+        self.path = shard(self.root,"entity")
+        self.wal = self.path.with_suffix(".db-wal")
+        db = sqlite3.connect(self.path,isolation_level=None,timeout=0)
+        self.addCleanup(db.close)
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.executescript("""BEGIN;
+            INSERT INTO memory_meta VALUES('worker','binding','entity',1,0);
+            INSERT INTO memory_state VALUES('worker','binding','entity','k1000',x'61','text',0,1);
+            UPDATE state_floor SET version=1; COMMIT;""")
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        return db
+
+    def edit(self,db):
+        db.executescript("""BEGIN;
+            UPDATE memory_meta SET max_version=max_version+1;
+            UPDATE memory_state SET version=version+1,value=CAST(version+1 AS BLOB);
+            UPDATE state_floor SET version=version+1; COMMIT;""")
+
+    def stock_point(self,db):
+        v,b = db.execute("SELECT max_version,value FROM memory_meta,memory_state").fetchone()
+        return str(v).encode()+b"\n"+b
+
+    def interleave(self,db,change,*,mode="race",reject=False,writing=False):
+        before = self.stock_point(db)
+        with subprocess.Popen([*CMD,"disposable-storage",*self.point,mode],cwd=self.root,
+                              env={},stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE,bufsize=0) as p:
+            try:
+                for msg in (b"measured\n",b"ready\n"):
+                    self.assertTrue(select.select([p.stderr],[],[],10)[0])
+                    self.assertEqual(p.stderr.readline(),msg)
+                change()
+                if writing:
+                    self.assertEqual(p.stdout.read(len(before)),before)
+                    p.stdin.write(b"go\n")
+                    self.assertFalse(select.select([p.stdout],[],[],0.12)[0])
+                    db.commit()
+                    before = b""
+                out,err = p.communicate(None if writing else b"go\n",timeout=10)
+                self.assertEqual((err,p.returncode),(b"",8 if reject else 0))
+                self.assertEqual(out,before+(b"" if reject else self.stock_point(db)))
+            finally:
+                if p.poll() is None:
+                    p.kill()
+
+    def test_generation(self):
+        db = self.seed()
+        self.edit(db)
+        # A nonzero mark prevents recycle but still permits appending.
+        self.interleave(db,lambda:self.edit(db))
+        def checkpoint():
+            busy,end,done = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            self.assertEqual((busy,done),(1,end))
+            self.assertGreater(end,0)
+        self.interleave(db,checkpoint)
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.edit(db)
+        def recycle():
+            head = self.wal.read_bytes()
+            self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+            self.edit(db)
+            new = self.wal.read_bytes()
+            self.assertEqual(len(head),len(new))
+            self.assertNotEqual(head[16:24],new[16:24])
+        # Same DD handles, new generation with the same frame count.
+        self.interleave(db,recycle,mode="renew")
+        want = self.stock_point(db)
+        self.assertEqual(self.invoke(*self.point,mode="pair"),want)
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        db.close()
+        self.assertEqual(self.invoke(*self.point,mode="pair"),want)
+        with sqlite3.connect(self.path) as fresh:
+            self.assertEqual(self.stock_point(fresh),want)
+            self.assertEqual(fresh.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        fresh.close()
+
+    def test_busy(self):
+        db = self.seed()
+        self.edit(db)
+        def begin():
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE memory_state SET value=x'6e6577',version=3")
+            db.execute("UPDATE memory_meta SET max_version=3")
+            db.execute("UPDATE state_floor SET version=3")
+        self.interleave(db,begin,writing=True)
+        self.assertEqual(self.invoke(*self.point,mode="abandon"),b"3\nnew")
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+
+    def test_damage(self):
+        db = self.seed()
+        self.edit(db)
+        self.edit(db)
+        clean = self.wal.read_bytes()
+        # Includes obsolete payload damage behind a later committed
+        # version. The publication and both checksum words stay identical.
+        for at in (17,32+24+231,32+4120+16,len(clean)-1,None):
+            def damage():
+                with self.wal.open("r+b",buffering=0) as f:
+                    if at is None:
+                        f.truncate(len(clean)-1)
+                    else:
+                        f.seek(at)
+                        f.write(bytes([clean[at]^1]))
+            try:
+                self.interleave(db,damage,reject=True)
+            finally:
+                with self.wal.open("r+b") as f:
+                    f.write(clean)
+            self.assertEqual(self.invoke(*self.point,mode="pair"),self.stock_point(db))
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+
+    def test_bounds(self):
+        db = self.seed()
+        for _ in range(256):
+            db.execute("UPDATE state_floor SET version=version+1")
+        self.assertEqual(self.wal.stat().st_size,32+256*4120)
+        self.assertEqual(self.invoke(*self.point,trace=True,mode="pair")[0],b"1\na")
+        # A partial tail is invisible to this reader, but forbids reuse.
+        with self.wal.open("ab") as f:
+            f.write(b"short")
+        try:
+            self.assertEqual(self.invoke(*self.point,trace=True,mode="pair",
+                                         full_bytes=32+256*4120)[0],b"1\na")
+        finally:
+            with self.wal.open("r+b") as f:
+                f.truncate(32+256*4120)
+        db.execute("UPDATE state_floor SET version=version+1")
+        self.assertEqual(self.invoke(*self.point,trace=True,mode="pair",
+                                     full_bytes=32+257*4120)[0],b"1\na")
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))

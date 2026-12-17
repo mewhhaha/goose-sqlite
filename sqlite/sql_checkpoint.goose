@@ -63,7 +63,7 @@ fn attempt_reset<S>(c: Connection&, hook: S&, restart_only: bool = false) -> sql
 
 fn checkpoint_owner(c: Connection&) -> i64 {
     if !c.writable || !c.reader.may_backfill || c.memory < 0 || c.observer.failed { return -1; }
-    if c.active || c.stmt != 0 || c.observer.sampling || c.observer.pending != 0 || c.memory != 0 { return -2; }
+    if scoped_reads >= 0 || c.active || c.stmt != 0 || c.observer.sampling || c.observer.pending != 0 || c.memory != 0 { return -2; }
     var hook = CheckpointHook { target: c.target };
     var wait = pager_linux::BusyWait {};
     loop {

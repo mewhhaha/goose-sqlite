@@ -160,6 +160,88 @@ fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u
     dd_db_close(db);
 }
 
+fn measured_read(argv: u8[:][:], db: i64, arg: i64, reply: u8[>..]&) -> bool {
+    if argv[2] == "list" {
+        return state_kv_list_json(g_storage,"worker","binding",argv[3],arg,argv[4],reply);
+    }
+    var version = arg;
+    var body: u8[>..] = [];
+    if argv[3] == "point" {
+        if !memory_point(db,true,"worker","binding","entity",argv[4],version,body) { return false; }
+    } else {
+        let kind: u8 = if argv[3] == "open" { 'r' } else { 'g' };
+        if !memory_items(db,"worker","binding","entity",kind,argv[4],version,body) { return false; }
+    }
+    format_int(reply,version);
+    reply.push(10);
+    reply.append(body[..]);
+    return true;
+}
+
+fn read_trace(argv: u8[:][:]) {
+    assert(argv.len == 6 || argv.len == 7);
+    let mode = if argv.len == 6 { "plain" } else { argv[6] };
+    var db: i64 = 0;
+    if argv[2] == "list" {
+        for i in STATE_SHARDS { assert(ensure_state_shard(g_storage,i) > 0); }
+    } else {
+        db = ensure_state_shard(g_storage,state_shard_index("worker","binding","entity"));
+        assert(db > 0);
+    }
+    let arg,valid = parse_int(argv[5]);
+    assert(valid);
+    write_stderr("measured\n");
+    var expected: u8[>..] = [];
+    if mode == "bench" {
+        for i in 31 {
+            for j in 3 {
+                var sample: u8[>..] = [];
+                let start = clock_ns();
+                if j == 1 { assert(ddsql::begin_reads()); }
+                assert(measured_read(argv,db,arg,sample));
+                if j == 2 { assert(ddsql::end_reads()); }
+                let elapsed = clock_ns()-start;
+                if i == 0 && j == 0 { expected.append(sample[..]); }
+                assert(sample[..] == expected[..]);
+                print(elapsed);
+            }
+        }
+    } else {
+        if mode != "plain" { assert(ddsql::begin_reads() && !ddsql::begin_reads()); }
+        var ok = measured_read(argv,db,arg,expected);
+        if ok && mode == "abandon" {
+            let sql = "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?";
+            let stmt = sql_prepare(db,sql);
+            assert(stmt > 0 && !ddsql::end_reads());
+            stale(stmt);
+            assert(ddsql::begin_reads());
+            for i in ddsql::READ_BUDGET {
+                let s = sql_prepare(db,sql);
+                assert(s > 0);
+                sql_finish(s);
+            }
+            assert(sql_prepare(db,sql) < 0);
+        }
+        if ok && mode == "pair" {
+            var again: u8[>..] = [];
+            write_stderr("warm\n");
+            assert(measured_read(argv,db,arg,again) && again[..] == expected[..]);
+        }
+        if ok && (mode == "race" || mode == "renew") {
+            assert(dd_db_checkpoint(db) == -2 && sql_prepare(db,"BEGIN IMMEDIATE") == -1);
+            if mode == "renew" { assert(ddsql::end_reads()); }
+            write_stdout(expected[..]);
+            pause();
+            if mode == "renew" { assert(ddsql::begin_reads()); }
+            expected.clear();
+            ok = measured_read(argv,db,arg,expected);
+        }
+        if mode != "plain" { assert(ddsql::end_reads() && !ddsql::end_reads()); }
+        if !ok { exit(8); return; }
+    }
+    write_stdout(expected[..]);
+}
+
 // Run the pinned DD initializer and lazy shard lookup in an isolated root.
 // The synchronous harness owns every handle. No async jobs are submitted.
 fn startup(argv: u8[:][:]) {
@@ -184,32 +266,7 @@ fn startup(argv: u8[:][:]) {
     ddsql::allow_storage_init = true;
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
-    if op == "list" {
-        assert(argv.len == 6);
-        for i in STATE_SHARDS { assert(ensure_state_shard(g_storage,i) > 0); }
-        let n,ok = parse_int(argv[5]);
-        var reply: u8[>..] = [];
-        write_stderr("measured\n");
-        assert(ok && state_kv_list_json(g_storage,"worker","binding",argv[3],n,argv[4],reply));
-        write_stdout(reply[..]);
-    }
-    else if op == "entity" {
-        assert(argv.len == 6);
-        let db = ensure_state_shard(g_storage,state_shard_index("worker","binding","entity"));
-        let prior,valid = parse_int(argv[5]);
-        assert(db > 0 && valid);
-        var version = prior;
-        var reply: u8[>..] = [];
-        write_stderr("measured\n");
-        if argv[3] == "point" {
-            assert(memory_point(db,true,"worker","binding","entity",argv[4],version,reply));
-        } else {
-            let kind: u8 = if argv[3] == "open" { 'r' } else { 'g' };
-            if !memory_items(db,"worker","binding","entity",kind,argv[4],version,reply) { exit(8); return; }
-        }
-        print(version);
-        write_stdout(reply[..]);
-    }
+    if op == "list" || op == "entity" { read_trace(argv); }
     else if op == "cache" { cache_trace(argv[3..]); }
     else if op == "reject" {
         if argv.len != 4 || dd_db_open(argv[3]) >= 0 { abort("invalid path"); }

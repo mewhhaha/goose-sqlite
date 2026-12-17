@@ -1,5 +1,5 @@
 // One serialized DD executor. A slot owns its pager handles through close,
-// and its snapshot through DONE, finish or transaction end. Never recycle public IDs.
+// and its snapshot through DONE, finish, read scope or transaction end. Never recycle public IDs.
 namespace ddsql;
 import std;
 import binary;
@@ -14,6 +14,8 @@ import linux.file;
 import linux.lock;
 import sqlite.sql_write;
 import sqlite.window;
+import sqlite.read_prefix;
+import sqlite.sql_checkpoint;
 import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
@@ -43,6 +45,7 @@ struct Connection {
     failed: bool = false,
     changes: i64 = 0,
     slot: i64 = 0,
+    prefix: pager_linux::ReadPrefix = pager_linux::ReadPrefix {},
     reader: pager_linux::WalReader = pager_linux::WalReader {},
     db: i64 = 0,
     stmt: i64 = 0,
@@ -123,6 +126,7 @@ fn requested_catalog(path: const u8[:]) -> sqlite::Target {
 }
 
 fn open(request: const u8[:]) -> i64 {
+    if scoped_reads >= 0 { return -1; }
     let target = requested_catalog(request);
     let existing = target == sqlite::Target.None && executor_shard >= 0 && shard_path(request)
         && executor_shard == (request[12]-'0') as i64 * 10 + (request[13]-'0') as i64;
@@ -211,11 +215,61 @@ fn plan(sql: const u8[:]) -> Plan {
     return Plan.Invalid;
 }
 
+// Explicit, synchronous read burst on this serialized executor. Never
+// infer a request boundary from SQL text or keep marks across idle time.
+// The ordinary 22 imports continue to work without opting in.
+const READ_BUDGET: i64 = 2048;
+var scoped_reads: i64 = -1;
+
+fn begin_reads() -> bool {
+    if scoped_reads >= 0 { return false; }
+    for i in pool.len {
+        if pool[i].stmt != 0 || pool[i].active || pool[i].reader.pinned { return false; }
+    }
+    scoped_reads = READ_BUDGET;
+    return true;
+}
+
+fn drop_prefix(c: Connection&) -> bool {
+    c.prefix.slot = 0;
+    if pager_linux::release_pin(c.reader) { return true; }
+    close(c.db);
+    return false;
+}
+
+fn end_reads() -> bool {
+    if scoped_reads < 0 { return false; }
+    scoped_reads = -1;
+    var ok = true;
+    for i in pool.len {
+        if pool[i].stmt != 0 {
+            let _ = finish_on(pool[i].db,pool[i].stmt);
+            ok = false;
+        }
+        if pool[i].prefix.slot != 0 && !drop_prefix(pool[i]) { ok = false; }
+    }
+    return ok;
+}
+
+fn scoped_plan(p: Plan) -> bool {
+    return p == Plan.KvList || p == Plan.KvTuple || p == Plan.MemoryVersion
+        || p == Plan.Point || p == Plan.Items || p == Plan.Get;
+}
+
+fn done_read(c: Connection&) -> bool {
+    return (scoped_reads >= 0 && c.prefix.slot != 0 && c.step != Step.Error)
+        || drop_prefix(c);
+}
+
 fn prepare(id: i64, sql: const u8[:]) -> i64 {
     let i = owner(id);
     if i < 0 || pool[i].stmt != 0 { return -1; }
     let p = plan(sql);
     if p == Plan.Invalid { return -1; }
+    if scoped_reads >= 0 {
+        if scoped_reads == 0 || !scoped_plan(p) || pool[i].target != sqlite::Target.Shard { return -1; }
+        scoped_reads -= 1;
+    }
     let target = pool[i].target;
     if (p == Plan.CheckShard || p == Plan.Seed) && target != sqlite::Target.Shard { return -1; }
     if (p == Plan.CheckCache || p == Plan.CacheRead || cache_write(p)) && target != sqlite::Target.Cache { return -1; }
@@ -253,10 +307,7 @@ fn finish_on(db: i64, stmt: i64) -> bool {
     pool[i].plan = Plan.Invalid;
     pool[i].value = 0;
     pool[i].blob_len = 0;
-    if !pool[i].active && !pager_linux::release_pin(pool[i].reader) {
-        close(db);
-        return false;
-    }
+    if !pool[i].active && !done_read(pool[i]) { return false; }
     return true;
 }
 
@@ -528,6 +579,23 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
 }
 
 fn read_window(c: Connection&) -> i64 {
+    if c.prefix.slot != 0 {
+        // Preserve statement_pin's writer contention behavior even on
+        // hits. Hold just CKPT while materializing the fresh result.
+        let rc = linux::lock_shared(c.reader.shm,pager_linux::WAL_WRITE,2);
+        if rc == 0 {
+            var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+            let named = names_match(c);
+            let hit = named && pager_linux::restore_prefix(c.prefix,w,c.reader);
+            if linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,1) != 0 { close(c.db); return -1; }
+            var status = -1;
+            if hit && pager_linux::window_catalog(w,c.target) { status = window_query(c,w); }
+            if linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
+            if !named { close(c.db); return -1; }
+            if hit { return status; }
+        } else if !linux::lock_busy(rc) { return -1; }
+        if !drop_prefix(c) { return -1; }
+    }
     var wait = pager_linux::BusyWait {};
     loop {
         let pin = statement_pin(c);
@@ -537,7 +605,10 @@ fn read_window(c: Connection&) -> i64 {
             let rc = if guarded { linux::lock_shared(c.reader.shm,pager_linux::WAL_CKPT,1) } else { 0 };
             if rc == 0 {
                 var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+                var before: u8[56] = [0;56];
+                let candidate = scoped_reads >= 0 && guarded && pager_linux::wal_stamp(c.reader,before[..]);
                 let status = if pager_linux::pinned_window(w,c.reader,c.target) { window_query(c,w) } else { -1 };
+                if status >= 0 && candidate { pager_linux::remember_prefix(c.prefix,w,c.reader,before[..]); }
                 if guarded && linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
                 return status;
             }
@@ -606,9 +677,8 @@ fn advance(c: Connection&) -> i64 {
         }
         c.value = 0;
         c.blob_len = 0;
-        c.step = Step.Error;
-        if !c.active && !pager_linux::release_pin(c.reader) { return -1; }
         c.step = Step.Done;
+        if !c.active && !done_read(c) { return -1; }
         return 0;
     }
     if c.step != Step.Ready { return -1; }
@@ -637,8 +707,8 @@ fn advance(c: Connection&) -> i64 {
         let status = read(c);
         if status < 0 { return status; }
         if status == 0 {
-            if !c.active && !pager_linux::release_pin(c.reader) { return -1; }
             c.step = Step.Done;
+            if !c.active && !done_read(c) { return -1; }
             return 0;
         }
     }

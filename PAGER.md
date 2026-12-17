@@ -1,8 +1,8 @@
 # Pager and recovery design
 
-**Next slice.** Move the verified multilevel index path toward local sibling balancing and a bounded page cache. Measure and reduce rewritten bytes for single-key changes. Keep general WAL reset and production supervision separate.
+**Next slice.** Measure synchronous scoped reads under independently changing shard generations and real request cancellation before any native server opt-in. Preserve the fallback scanner and the separate writer and recovery validation paths.
 
-**Long term.** Put a bounded page cache behind the same change set. Acquire locks on a stable database handle before reading the base image. Add ordered, fault-injectable I/O, a recovery state machine and eventually WAL frames, shared-memory coordination and checkpoints. Keep record encoding and tree changes independent of the journal policy. A renamed whole-file copy would replace the inode that other connections locked, so it cannot substitute for a pager. Avoid a temporary alternate file format or an SQL proxy.
+**Long term.** Keep the bounded page cache, stable handles, locked checkpoint state, change sets and crash recovery shared across DD operations. Extend local tree editing to overflow and grouped savepoints. Verify scheduler ownership, general WAL reset and physical durability separately. An inode swap would break locks on the existing file. Do not substitute whole-file replacement or an alternate storage format.
 
 ## Host boundary
 
@@ -248,7 +248,15 @@ The shared change-set validator checks page numbers, dense growth, uniqueness an
 
 The immediate step stores root-to-leaf page numbers and child ordinals on seek. A lower bound can land on a promoted index record. Return that record before descending its right subtree, then resume at the next ancestor key. Never keep borrowed page slices across cursor movement. Use these same paths to propagate splits and repair underflow to a stable root, sharing the dirty-page account with the floor, freelist and page one. Whole-tree rebuilding would preserve the existing scaling problem.
 
-In the longer term, consider incremental WAL validation only under an identified file-handle pair, trusted generation, retained read mark and validated checksum seed. Salt reuse, external replacement, truncation, ambiguous publication, older read marks and generation changes must invalidate any cached evidence. Header equality by itself cannot certify unchanged frame bytes. Preserve full validation until the same corruption and stock-writer tests demonstrate equivalent failure behavior.
+### Scoped WAL prefix reuse
+
+A serialized Goose caller may open ddsql::begin_reads() after opening its shards. Pair it with ddsql::end_reads() on every exit, including errors. Require a successful end before delivering results. Remain synchronous, without suspension or idle time. Only DD shard KV list and tuple, Memory point, item, get and version reads are admitted. Allow at most 2048 prepares across the existing 34 slots. Reject nested scopes, writes, checkpoint and new opens. Ending an unfinished statement reports failure and retires the handle. Unscoped calls still drop marks at statement completion. No extension of the 22 imports.
+
+Under SQLite's [WAL read protocol](https://sqlite.org/walformat.html), a continuously held nonzero read mark prevents reset and keeps the committed bytes through its end immutable for cooperating writers. Only after the full checksum chain, geometry, coverage, catalog and published end validate, save the mapping from frame to page for at most 256 frames per connection. Require an exact physical end and unchanged database extent. Keep no result or clean page beyond the statement. Each subsequent statement reacquires writer and checkpoint guards, checks file identities, the WAL header, the mark, both published header copies, backfill counters and base extent. Release the writer guard before reading rows. Rebuild the latest-page lookup from the private directory and repeat the catalog check. Readers can see later commits. This is not a multi-statement transaction.
+
+Discard the directory before releasing its mark. On contention or change, repin normally, revalidate the entire new prefix and obtain fresh rows. A fully backfilled snapshot follows the existing slot-zero base protocol. Reject mismatched file names and lock errors. A stock append always triggers full validation. Reusing a checksum seed across an unlock or just because salts match would lose the immutability proof. Retaining idle marks indefinitely could starve stock resets. Neither shortcut is used.
+
+The pinned Linux x64 fstat size, inode and nanosecond change and modification times are extra rejection signals for damaged fixtures. They cannot establish immutability. The trust boundary still requires cooperative SQLite locking, stable names and intact media. External tampering that bypasses locks and leaves metadata unchanged, concurrent hardware corruption and physical power loss are outside this proof. Keep asynchronous shared-executor use disabled until cancellation, scope teardown and checkpoint fairness are verified under that scheduler.
 
 ### Recursive window repair
 
