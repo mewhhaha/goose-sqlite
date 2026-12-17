@@ -10,8 +10,8 @@ import time
 
 from dd_oracle import result
 from dd_sql import CMD, FLOOR
-from wal_append import Fixture, raw, recover, state
-from wal_recover import pair
+from wal_append import Fixture, STEP, raw, recover, state
+from wal_recover import Cold, pair
 
 RESERVE = "UPDATE state_floor SET version = MAX(version, ?) + ? WHERE singleton = 1"
 UPSERT = ("INSERT INTO worker_kv (worker, binding, key, value, encoding, deleted, version) "
@@ -146,11 +146,16 @@ class TestBound(Bound):
     def test_handoff(self):
         self.db.execute("BEGIN IMMEDIATE")
         self.db.execute("UPDATE state_floor SET version=100")
-        with subprocess.Popen(self.cmd("normal"),cwd=self.path.parent,
-                              stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+        trace = self.ref.root/"handoff.log"
+        cmd = ["strace","-qq","-e","trace=fcntl","-o",trace,*self.cmd("normal")]
+        with subprocess.Popen(cmd,cwd=self.path.parent,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
             try:
-                time.sleep(.12)
-                self.assertIsNone(p.poll())
+                deadline = time.monotonic()+3
+                while not trace.exists() or not any("l_start=120," in line and "EAGAIN" in line
+                                                   for line in trace.read_text().splitlines()):
+                    self.assertIsNone(p.poll())
+                    self.assertLess(time.monotonic(),deadline)
+                    time.sleep(.005)
                 self.assertEqual(raw(self.wal),self.prefix)
                 self.db.commit()
                 self.stock.execute("UPDATE state_floor SET version=100")
@@ -219,3 +224,116 @@ class TestBound(Bound):
         self.assertGreater(self.db.execute("PRAGMA page_count").fetchone()[0],12)
         self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
         self.compare()
+
+    def test_bounds(self):
+        # Seven key/encoding bytes plus 249 value bytes per operation.
+        ops = [("k",bytes([i])*249,0,255-i) for i in range(256)]
+        beyond = ops[:-1]+[("k",b"x"*250,0,0)]
+        self.run_write(b"","raw",batch(1,256,beyond),7)
+        self.assertEqual(raw(self.wal),self.prefix)
+        self.run_write(apply(self.stock,1,256,ops),"raw",batch(1,256,ops))
+        self.compare()
+
+    def test_cold_write(self):
+        self.path = self.ref.root/"cold.db"
+        self.wal = self.path.with_suffix(".db-wal")
+        pair(self.path,self.base,self.prefix)
+        self.run_write(apply(self.stock))
+        self.assertEqual(recover(raw(self.path),raw(self.wal)),state(self.stock))
+        with closing(sqlite3.connect(self.path)) as stock:
+            self.assertEqual(state(stock),state(self.stock))
+
+    def test_writer_busy(self):
+        with self.paused("cancel") as writer:
+            start = time.monotonic()
+            self.run_write(b"",rc=7)
+            self.assertGreaterEqual(time.monotonic()-start,4.1)
+            self.assertEqual(raw(self.wal),self.prefix)
+            self.finish(writer,b"",7)
+        self.run_write(apply(self.stock))
+        self.compare()
+
+
+class TestInterruption(Cold):
+    """Observe the stock owner's old snapshot and cold-reopen the same inode."""
+    def setUp(self):
+        super().setUp()
+        path = self.ref.root/"comparison.db"
+        pair(path,self.base,self.prefix)
+        with closing(sqlite3.connect(path,isolation_level=None)) as oracle:
+            self.expected = apply(oracle)
+            self.committed = state(oracle)
+        self.trace = self.ref.root/"writer.log"
+
+    def command(self,mode,inject=None):
+        fault = ["-e","inject="+inject] if inject else []
+        return ["strace","-qq","-o",self.trace,"-e","trace=fcntl,pwrite64,fsync",*fault,
+                *CMD,"disposable-write",self.path.name,mode]
+
+    def baseline(self):
+        stock = self.owner("baseline")
+        p = subprocess.run(self.command("normal"),cwd=self.path.parent,capture_output=True,timeout=10)
+        self.assertEqual((p.returncode,p.stdout,p.stderr),(0,self.expected,b""))
+        log = raw(self.wal)
+        self.assertEqual(len(log),len(self.prefix)+4*STEP)
+        self.assertEqual(log[:len(self.prefix)],self.prefix)
+        lines = self.trace.read_text().splitlines()
+        writes = [i for i,line in enumerate(lines) if line.startswith("pwrite64(")]
+        sync, = [i for i,line in enumerate(lines) if line.startswith("fsync(")]
+        lock, = [i for i,line in enumerate(lines) if "l_start=120," in line and "F_WRLCK" in line]
+        unlock, = [i for i,line in enumerate(lines) if "l_start=120," in line and "F_UNLCK" in line]
+        self.assertEqual(len(writes),8)
+        self.assertTrue(lock < writes[0] < writes[-1] < sync < unlock)
+        self.restart(stock,self.committed)
+        # strace injection ordinals count occurrences of the selected syscall.
+        return log, sum(line.startswith("fcntl(") for line in lines[:unlock+1])
+
+    def verify_cut(self,stock,log,size,published):
+        actual = raw(self.wal)
+        self.assertEqual(actual,log[:len(self.prefix)+size])
+        self.assertEqual(raw(self.path),self.base)
+        expected = self.committed if size == 4*STEP else self.old
+        self.assertEqual(recover(self.base,actual),expected)
+        with closing(sqlite3.connect(self.path)) as live:
+            self.assertEqual(state(live),self.committed if published else self.old)
+        self.restart(stock,expected)
+
+    def test_kill(self):
+        log,unlock = self.baseline()
+        # SIGKILL is delivered on syscall entry, before the selected write.
+        cuts = [("pwrite64",i+1,(i//2)*STEP+24*(i%2),False) for i in range(8)]
+        cuts += [("fsync",1,4*STEP,False),("fcntl",unlock,4*STEP,True)]
+        for i,(op,n,size,published) in enumerate(cuts):
+            with self.subTest(op=op,n=n):
+                stock = self.owner(f"kill{i}")
+                cmd = self.command("normal",f"{op}:signal=SIGKILL:when={n}")
+                p = subprocess.run(cmd,cwd=self.path.parent,capture_output=True,timeout=10)
+                self.assertEqual((p.returncode,p.stdout,p.stderr),(-9,b"",b""))
+                self.verify_cut(stock,log,size,published)
+
+    def test_fault(self):
+        log,unlock = self.baseline()
+        cuts = [(f"pwrite64:error=ENOSPC:when={i+1}",(i//2)*STEP+24*(i%2),False) for i in range(8)]
+        cuts += [("pwrite64:retval=0:when=8",3*STEP+24,False),
+                 ("fsync:error=EIO:when=1",4*STEP,False),
+                 (f"fcntl:error=EIO:when={unlock}",4*STEP,True)]
+        for i,(fault,size,published) in enumerate(cuts):
+            with self.subTest(fault=fault):
+                stock = self.owner(f"fault{i}")
+                with subprocess.Popen(self.command("uncertain",fault),cwd=self.path.parent,
+                                      stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+                    try:
+                        self.assertTrue(select.select([p.stderr],[],[],10)[0])
+                        self.assertEqual(p.stderr.readline(),b"ready\n")
+                        self.assertIn("INJECTED",self.trace.read_text())
+                        # The failed owner is still running. Another process
+                        # must be able to acquire WRITE before it exits.
+                        with closing(sqlite3.connect(self.path,timeout=0)) as sibling:
+                            sibling.execute("BEGIN IMMEDIATE")
+                            sibling.rollback()
+                        self.assertEqual(p.communicate(b"go\n",timeout=10),(b"",b""))
+                        self.assertEqual(p.returncode,7)
+                    finally:
+                        if p.poll() is None:
+                            p.kill()
+                self.verify_cut(stock,log,size,published)

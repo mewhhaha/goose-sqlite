@@ -4,7 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-write": ("dd_write", {"TestBound": "worker mixed handoff abort invalid random growth"}),
+    "dd-write": ("dd_write", {"TestBound": "worker mixed handoff abort invalid random growth bounds cold_write writer_busy", "TestInterruption": "kill fault"}),
     "dd-sql": ("dd_sql", {"TestOwner": "link frames cold owners capacity pin busy reject bindings batch checkpoint unlock_fault"}),
     "wal-growth": ("wal_growth", {
         "TestGrowthWrite": "table index first interrupt",

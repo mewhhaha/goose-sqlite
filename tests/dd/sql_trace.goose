@@ -274,6 +274,11 @@ fn write_batch(path: const u8[:], mode: const u8[:]) {
     } else {
         ok = run_job(BatchJob { db: db, write: true, batch: batch[..] },rows);
     }
+    if mode == "uncertain" {
+        if ok || rows.len != 0 || sql_prepare(db,FLOOR) != -1 { abort("uncertain loan reused"); }
+        dd_db_close(db);
+        pause();
+    }
     dd_db_close(db);
     if !ok {
         if rows.len != 0 { abort("uncommitted rows"); }
