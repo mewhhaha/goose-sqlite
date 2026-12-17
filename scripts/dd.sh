@@ -57,16 +57,8 @@ GOOSEW_DAEMON=0 /usr/bin/python3 -B scripts/dd_server.py "$stage/out/scriptw-$sc
 BUILD_OUT="$PWD/toolchain/linux" GOOSE_OPT="${1:--O2}" /usr/bin/python3 vendor/goose-linux/build.py "$kv/state_candidate.goose"
 cp toolchain/linux/state_candidate.elf out/state-candidate
 
-# Leave the checkout and all synchronous operations untouched. Drop the asynchronous
-# worker entry point from the test copy and keep the consumer's own open pragmas.
-sed -i '/^thread_fn sql_worker()/,$d' "$src/dd_storage.goose"
-echo 'fn db_drain_workers() { abort("async worker outside oracle scope"); }' >> "$src/dd_storage.goose"
-sed -n '/^fn dd_db_open(/,$p' "$src/sqlite/host.goose" > "$stage/open.goose"
-cat tests/dd/transport.goose "$stage/open.goose" > "$src/sqlite/host.goose"
-cp tests/dd/{state_trace,group_trace}.goose "$src"
-cp tests/dd/consumer.goose "$src/consumer.goose"
-"$goosew" "$src/consumer.goose" --target wasm-direct "${1:--O2}" -o out/dd.wasm
-"$aot" out/dd.wasm --backend x64 -o out/dd-consumer
+source scripts/dd_stock.sh
+build_stock_consumer "$stage" out "${1:--O2}"
 timeout 60 /usr/bin/python3 -B tests/gate.py reference
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-candidate
 timeout 60 /usr/bin/python3 -B tests/gate.py dd-sql

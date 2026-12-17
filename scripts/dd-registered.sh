@@ -23,6 +23,16 @@ done
 dd=toolchain/abc1b96ae7ce0fb84e089784c224b0df8a245bd7c0c85ed899104c989a560f67
 if [[ -f "$dd" ]]; then cp "$dd" "$stage/build/dd.tar.gz"; fi
 /usr/bin/python3 -B scripts/dd_registered.py "$stage/integration"
+source scripts/dd_stock.sh
+rev=ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae
+echo "${dd#toolchain/}  $dd" | sha256sum --check --status
+export GOOSEW_DAEMON=0
 for opt in -O0 -O2; do
+    oracle=$(mktemp -d "$stage/oracle.XXXXXX")
+    mkdir "$oracle/out" "$oracle/tests"
+    tar -xzf "$dd" --strip-components=1 -C "$oracle" "dd-$rev/src"
+    build_stock_consumer "$oracle" "$oracle/out" "$opt"
+    cp tests/{dd_mutations,dd_dispatch,dd_lanes,dd_oracle,wal_append}.py "$oracle/tests/"
+    export DD_STOCK_TEST="$oracle/tests/dd_mutations.py"
     GOOSE_OPT="$opt" GOOSEW_DAEMON=0 /usr/bin/python3 -B "$stage/integration/full_dd_native.py" "${mode[@]}" "$PWD" "$@"
 done

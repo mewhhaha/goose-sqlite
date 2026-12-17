@@ -357,6 +357,7 @@ fn write_batch(path: const u8[:], mode: const u8[:]) {
     var batch: u8[>..] = [];
     var rows: u8[>..] = [];
     if mode == "inbox" { inbox_trace(db,path); return; }
+    if mode == "commands" { inspect_commands(db); return; }
     if mode == "evidence" { inspect_revision(db); return; }
     if mode == "grouped" { grouped_inbox(db); return; }
     if mode == "stale" { stale_batch(batch,7); }
@@ -640,6 +641,19 @@ fn grouped_inbox(db: i64) {
     assert(lanes::claim(box,active,false) == db && lanes::cancel(box,active) == lanes::Cancel.Draining);
     assert(sql_memory_try_pin(db) == 0 && lanes::finish(box,active,true) == lanes::Delivery.Discard);
     assert(sql_memory_try_pin(db) == 1 && sql_memory_unpin(db) == 0);
+    let kv = lanes::reserve(box,0,true);
+    let first = lanes::reserve(box,1,true,true);
+    let last = lanes::reserve(box,2,true,true);
+    let invalid = [kv,first];
+    let mutations = [first,last];
+    assert(lanes::claim_batch(box,invalid[..],true) < 0);
+    assert(lanes::cancel(box,kv) == lanes::Cancel.Withdrawn);
+    assert(lanes::claim_batch(box,mutations[..],true) == db);
+    assert(lanes::cancel(box,first) == lanes::Cancel.Draining);
+    assert(sql_version(obs) < 0 && sql_memory_try_pin(db) == 0);
+    assert(lanes::finish_batch(box,mutations[..],true,receipts[..2]));
+    assert(receipts[0] == lanes::Delivery.Discard && receipts[1] == lanes::Delivery.Reply);
+    assert(sql_version(obs) == initial && sql_memory_try_pin(db) == 1 && sql_memory_unpin(db) == 0);
     assert(lanes::detach(box));
     dd_db_close(db);
 }
@@ -665,4 +679,19 @@ fn inspect_revision(db: i64) {
     assert(sql_version(obs) == before);
     dd_db_close(db);
     assert(ddsql::reconcile(db,key,prior,next) == ddsql::Evidence.Unavailable);
+}
+
+fn inspect_commands(db: i64) {
+    let key = sqlite::Key { "w","b","k" };
+    let first = ddsql::SavedCommand { key,"g1","saved" };
+    let group = [first,ddsql::SavedCommand { key,"g2","second" },ddsql::SavedCommand { key,"g3","third" }];
+    let duplicate = [first,first,first];
+    assert(ddsql::reconcile_group(db,4,duplicate[..]) != ddsql::Evidence.Published);
+    let seen = ddsql::reconcile_group(db,4,group[..]);
+    if seen == ddsql::Evidence.Prior { print("prior"); }
+    else if seen == ddsql::Evidence.Published { print("published"); }
+    else if seen == ddsql::Evidence.Diverged { print("diverged"); }
+    else { print("unavailable"); }
+    dd_db_close(db);
+    assert(ddsql::reconcile_group(db,4,group[..]) == ddsql::Evidence.Unavailable);
 }

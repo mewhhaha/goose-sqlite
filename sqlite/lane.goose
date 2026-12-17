@@ -77,11 +77,14 @@ fn claim_batch(box: Inbox&, stamps: const Stamp[:], write: bool) -> i64 {
     if box.running != 0 || box.stopping || stamps.len == 0 || stamps.len > box.slots.len
         || !available(box.db) { return -1; }
     var previous: i64 = 0;
+    var memory = false;
     for stamp in stamps {
         if !current(box,stamp) || stamp.serial <= previous { return -1; }
         let member = box.slots[stamp.lane];
-        if member.write != write || (member.memory && (stamps.len != 1
-            || ddsql::owned_sql_memory_pinned(box.db) != 0)) { return -1; }
+        if previous == 0 { memory = member.memory; }
+        if member.write != write || member.memory != memory { return -1; }
+        if memory && ((!write && stamps.len != 1)
+            || ddsql::owned_sql_memory_pinned(box.db) != 0) { return -1; }
         for slot in box.slots {
             if slot.serial > previous && slot.serial < stamp.serial { return -1; }
         }

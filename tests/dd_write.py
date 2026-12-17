@@ -108,6 +108,30 @@ class Bound(Fixture):
 
 
 class TestBound(Bound):
+    def test_commands(self):
+        def check(expect):
+            before = raw(self.wal)
+            self.run_write(expect+b"\n","commands")
+            self.assertEqual(raw(self.wal),before)
+        check(b"prior")
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            check(b"unavailable")
+        finally:
+            self.db.rollback()
+        for conn in self.ref.handles.values():
+            conn.close()
+        self.ref.handles.clear()
+        self.ref.run_consumer("group")
+        self.db = self.ref.db
+        check(b"published")
+        for sql in ("UPDATE memory_commands SET revision=7 WHERE idempotency_key='g2'",
+                    "UPDATE memory_commands SET revision=6,result_blob=x'00' WHERE idempotency_key='g2'",
+                    "DELETE FROM memory_commands WHERE idempotency_key='g2'"):
+            self.db.execute(sql)
+            check(b"diverged")
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
     def test_reconcile(self):
         for expected in (b"diverged", b"prior", b"published", b"diverged"):
             before = raw(self.wal)

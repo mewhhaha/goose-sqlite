@@ -231,7 +231,7 @@ After the regular direct build, use private checkouts containing [Linux L51](htt
 ./scripts/dd-registered.sh /path/to/goose-linux /path/to/goose-codecs
 ```
 
-[The selector](scripts/dd_registered.py) supplies the local SQLite worktree to a temporary archive. Require the audited 22 memory64 signatures, stock SQLite source check, direct goosew wasm-direct and wtime-aot x64 compiler traces and ELF checks. The separate probe executable must pass both profiles in diagnostic mode. The combined registered cold builds took 16.911 s and 37.054 s respectively on one Linux x64 run. Reproduce with the first command and compare its `registered cold builds` output. Default CI lacks these private inputs.
+[The selector](scripts/dd_registered.py) supplies the local SQLite worktree to a temporary archive. Require the audited 22 memory64 signatures, stock SQLite source check, direct goosew wasm-direct and wtime-aot x64 compiler traces and ELF checks. The separate probe executable must pass both profiles in diagnostic mode. The command reports cold host and probe compile times separately for each profile, excluding SQL preparation and the stock oracle. Reproduce with the first command and compare its `registered cold builds` output. Default CI lacks these private inputs.
 
 Require fragmented gzip encoding and trailer validation, 32 real Scriptw replies on two native lanes with a shared core and clean reset, rejection of a late module, real KV suspension, expiry, cancellation reply and lane reuse after an independent stock commit. Check typed SQL results, strict observer transition, stale observer refusal, child joins, TRUNCATE and stock integrity. The core receives neither an observer nor a database handle. Require the single-owner and four-worker tests below.
 
@@ -284,7 +284,44 @@ After every schedule compare the database and WAL without SHM against stock. The
 
 Default `dd-write` requires TestBound.test_reconcile in both profiles. Check missing, prior, published and superseded revisions with embedded NUL bytes, stale handles, pending writes and an outstanding statement. Refuse invalid evidence. A match identifies the current state only. It cannot attribute a write to a particular caller. Do not replay or acknowledge the original write on that basis.
 
-The host retires the entire generation on detected child failure. The harness controls process restart. Per-worker replacement, durable intent ownership, hung-worker policy, arbitrary bindings, full HTTP dispatch, general SQL, unrestricted WAL reset and device power loss are unverified. Keep Gate B blocked. Next exercise grouped Memory mutations with selective cancellation, idempotency and outbox effects through this dispatcher.
+The host retires the entire generation on detected child failure. The harness controls process restart. Per-worker replacement, durable intent ownership, hung-worker policy, arbitrary bindings, full HTTP dispatch, general SQL, unrestricted WAL reset and device power loss are unverified. Keep Gate B blocked.
+
+### Grouped Memory writes on native workers
+
+Run the [registered diagnostic](#registered-native-dd-storage) after `./scripts/check.sh fast` or `./scripts/check.sh release`. The command rebuilds a separate [stock DD consumer](scripts/dd_stock.sh) at each optimization level. The [test](tests/dd_mutations.py) feeds SQL from the pinned DD `apply_memory_group` and `memory_step` to stock SQLite, including its BEGIN IMMEDIATE, SAVEPOINT, ROLLBACK TO, RELEASE and COMMIT statements. Use the same six-table state and [five-command trace](tests/dd/group_trace.goose) for the Goose worker.
+
+* Enter at the ready-to-commit callback boundary on shard 12. Use DD's pending-commit predicate, adjacent grouping loop, ordering, positions, serialization, worker queue and completion descriptor. Validate 2–8 envelopes, at most 49,152 bytes per payload direction, key boundaries and every route before decoding. Only the probe enables writes. No connection, observer or local pin crosses fork.
+* The [typed adapter](tests/dd/mutations.goose) uses [the same selected DD commit decoder](tests/dd/group_source.py) and typed page savepoints as the rollback gate. The [memory64 owner](sqlite/sql_write.goose) borrows its existing WAL writer, stages accepted commands over previous changes and publishes the entire page set once. A rejected child restores its floor. A replay can return the original result without reserving a version. A replay-only group must leave WAL bytes unchanged.
+* Keep pins excluded and observer hits suppressed through completion. Cancel one lane after dispatch and another after SqlDone arrives. Drop their responses and socket actions while retaining their original positions, idempotency results and outbox effects. Release each registration once and reject duplicate acknowledgements. Rollback of the outer transaction must publish no result rows or actions.
+* Compare all six tables including rowids, BLOBs, saved results, ordinals and effect IDs. Check the four new outbox timestamps against the execution interval. Require the stock group and the complete delivery to agree on floor 7, three fresh commands, one rejected item and one replay. A pinned stock reader sees floor 4 through commit. A second writer must report SQLITE_BUSY during the writer loan.
+
+| Schedule | Live state | Independent restart from DB and WAL without SHM |
+| --- | --- | --- |
+| Complete or selectively canceled | Floor 7 | All three saved results at revisions 5–7 |
+| Reject the outer group after staging | Floor 4, WAL unchanged | Prior state |
+| Kill after staging before WAL write | Floor 4, WAL unchanged | Prior state |
+| Kill after first frame | Floor 4, unresolved tail | Stock sees floor 4. Goose refuses attribution while the trailing frame remains |
+| Kill after sync before publication | Floor 4, unresolved tail | Stock and Goose recover floor 7 |
+| Kill after publication before completion | Floor 7 | All three saved results without resubmission |
+
+Each interruption kills the actual worker via pidfd. Require automatic pool retirement, then inspect from fresh processes. A live owner can see an older index than first-owner recovery after sync. Neither a close-triggered checkpoint nor a retry is safe evidence of the original outcome. On isolated fixtures only, check the live stock close/reopen path separately from two cold copies taken before close.
+
+The owner takes a shared WAL writer-byte lock while checking a single reader snapshot against the physical end of the WAL. A busy writer, extra frame, unsupported layout or invalid owner returns `Unavailable`. For commands require a known prior floor and an ordered set of fresh, distinct keys with exact BLOB results and consecutive revisions. Never replay the original group to resolve ambiguity. Default `dd-write` requires TestBound.test_commands for prior, busy, published, conflicting and missing command evidence. TestBound.test_grouped also checks rejection of mixed KV and Memory admissions.
+
+This scope starts with prepared DD callback inputs. It does not exercise arbitrary Scriptw mutation callbacks, HTTP disconnect handling, external effect delivery or automatic service restart. The next milestone is to carry guest-generated commits and stamped cancellation from the native scheduler through the same owner, including supervisor-owned intent across generation loss. Keep general SQL, concurrent reset, physical power-cut testing and full cutover independent.
+
+#### Local Linux x64 verification for this checkpoint
+
+Use two clean source trees, one per profile. Set `GOOSEW_DAEMON=0` and point `XDG_CACHE_HOME` at a fresh directory for each. Only verified source and tool archives were reused. The registered diagnostic ran separately with both provider archives.
+
+| Local check | Fast | Release |
+| --- | ---: | ---: |
+| `./scripts/check.sh` with the indicated profile | 262 passed | 262 passed |
+| Registered four-worker KV and point schedules | 5 passed | 5 passed |
+| Registered grouped Memory schedules | 7 passed | 7 passed |
+| Registered cold build, seconds | 17.243 | 39.648 |
+
+These are single-run integration build times on Linux 6.18.64 x86-64 with glibc 2.41. Runs overlapped other test work. The strict server command stopped on the 11 missing providers at the first profile with exit 1. The replacement command returned 2. No hosted CI or production readiness credit.
 
 ### Stock DD loopback restart
 
@@ -322,7 +359,7 @@ In a temporary source copy the harness removes the asynchronous worker entry poi
 | test_busy_rollback_and_retry | B5 · stock busy result with a competing connection, previous committed read and successful retry. DD retry scheduling remains unverified. |
 | test_process_kill_and_legacy_reopen | B6 · kill an independent stock writer before/after commit and reopen in stock SQLite. No simulated device faults or candidate recovery. |
 
-Candidate KV, Memory and cache transactions are restricted to the fixed rollback fixtures below. B7 remains blocked.
+The rollback fixtures below and the bounded WAL owner tests above have separate scopes. B7 remains blocked.
 
 ## Reproduce both profiles
 

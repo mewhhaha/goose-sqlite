@@ -10,7 +10,7 @@ REQUIRED = {
     "dd-deploy": ("dd_deploy", {"TestDeployment": "settings publish restore failure contention interrupted checkpoint_cuts"}),
     "dd-checkpoint": ("dd_checkpoint", {"TestCheckpoint": "truncate busy refusal dd faults interrupt live_cuts mixed reset_sequence waiting_writer"}),
     "dd-observer": ("dd_observer", {"TestObserver": "persistent external local cancel isolation pinned busy schedule", "TestLane": "stock local capture payload failed_release", "TestMemory": "point notify transfer revision race counter"}),
-    "dd-write": ("dd_write", {"TestBound": "reconcile grouped inbox worker mixed handoff abort invalid random growth bounds cold_write writer_busy", "TestInterruption": "kill fault"}),
+    "dd-write": ("dd_write", {"TestBound": "commands reconcile grouped inbox worker mixed handoff abort invalid random growth bounds cold_write writer_busy", "TestInterruption": "kill fault"}),
     "dd-sql": ("dd_sql", {"TestOwner": "link relocate frames cold owners capacity pin busy reject bindings batch checkpoint publish unlock_fault"}),
     "wal-growth": ("wal_growth", {
         "TestGrowthWrite": "table index first interrupt",
@@ -67,7 +67,7 @@ def flatten(suite):
 
 def main(gate):
     if gate == "replacement":
-        print("BLOCKED B1–B7 · bounded WAL and rollback fixtures, bound DD KV batches. Full SQL plans, native workers, general WAL and full cutover missing.")
+        print("BLOCKED B1–B7 · bounded WAL and rollback fixtures, bound DD KV batches. Full DD statements, supervised native scheduling, general WAL reset, device durability and full cutover remain unverified.")
         return 2
     module, groups = REQUIRED[gate]
     required = {f"{module}.{group}.test_{name}" for group, names in groups.items()

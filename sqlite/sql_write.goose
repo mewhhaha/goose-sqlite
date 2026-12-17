@@ -272,3 +272,31 @@ fn commit(c: Connection&, tx: Pending&) -> i64 {
     close(c.db);
     return -1;
 }
+
+// The executor owns the connection for the full callback. The typed DD
+// adapter may stage page savepoints, but may not call back into the SQL
+// registry. Its rows and action lists are private until success.
+fn memory_group<G,H>(id: i64, group: G&, hook: H&) -> i64 {
+    let i = owner(id);
+    if i < 0 || !pool[i].writable || pool[i].active || pool[i].stmt != 0
+        || pool[i].memory != 0 || pool[i].observer.pending != 0
+        || pool[i].observer.failed { return -1; }
+    var image: u8[>..] = [];
+    let rc = writer_image(pool[i],image);
+    if rc != 0 { return rc; }
+    let db,err = sqlite::parse_header(image[..],true);
+    var status = sqlite::Outcome.Rejected;
+    if err.len == 0 && sqlite::shard_layout(db) {
+        var tx = sqlite::ChangeSet { db: db, .. };
+        let floor = sqlite::persisted_floor(db);
+        if floor >= 0 && group.stage_group(tx,floor) {
+            if tx.numbers.len == 0 {
+                // Replays and rejected commands need no WAL publication.
+                status = sqlite::Outcome.Committed;
+            } else if sqlite::seal_group(tx) {
+                status = pager_linux::append_locked(pool[i].reader,pool[i].dir,tx,hook);
+            }
+        }
+    }
+    return finish_implicit(pool[i],status);
+}

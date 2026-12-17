@@ -20,7 +20,8 @@ def build(work, checkout, src):
     for name in ("sqlite.goose","tests/dd/sql_trace.goose","tests/dd/points.goose","tests/dd/cache.goose",
                  "scripts/dd_relocate.py","scripts/dd_link.py","scripts/dd_observer.py",
                  "scripts/dd_cache_stage.py","scripts/dd_registered.py","scripts/dd_batch_stage.py","tests/dd/dispatch.goose",
-                 "tests/dd/native_lanes.goose","scripts/reference.sh"):
+                 "tests/dd/native_lanes.goose","tests/dd/group_source.py","tests/dd/candidate.goose",
+                 "tests/dd/group_trace.goose","tests/dd/mutations.goose","scripts/reference.sh"):
         (work/name).parent.mkdir(exist_ok=True,parents=True)
         shutil.copy2(checkout/name,work/name)
     # Follow Linux L50's policy for the staged inventory test.
@@ -69,6 +70,10 @@ def extend(integration):
     if text[start:end].count("registered_kv.py")!=1:
         raise ValueError("review registered KV test")
     checks = "".join(text[start:end].replace("registered_kv.py",name) for name in ("dd_lanes.py","dd_dispatch.py"))
+    checks += """        subprocess.run(["bash","-ec",'source scripts/reference.sh && /usr/bin/python3 -B "$@"',
+                        "gate",os.environ["DD_STOCK_TEST"],stage/"probe.elf"],cwd=work,
+                       env=dict(os.environ,PYTHONPATH=str(dd.ROOT/"integration")),check=True,timeout=100)
+"""
     gate.write_text(text[:end]+checks+text[end:])
 
 

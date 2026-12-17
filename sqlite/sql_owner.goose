@@ -2,6 +2,8 @@
 // and its snapshot through DONE, finish or transaction end. Never recycle public IDs.
 namespace ddsql;
 import std;
+import binary;
+import sqlite.live_write;
 import sqlite.live_recover;
 import sqlite.live_bootstrap;
 import sqlite.linux_store;
@@ -412,18 +414,31 @@ fn matches(expected: Revision, floor: i64, version: i64,
         && expected.value == value && expected.encoding == encoding;
 }
 
-fn reconcile(id: i64, key: sqlite::Key, prior: Revision, published: Revision) -> Evidence {
+// A live WAL index can lag a synced commit when a writer dies before
+// publication. Freeze the writer while checking the physical end. Even
+// preallocated space or a torn frame makes attribution unsafe here.
+fn evidence_image(id: i64, image: u8[>..]&) -> bool {
     let i = owner(id);
     if i < 0 || pool[i].stmt != 0 || pool[i].active || pool[i].observer.pending != 0
-        || pool[i].observer.failed || prior.version < 0 || prior.version > prior.floor
-        || prior.floor >= published.version || published.version > published.floor {
-        return Evidence.Unavailable;
-    }
-    var image: u8[>..] = [];
+        || pool[i].observer.failed || pool[i].target != sqlite::Target.None
+        || linux::lock_shared(pool[i].reader.shm,pager_linux::WAL_WRITE,1) != 0 { return false; }
     let rc = pin_image(pool[i],image);
-    if owner(id) != i { return Evidence.Unavailable; }
-    if !pager_linux::release_pin(pool[i].reader) { close(id); return Evidence.Unavailable; }
-    if rc != 0 { return Evidence.Unavailable; }
+    if owner(id) != i { return false; }
+    let mx: i64 = binary::u32le(pool[i].reader.header[..],16);
+    let exact = rc == 0 && (if mx == 0 { pager_linux::empty_extent(pool[i].reader) }
+        else { pager_linux::exact_length(pool[i].reader,mx) });
+    let released = pager_linux::release_pin(pool[i].reader);
+    if linux::unlock(pool[i].reader.shm,pager_linux::WAL_WRITE,1) != 0 || !released {
+        close(id);
+        return false;
+    }
+    return exact;
+}
+
+fn reconcile(id: i64, key: sqlite::Key, prior: Revision, published: Revision) -> Evidence {
+    var image: u8[>..] = [];
+    if prior.version < 0 || prior.version > prior.floor || prior.floor >= published.version
+        || published.version > published.floor || !evidence_image(id,image) { return Evidence.Unavailable; }
     let db,err = sqlite::parse_header(image[..],true);
     if err.len != 0 || !sqlite::shard_layout(db) { return Evidence.Unavailable; }
     let floor = sqlite::persisted_floor(db);
@@ -436,6 +451,43 @@ fn reconcile(id: i64, key: sqlite::Key, prior: Revision, published: Revision) ->
     if matches(prior,floor,version,value[..],encoding[..]) { return Evidence.Prior; }
     if matches(published,floor,version,value[..],encoding[..]) { return Evidence.Published; }
     return Evidence.Diverged;
+}
+
+// Only consecutive, newly allocated revisions for a known group of
+// idempotent commands can be reconciled this way. Unrelated traffic,
+// missing keys or different results never authorize replay.
+struct SavedCommand {
+    entity: sqlite::Key,
+    token: const u8[:],
+    result: const u8[:],
+}
+
+fn reconcile_group(id: i64, before: i64, commands: const SavedCommand[:]) -> Evidence {
+    var image: u8[>..] = [];
+    if commands.len < 1 || commands.len > 8 || before < 0 || before > 9223372036854775807-commands.len
+        || !evidence_image(id,image) { return Evidence.Unavailable; }
+    let db,err = sqlite::parse_header(image[..],true);
+    if err.len != 0 || !sqlite::shard_layout(db) { return Evidence.Unavailable; }
+    let floor = sqlite::persisted_floor(db);
+    if floor < 0 { return Evidence.Unavailable; }
+    if floor != before && floor != before+commands.len { return Evidence.Diverged; }
+    for cmd,i in commands {
+        if cmd.token.len == 0 { return Evidence.Unavailable; }
+        for other in commands[..i] {
+            if other.token == cmd.token && other.entity.worker == cmd.entity.worker
+                && other.entity.binding == cmd.entity.binding && other.entity.key == cmd.entity.key {
+                return Evidence.Unavailable;
+            }
+        }
+        var row = sqlite::Row {};
+        let found = sqlite::memory_lookup(db,9,cmd.entity,cmd.token,row);
+        if found < 0 { return Evidence.Unavailable; }
+        if floor == before {
+            if found != 0 { return Evidence.Diverged; }
+        } else if found != 1 || row.values[5].integer != before+i+1
+            || sqlite::bytes(row,row.values[4]) != cmd.result { return Evidence.Diverged; }
+    }
+    return if floor == before { Evidence.Prior } else { Evidence.Published };
 }
 
 fn read(c: Connection&) -> i64 {

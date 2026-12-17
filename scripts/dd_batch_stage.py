@@ -1,5 +1,7 @@
-"""Select DD's four SQL workers and scheduler batching on disposable shard zero."""
+"""Select DD's four SQL workers and scheduler batching in a private staging directory."""
 from pathlib import Path
+import subprocess
+import sys
 from dd_observer import section,definition
 
 
@@ -7,19 +9,23 @@ def dispatch(source,src):
     storage = (src/"dd_storage.goose").read_text()
     scheduler = (src/"dd_scheduler.goose").read_text()
     conn = (src/"dd_conn.goose").read_text()
-    queue = section(storage,"struct SqlJob {","// Only adjacent commits")
+    queue = groups(storage,scheduler,src)
     worker = definition(storage,"thread_fn sql_worker(")
     # A queue contains a one-based logical shard number. No database,
     # statement, observer or lane object is inherited by the four workers.
     worker = worker.replace("let job = qget","var job = qget")
     body = section(worker,"        if job.memory {","        } else if !job.write")
-    worker = worker.replace(body,'''        assert(job.db >= 1 && job.db <= 4 && job.group_count == 0);
+    worker = worker.replace(body,'''        let grouped = job.group_count > 1;
+        assert((grouped && job.db == 13 && job.write && !job.memory)
+            || (!grouped && job.db >= 1 && job.db <= 4 && job.group_count == 0));
         ddsql::allow_writes = job.write;
         let files = ["shard-00.db","shard-01.db","shard-02.db","shard-03.db"];
-        job.db = dd_db_open(files[job.db-1]);
+        job.db = dd_db_open(if grouped { "shard-12.db" } else { files[job.db-1] });
         ddsql::allow_writes = false;
         assert(job.db > 0);
-        if job.memory {
+        if grouped {
+            ok = run_group(job,memory,rows);
+        } else if job.memory {
             assert(!job.write && job.expected < 0);
             let data = job.batch[job.name_len..];
             assert(data[job.key_end] == 'p');
@@ -35,7 +41,8 @@ def dispatch(source,src):
     worker = worker.replace("        if !ok { rows.clear(); }",'''        // A failed commit that retired the owner has an unknown outcome.
         // Fail the pool before publishing an ordinary rollback.
         if !ok { assert(ddsql::owner(job.db) >= 0); rows.clear(); }
-        if job.write && ok { barrier(-job.token); }
+        if grouped && ok { control("published"); }
+        else if job.write && ok { barrier(-job.token); }
         dd_db_close(job.db);''')
     queue += worker + storage[storage.index("var db_threads:"):]
     # Preserve DD's next_waiter ordering, position assignment, adjacent-key
@@ -51,7 +58,8 @@ def dispatch(source,src):
     marker = "    if argv.len == 2 { exercise_lanes"
     if source.count(marker)!=1:
         raise ValueError("review registered entry")
-    source = source.replace(marker,'''    if argv.len == 3 && argv[1] == "pool" { pool_test(fd,argv[2]); return; }
+    source = source.replace(marker,'''    if argv.len == 3 && argv[1] == "mutate" { mutation_test(fd,argv[2]); return; }
+    if argv.len == 3 && argv[1] == "pool" { pool_test(fd,argv[2]); return; }
 '''+marker)
     return "\n".join([source,queue,definition(storage,"fn memory_point("),
         section(conn,"const CONN_HTTP:","fn pool_add_conn("),
@@ -62,3 +70,27 @@ def dispatch(source,src):
     var slot = next_waiter(shard);
     assert(slot >= 0 && g_fetch.jobs[slot].op == 2);""",kv,"    return rc == 0;\n}",
         (Path(__file__).resolve().parents[1]/"tests/dd/dispatch.goose").read_text()])
+
+
+def groups(storage,scheduler,src):
+    # Share the pinned commit decoder, per-command savepoints, command
+    # fixture and row mutations with the stock/rollback differential.
+    tests = Path(__file__).resolve().parents[1]/"tests/dd"
+    selected = subprocess.check_output([sys.executable,"-B",tests/"group_source.py",
+                                        src/"dd_storage.goose"],text=True)
+    adapter = (tests/"candidate.goose").read_text()
+    trace = definition((tests/"group_trace.goose").read_text(),"fn fill_group(")
+    trace = trace.replace("add_command(job,", "queue_command(job,")
+    batch = definition(scheduler,"fn start_batch(")
+    admission = section(batch,"        if pending_commit(slot)", "        } else {")
+    admission = admission.replace("let owner = g_rt.workers[part.worker];","assert(part.worker == 0);")
+    admission = admission.replace("g_rt.str_buf[owner.name_off..owner.name_off + owner.name_len]",'"w"')
+    return "\n".join([selected, definition(storage,"root struct DdStorage {"),
+        definition(storage,"fn now_unix_ms("), definition(adapter,"fn stage_nodes("),
+        definition(adapter,"fn group_nodes("), definition(scheduler,"fn pending_commit("),trace,
+        """fn assemble(shard: i64,request: SqlJob&) {
+    let slot = next_waiter(shard);
+    assert(slot >= 0);
+    g_fetch.jobs[slot].state = FETCH_IO;
+""",admission,"    } else { abort(\"requires adjacent commits\"); }\n}",
+        (tests/"mutations.goose").read_text()])
