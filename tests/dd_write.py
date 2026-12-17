@@ -108,6 +108,15 @@ class Bound(Fixture):
 
 
 class TestBound(Bound):
+    def test_reconcile(self):
+        for expected in (b"diverged", b"prior", b"published", b"diverged"):
+            before = raw(self.wal)
+            self.run_write(expected+b"\n","evidence")
+            self.assertEqual(raw(self.wal),before)
+            self.compare()
+            apply(self.db)
+            apply(self.stock)
+
     def test_grouped(self):
         before = raw(self.wal)
         self.run_write(b"","grouped")

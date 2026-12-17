@@ -273,12 +273,18 @@ The private [registered diagnostic](#registered-native-dd-storage) stages [DD's 
 | normal | Persist one coalesced value `last` at revision 102. Advance the observer once. Return the Memory point at version 91 and require SCRIPTW_RELEASE_READ before restoring pins and verifying the guest's HTTP body. |
 | rollback | Reject malformed trailing input after the upsert. Roll back the revision floor and value to 100 and `previous`. Keep the observer unchanged. |
 | cancel | Cancel the dispatched Memory read. Drain its result, discard the callback and restore the pin exactly once. Preserve the KV commit. |
-| lost | Kill the worker inside the write transaction. Retire the owner with an unknown outcome. Recover revision 100. |
-| lost-after | Kill the worker after commit and before completion. Retire identically. Recover revision 102 without replay. |
+| lost | Kill the worker inside the write transaction. Require host failure without a completion. Recover revision 100. |
+| lost-after | Kill the worker after commit and before completion. Require the same host failure. Recover revision 102 without replay. |
 
-For both loss schedules the harness identifies the owning child, signals it by pidfd and tells the supervisor about the loss. Require a failed join and reap remaining children. For every schedule compare a cold DB plus WAL copy without SHM against stock, run a fresh native four-worker KV read before checkpoint, then stock TRUNCATE, reopen and integrity checks on all four files. Memory bytes and other shards must remain unchanged.
+For both loss schedules launch the **same** native mode as normal. Only the worker waits for the test barrier input. The harness signals its pidfd after checking child and ELF identity and leaves stdin open. The supervisor waits on the real completion descriptor. A 25 ms poll interval plus a 1 ms timed queue wait lets the Linux host check its children even when there is no completion. A healthy worker held for 120 ms must survive. Require host failure within four seconds after SIGKILL, no delivery and zero remaining children before cleanup. Inject late success and rejection tokens from the previous write on the real queue during a Memory read. Neither can release its registration or contaminate its result.
 
-Next exercise autonomous loss detection and reconciliation before replay, then grouped Memory mutations with cancellation, idempotency and outbox effects through the same dispatcher. The controlled schedule gives no coverage for arbitrary bindings, full HTTP dispatch, production supervision, general SQL, unrestricted WAL reset or device power loss. Keep Gate B blocked.
+### Reconciliation on restart
+
+After every schedule compare the database and WAL without SHM against stock. The harness launches a fresh process with the original prior and intended revisions, never the outcome. [The owner](sqlite/sql_owner.goose) checks one coalesced KV key, row version, exact bytes, encoding and shard floor under one reader mark. Require a stable observer across reconciliation and the four-worker guest lookup. After a post-commit kill independently change bytes, row version, encoding and floor in stock SQLite. Each mismatch must yield only `diverged` and leave the WAL byte-identical. Require stock TRUNCATE, reopen and integrity checks on all four files. Memory bytes and other shards must remain unchanged.
+
+Default `dd-write` requires TestBound.test_reconcile in both profiles. Check missing, prior, published and superseded revisions with embedded NUL bytes, stale handles, pending writes and an outstanding statement. Refuse invalid evidence. A match identifies the current state only. It cannot attribute a write to a particular caller. Do not replay or acknowledge the original write on that basis.
+
+The host retires the entire generation on detected child failure. The harness controls process restart. Per-worker replacement, durable intent ownership, hung-worker policy, arbitrary bindings, full HTTP dispatch, general SQL, unrestricted WAL reset and device power loss are unverified. Keep Gate B blocked. Next exercise grouped Memory mutations with selective cancellation, idempotency and outbox effects through this dispatcher.
 
 ### Stock DD loopback restart
 

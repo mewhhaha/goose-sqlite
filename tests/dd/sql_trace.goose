@@ -5,6 +5,7 @@ import os;
 import sqlite.sql_abi;
 import sqlite.sql_owner;
 import sqlite.lane;
+import sqlite.kv;
 import sqlite.sql_checkpoint;
 import linux.wakeup;
 import linux.poll;
@@ -356,6 +357,7 @@ fn write_batch(path: const u8[:], mode: const u8[:]) {
     var batch: u8[>..] = [];
     var rows: u8[>..] = [];
     if mode == "inbox" { inbox_trace(db,path); return; }
+    if mode == "evidence" { inspect_revision(db); return; }
     if mode == "grouped" { grouped_inbox(db); return; }
     if mode == "stale" { stale_batch(batch,7); }
     else if mode == "raw" {
@@ -640,4 +642,27 @@ fn grouped_inbox(db: i64) {
     assert(sql_memory_try_pin(db) == 1 && sql_memory_unpin(db) == 0);
     assert(lanes::detach(box));
     dd_db_close(db);
+}
+
+fn inspect_revision(db: i64) {
+    let prior = ddsql::Revision { 12,12,"last\0","text" };
+    let next = ddsql::Revision { 17,17,"last\0","text" };
+    let key = sqlite::Key { "w","b","73" };
+    let obs = sql_observer(db);
+    let before = sql_version(obs);
+    assert(before > 0);
+    sql_pending_write(db,1);
+    assert(ddsql::reconcile(db,key,prior,next) == ddsql::Evidence.Unavailable);
+    sql_pending_write(db,-1);
+    let stmt = sql_prepare(db,FLOOR);
+    assert(stmt > 0 && ddsql::reconcile(db,key,prior,next) == ddsql::Evidence.Unavailable);
+    sql_finish(stmt);
+    assert(ddsql::reconcile(db,key,next,prior) == ddsql::Evidence.Unavailable);
+    let seen = ddsql::reconcile(db,key,prior,next);
+    if seen == ddsql::Evidence.Prior { print("prior"); }
+    else if seen == ddsql::Evidence.Published { print("published"); }
+    else { assert(seen == ddsql::Evidence.Diverged); print("diverged"); }
+    assert(sql_version(obs) == before);
+    dd_db_close(db);
+    assert(ddsql::reconcile(db,key,prior,next) == ddsql::Evidence.Unavailable);
 }

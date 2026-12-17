@@ -86,6 +86,11 @@ fn prepare_batch(tx: ChangeSet&, batch: Batch, reserved: i64&) -> const u8[:] {
 
 // The mutable shard gate bounds this scan to 24 table leaves.
 fn get_kv(db: Database, key: Key, value: u8[>..]&, encoding: u8[>..]&) -> i64 {
+    var version = 0;
+    return read_kv(db,key,value,encoding,version);
+}
+
+fn read_kv(db: Database, key: Key, value: u8[>..]&, encoding: u8[>..]&, version: i64&) -> i64 {
     if !shard_layout(db) { return -1; }
     var cur = Cursor { db: db, .. };
     var row = Row {};
@@ -101,6 +106,7 @@ fn get_kv(db: Database, key: Key, value: u8[>..]&, encoding: u8[>..]&) -> i64 {
         if bytes(row, v[0]) == key.worker && bytes(row, v[1]) == key.binding
             && bytes(row, v[2]) == key.key {
             if v[5].integer != 0 { return 0; }
+            version = v[6].integer;
             value.append(bytes(row, v[3]));
             encoding.append(bytes(row, v[4]));
             return 1;

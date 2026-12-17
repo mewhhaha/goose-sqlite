@@ -1,16 +1,22 @@
 // All gates here use isolated, existing state/shard-00.db contents.
 // Barriers pause the actual sql_worker after SQL, before its completion.
 import guest.notify;
+import sqlite.kv;
 import guest.dd_crypto;
 
 struct Paused { token: i64 }
 struct Proceed { token: i64 }
 
-fn barrier(token: i64) {
+fn barrier(token: i64, write: bool = true) {
     assert(qput(Paused { token }));
     dd_notify();
     let ack = qget<Proceed>();
     assert(ack.token == token);
+    // The worker alone owns the test barrier. The supervisor remains in
+    // its ordinary result wait and never receives a death notification.
+    if !write { return; }
+    if token > 0 { control("writing"); }
+    else { control("published"); }
 }
 
 fn waiting(fd: i64,token: i64) {
@@ -18,13 +24,21 @@ fn waiting(fd: i64,token: i64) {
         assert(tcp::completion_fd() == fd);
         let held,ok = qpoll<Paused>();
         if ok { assert(held.token == token); return; }
-        assert(linux::wait_one(fd,linux::READ,10000) == linux::READ);
+        await_worker(fd);
     }
 }
 
 fn collect(fd: i64,token: i64,rows: u8[>..]&,memory: MemoryResult&) -> i64 {
     assert(qput(Proceed { token }));
-    return completed(fd,rows,memory);
+    // A previous job can still have a delayed delivery. Only accept a
+    // receipt for this shard's single running token, success or failure.
+    loop {
+        let done = completed(fd,rows,memory);
+        if done == token || done == -2-token { return done; }
+        assert((done >= 0 && done < token) || (done <= -2 && done > -2-token));
+        rows.clear();
+        memory = MemoryResult {};
+    }
 }
 
 fn parked(fd: i64,lane: i64,key: i64,wire: const u8[:]) -> ScriptResult {
@@ -73,7 +87,7 @@ fn pool_test(fd: i64,mode: const u8[:]) {
         assert(entered.token >= 1000 && entered.token < 1004 && !seen[entered.token-1000]);
         seen[entered.token-1000] = true;
     }
-    assert(!control("parallel"));
+    control("parallel");
     for _ in 4 { assert(qput(Proceed { 0 })); }
     var rows: u8[>..] = [];
     var memory = MemoryResult {};
@@ -101,25 +115,17 @@ fn pool_test(fd: i64,mode: const u8[:]) {
     assert(dispatch_writes(0,a.serial,100,failed));
     assert(g_fetch.jobs[1].position == 0 && g_fetch.jobs[0].position == 1);
     waiting(fd,a.serial);
-    let lost = mode == "lost" || mode == "lost-after";
-    if control("writing") {
-        abandon_pool(box,group[..],observer);
-        return;
-    }
     // One client disconnects. Both revisions remain part of this batch.
     assert(lanes::cancel(box,a) == lanes::Cancel.Draining && sql_version(observer) < 0);
     assert(qput(Proceed { a.serial }));
     if !failed {
         waiting(fd,-a.serial);
         assert(sql_version(observer) < 0);
-        if control("published") {
-            abandon_pool(box,group[..],observer);
-            return;
-        }
         assert(qput(Proceed { -a.serial }));
     }
-    assert(!lost);
+
     let done = completed(fd,rows,memory);
+    assert(sql_version(observer) < 0);
     assert(done == (if failed { -2-a.serial } else { a.serial }));
     if failed { assert(rows.len == 0); } else { assert(floor_value(rows[..]) == 102); }
     var replies = [lanes::Delivery.Stale;2];
@@ -142,8 +148,11 @@ fn pool_test(fd: i64,mode: const u8[:]) {
     waiting(fd,m.serial);
     assert(sql_memory_try_pin(db) == 0);
     let stop = mode == "cancel";
-    assert(!control("point"));
+    control("point");
     if stop { assert(lanes::cancel(box,m) == lanes::Cancel.Draining); }
+    // Late success and rejection on the real queue after a new claim.
+    assert(qput(SqlDone { a.serial,MemoryResult { expected: 444, .. },[65] }));
+    assert(qput(SqlDone { -2-a.serial,MemoryResult { expected: 555, .. },[66] }));
     assert(sql_memory_try_pin(db) == 0 && collect(fd,m.serial,rows,memory) == m.serial);
     assert(memory.expected == 91 && rows[..] == "\"memory\"");
     if !stop {
@@ -173,23 +182,26 @@ fn pool_test(fd: i64,mode: const u8[:]) {
     print("joined");
 }
 
-fn control(stage: const u8[:]) -> bool {
+fn control(stage: const u8[:]) {
     print(stage);
     var line: u8[>..] = [];
-    assert(read_line(line));
-    assert(line[..] == "go" || line[..] == "lost");
-    return line[..] == "lost";
+    assert(read_line(line) && line[..] == "go");
 }
 
-fn abandon_pool(box: lanes::Inbox&, group: const lanes::Stamp[:], obs: i64) {
-    var replies = [lanes::Delivery.Stale;2];
-    assert(lanes::finish_batch(box,group,false,replies[..]));
-    assert(replies[0] == lanes::Delivery.Uncertain && replies[1] == lanes::Delivery.Uncertain);
-    assert(sql_version(obs) < 0 && lanes::detach(box));
-    print("uncertain");
-    script_shutdown();
-    db_drain_workers();
-    abort("lost worker unexpectedly joined");
+// Wtime checks worker exit status only on a timed queue wait. Keep the
+// completion descriptor as the fast path. A timeout is never a death.
+// Nobody sends this private type. A failed child retires the whole host.
+struct HealthTick { unused: i64 }
+var checked_at: i64 = 0;
+fn await_worker(fd: i64) {
+    let rc = linux::wait_one(fd,linux::READ,25);
+    assert(rc == 0 || rc == linux::READ);
+    let now = clock_ns();
+    if rc == 0 || now-checked_at >= 25000000 {
+        checked_at = now;
+        let _,got = qget<HealthTick>(1);
+        assert(!got);
+    }
 }
 
 fn completed(fd: i64,rows: u8[>..]&,memory: MemoryResult&) -> i64 {
@@ -198,7 +210,7 @@ fn completed(fd: i64,rows: u8[>..]&,memory: MemoryResult&) -> i64 {
         assert(tcp::completion_fd() == fd);
         let done = dd_db_poll(rows,memory);
         if done != -1 { return done; }
-        assert(linux::wait_one(fd,linux::READ,10000) == linux::READ);
+        await_worker(fd);
     }
 }
 
@@ -207,7 +219,7 @@ fn take_result(fd: i64,lane: i64) -> ScriptResult {
         assert(tcp::completion_fd() == fd);
         let msg,ok = qpoll<ScriptResult>();
         if ok { assert(msg.lane == lane); return msg; }
-        assert(linux::wait_one(fd,linux::READ,10000) == linux::READ);
+        await_worker(fd);
     }
 }
 
@@ -228,6 +240,24 @@ fn restart_pool(fd: i64,bindings: const u8[:]) {
     assert(scriptw_request(req,"GET","https://fixture.example.com/",wire));
     assert(ddsql::pool.len == 0);
     start_sql_workers();
+    let db = dd_db_open("shard-00.db");
+    let observer = sql_observer(db);
+    let before = sql_version(observer);
+    assert(before > 0);
+    let key = sqlite::Key { "fixture","KV","hello" };
+    let prior = ddsql::Revision { 100,100,"previous","text" };
+    let published = ddsql::Revision { 102,102,"last","text" };
+    let evidence = ddsql::reconcile(db,key,prior,published);
+    if evidence == ddsql::Evidence.Diverged {
+        print("diverged");
+        dd_db_close(db);
+        db_drain_workers();
+        script_shutdown();
+        assert(completion::shutdown() == 0);
+        return;
+    }
+    assert(evidence == ddsql::Evidence.Prior || evidence == ddsql::Evidence.Published);
+    let expected = if evidence == ddsql::Evidence.Prior { prior } else { published };
     assert(dd_scriptw_submit(0,3,wire,0,executor::deadline(30000),true,StorageToken {}) == 0);
     let query = incoming(fd,0);
     assert(query.op == 1 && query.first == 2 && query.second == 5 && query.data[..] == "KVhello");
@@ -245,8 +275,12 @@ fn restart_pool(fd: i64,bindings: const u8[:]) {
     var result = SqlResult {};
     var off: i64 = 0;
     assert(sql_batch_next(rows[..],off,result) && result.row_count == 1);
-    print(sql_cell_i64(result,0,0));
+    assert(sql_cell_i64(result,0,0) == expected.floor);
     assert(sql_batch_next(rows[..],off,result) && result.row_count == 1 && off == rows.len);
+    assert(sql_cell_bytes(result,0,0) == expected.value && sql_version(observer) == before);
+    dd_db_close(db);
+    assert(ddsql::reconcile(db,key,prior,published) == ddsql::Evidence.Unavailable);
+    print(expected.floor);
     assert(dd_scriptw_submit(0,0,sql_cell_bytes(result,0,0),0,executor::deadline(10000),true,StorageToken {}) == 0);
     let response = incoming(fd,0);
     var status: i64 = 0;

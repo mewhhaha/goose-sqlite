@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import time
 import sqlite3
 import subprocess
 import sys
@@ -33,15 +34,17 @@ def owners(process,path):
 
 def kill_worker(process,path,elf):
     pid, = owners(process,path)
+    pids = children(process)
     fd = os.pidfd_open(pid)
     try:
         assert os.path.samefile(f"/proc/{pid}/exe",elf) and pid in children(process)
         signal.pidfd_send_signal(fd,signal.SIGKILL)
     finally:
         os.close(fd)
-    process.stdin.write(b"lost\n")
-    expect(process,b"uncertain")
-    out,err = process.communicate(timeout=10)
+    # Leave stdin open. Only the real PID exit can break the idle wait.
+    process.wait(timeout=4)
+    assert not any(Path(f"/proc/{child}").exists() for child in pids)
+    out,err = process.communicate(timeout=2)
     assert (process.returncode,out,err)==(1,b"",b"Host: host failure\n"),(process.returncode,out,err)
 
 
@@ -63,14 +66,26 @@ def fixture(stack,root,src):
     return paths,primary
 
 
+def restart(elf,root,reply):
+    with ev.adopt_orphans(), subprocess.Popen([elf,"--allow-files",".","--","pool","restart"],cwd=root,
+            env={},start_new_session=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as fresh:
+        try:
+            out,err = fresh.communicate(timeout=20)
+            assert (fresh.returncode,out,err)==(0,reply,b""),(fresh.returncode,out,err)
+        finally:
+            reaped = ev.drain_group(fresh)
+    assert reaped==0
+
+
 def check(elf,src,root,mode):
     old = [(100,100,b"previous")]
     new = [(102,102,b"last")]
+    schedule = "normal" if mode.startswith("lost") else mode
     expected = old if mode in ("rollback","lost") else new
     with ExitStack() as stack:
         paths,db = fixture(stack,root,src)
         path = paths[0]
-        with ev.adopt_orphans(), subprocess.Popen([elf,"--allow-files",".","--","pool",mode],cwd=root,
+        with ev.adopt_orphans(), subprocess.Popen([elf,"--allow-files",".","--","pool",schedule],cwd=root,
                 env={},start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,bufsize=0) as p:
             try:
@@ -82,6 +97,9 @@ def check(elf,src,root,mode):
                 assert snapshot(db)==old
                 p.stdin.write(b"go\n")
                 expect(p,b"writing")
+                # At least three idle health checks with a live worker.
+                time.sleep(0.12)
+                assert p.poll() is None and len(children(p))==5
                 with closing(sqlite3.connect(path,timeout=0)) as other:
                     try:
                         other.execute("BEGIN IMMEDIATE")
@@ -109,8 +127,7 @@ def check(elf,src,root,mode):
                         assert (p.returncode,out,err)==(0,b"joined\n",b""),(p.returncode,out,err)
             finally:
                 joined = ev.drain_group(p)
-        if not mode.startswith("lost"):
-            assert joined==0
+        assert joined==0
         db.execute("COMMIT")
         assert snapshot(db)==expected
         assert db.execute("SELECT value,version FROM memory_state").fetchall()==[(b'"memory"',91)]
@@ -120,14 +137,22 @@ def check(elf,src,root,mode):
         with closing(sqlite3.connect(cold)) as copy:
             assert snapshot(copy)==expected
             assert copy.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
-        with ev.adopt_orphans(), subprocess.Popen([elf,"--allow-files",".","--","pool","restart"],cwd=root,
-                env={},start_new_session=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as fresh:
-            try:
-                out,err = fresh.communicate(timeout=20)
-                assert (fresh.returncode,out,err)==(0,str(expected[0][0]).encode()+b"\n"+expected[0][2]+b"\n",b""),(fresh.returncode,out,err)
-            finally:
-                reaped = ev.drain_group(fresh)
-        assert reaped==0 and snapshot(db)==expected
+        restart(elf,root,str(expected[0][0]).encode()+b"\n"+expected[0][2]+b"\n")
+        assert snapshot(db)==expected
+        if mode=="lost-after":
+            # Matching bytes alone or a matching floor alone cannot
+            # attribute an uncertain commit after another stock writer.
+            for sql in ("UPDATE worker_kv SET value=X'4142'",
+                        "UPDATE worker_kv SET value=X'6c617374',version=101",
+                        "UPDATE worker_kv SET version=102, encoding='binary'",
+                        "UPDATE worker_kv SET encoding='text'"):
+                db.execute(sql)
+                if "encoding='text'" in sql:
+                    db.execute("UPDATE state_floor SET version=103")
+                before = (snapshot(db),path.with_name(path.name+"-wal").read_bytes())
+                restart(elf,root,b"diverged\n")
+                assert before == (snapshot(db),path.with_name(path.name+"-wal").read_bytes())
+            expected = [(103,102,b"last")]
         assert db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()==(0,0,0)
     for i,path in enumerate(paths):
         with closing(sqlite3.connect(path)) as reopened:

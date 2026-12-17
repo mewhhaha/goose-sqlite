@@ -25,7 +25,7 @@ def dispatch(source,src):
             assert(data[job.key_end] == 'p');
             ok = memory_point(job.db,true,job.batch[..job.name_len],data[..job.binding_len],
                 data[job.binding_len..job.key_end],data[job.key_end+1..],memory.expected,rows);
-            barrier(job.token);
+            barrier(job.token,false);
 ''')
     group = "            if job.group_count > 1 { ok = apply_memory_group(job,memory,rows); }\n            else { ok = db_batch(job.db, job.write, job.batch[..], rows); }"
     if worker.count(group)!=1:

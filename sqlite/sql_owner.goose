@@ -369,9 +369,8 @@ fn maximum(p: Plan) -> bool {
     return p == Plan.MaxKv || p == Plan.MaxMemory || p == Plan.MaxMeta;
 }
 
-fn read(c: Connection&) -> i64 {
+fn pin_image(c: Connection&,image: u8[>..]&) -> i64 {
     var wait = pager_linux::BusyWait {};
-    var image: u8[>..] = [];
     var log: u8[>..] = [];
     loop {
         let pin = statement_pin(c);
@@ -393,6 +392,56 @@ fn read(c: Connection&) -> i64 {
         }
         if !pager_linux::busy_delay(wait) { return -2; }
     }
+    return 0;
+}
+
+// Compare one surviving key and its revision against the same committed
+// floor. A match describes visible bytes only. It cannot establish which
+// writer produced them or authorize a retry after losing a completion.
+enum Evidence { Unavailable, Prior, Published, Diverged }
+struct Revision {
+    floor: i64,
+    version: i64,
+    value: const u8[:],
+    encoding: const u8[:],
+}
+
+fn matches(expected: Revision, floor: i64, version: i64,
+           value: const u8[:], encoding: const u8[:]) -> bool {
+    return expected.floor == floor && expected.version == version
+        && expected.value == value && expected.encoding == encoding;
+}
+
+fn reconcile(id: i64, key: sqlite::Key, prior: Revision, published: Revision) -> Evidence {
+    let i = owner(id);
+    if i < 0 || pool[i].stmt != 0 || pool[i].active || pool[i].observer.pending != 0
+        || pool[i].observer.failed || prior.version < 0 || prior.version > prior.floor
+        || prior.floor >= published.version || published.version > published.floor {
+        return Evidence.Unavailable;
+    }
+    var image: u8[>..] = [];
+    let rc = pin_image(pool[i],image);
+    if owner(id) != i { return Evidence.Unavailable; }
+    if !pager_linux::release_pin(pool[i].reader) { close(id); return Evidence.Unavailable; }
+    if rc != 0 { return Evidence.Unavailable; }
+    let db,err = sqlite::parse_header(image[..],true);
+    if err.len != 0 || !sqlite::shard_layout(db) { return Evidence.Unavailable; }
+    let floor = sqlite::persisted_floor(db);
+    var version = 0;
+    var value: u8[>..] = [];
+    var encoding: u8[>..] = [];
+    let hit = sqlite::read_kv(db,key,value,encoding,version);
+    if floor < 0 || hit < 0 || version > floor || version < 0 { return Evidence.Unavailable; }
+    if hit == 0 { return Evidence.Diverged; }
+    if matches(prior,floor,version,value[..],encoding[..]) { return Evidence.Prior; }
+    if matches(published,floor,version,value[..],encoding[..]) { return Evidence.Published; }
+    return Evidence.Diverged;
+}
+
+fn read(c: Connection&) -> i64 {
+    var image: u8[>..] = [];
+    let rc = pin_image(c,image);
+    if rc != 0 { return rc; }
     let db, err = sqlite::parse_header(image[..],true,c.target != sqlite::Target.None);
     if err.len != 0 { return -1; }
     if c.target != sqlite::Target.None {
