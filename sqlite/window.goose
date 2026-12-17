@@ -157,16 +157,20 @@ fn pinned_page(w: Window&, n: i64) -> const u8[:] {
     return data;
 }
 
-// Validate the complete pinned WAL prefix in bounded batches. Keep only
-// frame numbers, the compact stock wal-index and final checksum state.
+struct ByteChecksum {}
+fn checksum_page(reader: ByteChecksum&, sum: sqlite::WalSum&, data: const u8[:]) {
+    sqlite::accumulate(sum,data);
+}
+
 fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
     var region = linux::Region {};
-    return scan_pages(w,mx,expected,region,0);
+    var reader = ByteChecksum {};
+    return scan_pages(w,mx,expected,region,0,reader);
 }
 
 // Only the immutable committed prefix under a held nonzero mark and
 // checkpoint guard qualifies. Never map the partial physical last page.
-fn read_query(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&) -> bool {
+fn read_query<S>(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&, reader: S&) -> bool {
     let mx: i64 = binary::u32le(r.header[..],16);
     if !r.pinned || r.slot < 1 || r.slot > 4 || mx < 8 || mx > sqlite::LIVE_FRAMES {
         return checked_window(w,r,kind,proof);
@@ -176,11 +180,13 @@ fn read_query(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: Cata
     let size = min(1048576,((32+mx*sqlite::FRAME_SIZE)/4096-1)*4096);
     var region = linux::Region {};
     if linux::map_shared(w.wal,4096,size,false,region) != 0 { return checked_window(w,r,kind,proof); }
-    let ok = scan_pages(w,mx,r.header[..],region,size);
+    let ok = scan_pages(w,mx,r.header[..],region,size,reader);
     return linux::unmap(region) == 0 && ok && checked_catalog(w,kind,proof);
 }
 
-fn scan_pages(w: Window&, mx: i64, expected: const u8[:], region: const linux::Region&, mapped: i64) -> bool {
+// Validate the complete pinned WAL prefix in bounded batches. Keep only
+// frame numbers, the compact stock wal-index and final checksum state.
+fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux::Region&, mapped: i64, reader: S&) -> bool {
     if mx < 0 || mx > sqlite::LIVE_FRAMES || w.data.len != 0 { return false; }
     var info = linux::FileStat {};
     if linux::stat(w.db,info) != 0 || info.size < 4096 || info.size > WINDOW_LIMIT*4096 { return false; }
@@ -200,6 +206,10 @@ fn scan_pages(w: Window&, mx: i64, expected: const u8[:], region: const linux::R
         let skip = if w.pages < sqlite::LOCK_PAGE && w.pages+mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
         let limit = min(WINDOW_LIMIT,w.pages+mx+skip);
         w.latest.resize(mx,0);
+        // Consecutive versions probe the same immutable collision chain.
+        // Resume just after its last insertion, never across a region.
+        var last_page = 0;
+        var next_slot = 0;
         var highest = 0;
         var prior = 0;
         while end.frames < mx {
@@ -224,12 +234,16 @@ fn scan_pages(w: Window&, mx: i64, expected: const u8[:], region: const linux::R
                 let pages: i64 = binary::u32be(frame,4);
                 if !sqlite::live_page(n) || n > limit || frame[8..16] != w.head[16..24] { return false; }
                 sqlite::accumulate(sum,frame[..8]);
-                sqlite::accumulate(sum,frame[24..]);
+                reader.checksum_page(sum,frame[24..]);
                 if !sqlite::matches_sum(sum,frame,16) { return false; }
                 end.frames += 1;
                 let addr = sqlite::frame_address(end.frames);
                 let pos = addr.region*SHM_SIZE;
-                if sqlite::index_entry(w.region[pos..pos+SHM_SIZE],addr,n) < 0 { return false; }
+                let slot = if n == last_page && addr.local_frame > 1 { next_slot } else { (n*383)%8192 };
+                let inserted = sqlite::insert_frame(w.region[pos..pos+SHM_SIZE],addr,n,slot);
+                if inserted < 0 { return false; }
+                last_page = n;
+                next_slot = (inserted/2+1)%8192;
                 w.latest[end.frames-1] = n*FRAME_UNIT+end.frames;
                 highest = max(highest,n);
                 if pages != 0 {
@@ -368,13 +382,12 @@ fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
             var pos = off+(if leaf { 0 } else { 4 });
             let size,ok = sqlite::read_varint(data,pos);
             if !ok || size < 1 || size > min(1002,4096-pos) { return -1; }
-            row.payload.clear();
-            row.payload.append(data[pos..pos+size]);
-            if sqlite::decode(row).len != 0 || row.values.len != key.arity+1 { return -1; }
+            let payload = data[pos..pos+size];
+            if sqlite::decode_fields(payload,row.values).len != 0 || row.values.len != key.arity+1 { return -1; }
             for i in key.arity { if row.values[i].kind != sqlite::Kind.Text { return -1; } }
             let id = row.values[key.arity];
             if id.kind != sqlite::Kind.Integer || id.integer < 1 { return -1; }
-            let k = sqlite::pk(row.payload[..],row.values[..],loc.table,id.integer,0);
+            let k = sqlite::pk(payload,row.values[..],loc.table,id.integer,0);
             if sqlite::index_less(k,key) { lo = mid+1; }
             else if sqlite::index_less(key,k) { hi = mid; }
             else {

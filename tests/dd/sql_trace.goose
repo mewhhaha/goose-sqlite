@@ -3,6 +3,7 @@ import os;
 // As in the full server, lower the memory helpers before live Linux
 // imports. The executable gates exercise relocated calls in both directions.
 import sqlite.sql_abi;
+import sqlite.wal;
 import sqlite.sql_owner;
 import sqlite.lane;
 import sqlite.kv;
@@ -315,6 +316,27 @@ fn startup(argv: u8[:][:]) {
     ddsql::allow_storage_init = true;
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
+    if op == "checksum" {
+        var reader = ddsql::WordChecksum {};
+        var page: u8[4096] = [0;4096];
+        for big in [false,true] {
+            var sum = sqlite::WalSum { a: 0xffffffff, b: 0xfffffff1, big: big };
+            for i in 67 {
+                for j in page.len {
+                    page[j] = if i == 0 { 0 } else if i == 1 { 255 }
+                        else if i == 2 { (j*71+3) as! u8 }
+                        else if j%64 == i-3 { (j/64+1) as u8 } else { 0 };
+                }
+                reader.checksum_page(sum,page[..]);
+                print(sum.a);
+                print(sum.b);
+            }
+            reader.checksum_page(sum,page[..24]);
+            print(sum.a);
+            print(sum.b);
+        }
+        return;
+    }
     if op == "raw-guard" {
         let db = ensure_state_shard(g_storage,state_shard_index("worker","binding","entity"));
         let other = ensure_state_shard(g_storage,state_shard_index("worker","binding","other"));

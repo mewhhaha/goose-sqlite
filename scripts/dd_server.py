@@ -28,7 +28,7 @@ def check(wasm, *, completion=False):
         if stream.read(1) != b"\0":
             raise ValueError("unexpected import kind")
         typ = types[link.unsigned(stream)]
-        if name in (b"dd_address",b"dd_copy_in",b"dd_copy_out"):
+        if name in (b"dd_address",b"dd_word_address",b"dd_copy_in",b"dd_copy_out"):
             raise ValueError("memory primitive still imported")
         if completion and namespace == b"env" and name in expected:
             if name in native:

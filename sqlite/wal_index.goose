@@ -34,10 +34,14 @@ fn seal_header(header: u8[:]) {
 }
 
 fn index_entry(buf: u8[:], addr: FrameAddress, page: i64) -> i64 {
-    if buf.len != REGION_BYTES || addr.local_frame < 1 || addr.local_frame > REGION_FRAMES { return -1; }
+    return insert_frame(buf,addr,page,(page*383)%8192);
+}
+
+fn insert_frame(buf: u8[:], addr: FrameAddress, page: i64, start: i64) -> i64 {
+    if start < 0 || start >= 8192 || buf.len != REGION_BYTES || addr.local_frame < 1 || addr.local_frame > REGION_FRAMES { return -1; }
     native32(buf,addr.page_offset,page);
     let frame = addr.local_frame;
-    var slot = (page*383) % 8192;
+    var slot = start;
     for probe in frame {
         let pos = 16384+2*slot;
         if binary::u16le(buf,pos) == 0 {

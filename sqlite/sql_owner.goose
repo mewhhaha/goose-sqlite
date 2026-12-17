@@ -81,8 +81,12 @@ fn owner(id: i64) -> i64 {
     return -1;
 }
 
+// The serialized executor usually binds and drains the last statement
+// prepared. This is only a search hint. Always verify the live token.
+var recent: i64 = 0;
 fn borrower(id: i64) -> i64 {
     if id <= 0 { return -1; }
+    if pool[recent].stmt == id { return recent; }
     for i in pool.len { if pool[i].stmt == id { return i; } }
     return -1;
 }
@@ -342,6 +346,7 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     }
     let token = issue();
     if token < 0 { return -1; }
+    recent = i;
     pool[i].stmt = token;
     pool[i].plan = p;
     pool[i].step = Step.Ready;
@@ -668,7 +673,8 @@ fn read_window(c: Connection&) -> i64 {
                 var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
                 var before: u8[56] = [0;56];
                 let candidate = scoped_reads >= 0 && guarded && pager_linux::wal_stamp(c.reader,before[..]);
-                let status = if pager_linux::read_query(w,c.reader,c.target,c.catalog) { window_query(c,w) } else { -1 };
+                var reader = WordChecksum {};
+                let status = if pager_linux::read_query(w,c.reader,c.target,c.catalog,reader) { window_query(c,w) } else { -1 };
                 if status >= 0 && candidate { pager_linux::remember_prefix(c.prefix,w,c.reader,before[..]); }
                 if guarded && linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
                 return status;

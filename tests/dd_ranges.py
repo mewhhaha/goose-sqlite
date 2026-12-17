@@ -2,7 +2,9 @@
 import base64
 import json
 from pathlib import Path
+import random
 import select
+import struct
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
@@ -313,6 +315,38 @@ class TestRanges(unittest.TestCase):
                     f.write(clean)
             self.assertEqual(self.invoke(*self.point,mode="pair"),self.stock_point(db))
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+
+    def test_checksum(self):
+        expected = []
+        for endian in ("<",">"):
+            a,b = 0xffffffff,0xfffffff1
+            for i in range(68):
+                if i < 67:
+                    page = bytes(0 if i==0 else 255 if i==1 else (j*71+3)%256 if i==2
+                                 else j//64+1 if j%64==i-3 else 0 for j in range(4096))
+                else:
+                    page = page[:24]
+                for x,y in struct.iter_unpack(endian+"II",page):
+                    a = (x+a+b)&0xffffffff
+                    b = (y+b+a)&0xffffffff
+                expected.extend([a,b])
+        result = subprocess.run([*CMD,"disposable-storage","checksum"],cwd=self.root,
+                                env={},capture_output=True,check=True,timeout=20)
+        self.assertEqual(list(map(int,result.stdout.split())),expected)
+        db = self.seed()
+        rng = random.Random(0x377f0682)
+        for size in [3100,1,64,255,2048,3000,17,1024,65,2600,3001]:
+            db.execute("BEGIN")
+            db.execute("UPDATE memory_state SET value=?,version=version+1",(rng.randbytes(size),))
+            db.execute("UPDATE memory_meta SET max_version=max_version+1")
+            db.execute("UPDATE state_floor SET version=version+1")
+            db.commit()
+        self.assertEqual(self.wal.stat().st_size,32+33*4120)
+        self.assertEqual(self.invoke(*self.point),self.stock_point(db))
+        self.interleave(db,lambda: self.edit(db))
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        self.assertEqual(self.invoke(*self.point),self.stock_point(db))
 
     def test_transfer(self):
         db = self.seed()

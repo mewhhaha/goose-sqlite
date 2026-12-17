@@ -4,9 +4,67 @@ import sqlite.sql_owner;
 import sqlite.sql_control;
 import sqlite.sql_checkpoint;
 import std;
+import sqlite.wal;
 extern fn address(data: const u8[:]) -> i64 = "dd_address";
 extern fn copy_in(dst: u8[:], ptr: i64) = "dd_copy_in";
 extern fn copy_out(ptr: i64, src: const u8[:]) = "dd_copy_out";
+
+// Same memory64 address lowering as address(), for a mutable word
+// buffer. WebAssembly memory is little endian. No address outlives copy.
+extern fn word_address(words: u64[:]) -> i64 = "dd_word_address";
+struct WordChecksum { words: u64[512] = [0;512] }
+
+fn checksum_page(reader: WordChecksum&, sum: sqlite::WalSum&, data: const u8[:]) {
+    if sum.big || data.len != reader.words.len*8 {
+        sqlite::accumulate(sum,data);
+        return;
+    }
+    copy_out(word_address(reader.words[..]),data);
+    var a: i64 = sum.a;
+    var b: i64 = sum.b;
+    // Eight pairs at a time. Modulo 2^32 commutes with addition.
+    // Starting below 2^32, each update is at most three times the
+    // preceding maximum, so even 16 updates stay below 2^58.
+    for i in 64 {
+        let k = i*8;
+        let pair0 = reader.words[k];
+        let pair1 = reader.words[k+1];
+        let pair2 = reader.words[k+2];
+        let pair3 = reader.words[k+3];
+        let pair4 = reader.words[k+4];
+        let pair5 = reader.words[k+5];
+        let pair6 = reader.words[k+6];
+        let pair7 = reader.words[k+7];
+        if (pair0|pair1|pair2|pair3|pair4|pair5|pair6|pair7) == 0 {
+            // All sixteen input words were read and are zero. Apply
+            // [[1,1],[1,2]]^8 to the carry from the preceding block.
+            let prior = a;
+            a = 610*a+987*b;
+            b = 987*prior+1597*b;
+        } else {
+            a = a+b+(pair0 as! u32);
+            b = b+a+((pair0 >> 32) as u32);
+            a = a+b+(pair1 as! u32);
+            b = b+a+((pair1 >> 32) as u32);
+            a = a+b+(pair2 as! u32);
+            b = b+a+((pair2 >> 32) as u32);
+            a = a+b+(pair3 as! u32);
+            b = b+a+((pair3 >> 32) as u32);
+            a = a+b+(pair4 as! u32);
+            b = b+a+((pair4 >> 32) as u32);
+            a = a+b+(pair5 as! u32);
+            b = b+a+((pair5 >> 32) as u32);
+            a = a+b+(pair6 as! u32);
+            b = b+a+((pair6 >> 32) as u32);
+            a = a+b+(pair7 as! u32);
+            b = b+a+((pair7 >> 32) as u32);
+        }
+        a = a & 0xffffffff;
+        b = b & 0xffffffff;
+    }
+    sum.a = a as u32;
+    sum.b = b as u32;
+}
 
 export fn owned_sql_open(ptr: i64, n: i64) -> i64 {
     if n < 1 || n > 247 { return -1; }

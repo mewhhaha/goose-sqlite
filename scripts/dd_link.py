@@ -112,7 +112,7 @@ def bind_guest(raw, host):
 
 
 def intrinsics(source, target):
-    # Promote only the three memory primitives. Keep every defined
+    # Promote only the memory primitives. Keep every defined
     # function at its original index, including all exported providers.
     section, sections, types = check(source,{})
     stream = section(2)
@@ -120,6 +120,7 @@ def intrinsics(source, target):
     # memory.copy checks both ranges. No guest address escapes a call.
     operations = {
         "dd_address": ((b"\x7e"*2,b"\x7e"), b"\x20\0"),
+        "dd_word_address": ((b"\x7e"*2,b"\x7e"), b"\x20\0"),
         "dd_copy_in": ((b"\x7e"*3,b""), b"\x20\0\x20\2\x20\1\xfc\x0a\0\0"),
         "dd_copy_out": ((b"\x7e"*3,b""), b"\x20\0\x20\1\x20\2\xfc\x0a\0\0"),
     }

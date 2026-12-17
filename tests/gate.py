@@ -11,7 +11,7 @@ REQUIRED = {
     "dd-raw": ("dd_raw", {"TestRaw": "single group mixed guard interrupted"}),
     "dd-split": ("dd_split", {"TestSplit": "compact window bad_compact bad_window snapshot snapshot_limit rowid_order prefix prefix_binding prefix_limit prefix_revision"}),
     "dd-tree": ("dd_tree", {"TestTree": "rowid index limit kv deep_kv promoted split_cuts merge_cuts floor_cuts growth_io"}),
-    "dd-ranges": ("dd_ranges", {"TestRanges": "reads generation damage bounds busy cancel transfer"}),
+    "dd-ranges": ("dd_ranges", {"TestRanges": "reads generation damage bounds busy cancel transfer checksum"}),
     "dd-window": ("dd_window", {"TestWindow": "cache_read kv_read ceiling siblings floor transition group_transition extent large_kv revision_map revision_dense revision_damage revisions revision_runs writer_prefix writer_growth high_offset space_limit space_refusal interrupt"}),
     "dd-recycle": ("dd_recycle", {"TestRecycle": "cache shard index reject"}),
     "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision overlap readers cancel bounds reuse evictions index collapse capacity deep bad_index interrupted front admission suspended mixed"}),
