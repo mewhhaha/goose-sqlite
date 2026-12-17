@@ -83,15 +83,16 @@ fn decode_fields(data: const u8[:], fields: Value[>..]&) -> const u8[:] {
     var body = header;
     while pos < header {
         if fields.len >= 32767 { return "too many columns"; }
-        let code, complete = read_varint(data[..header], pos);
-        if !complete || code < 0 || code == 10 || code == 11 { return "bad serial type"; }
-        let size = match code {
-            1..5 => code,
-            5 => 6,
-            6, 7 => 8,
-            0, 8, 9 => 0,
-            _ => (code - 12) / 2,
-        };
+        var code: i64 = data[pos];
+        if code < 128 { pos += 1; }
+        else {
+            let wide,complete = read_varint(data[..header],pos);
+            if !complete || wide < 0 { return "bad serial type"; }
+            code = wide;
+        }
+        if code == 10 || code == 11 { return "bad serial type"; }
+        let size = if code >= 12 { (code-12)/2 } else if code <= 4 { code }
+            else if code == 5 { 6 } else if code <= 7 { 8 } else { 0 };
         if size > data.len - body { return "short record body"; }
         var v = Value { start: body, end: body + size, .. };
         if code >= 12 {

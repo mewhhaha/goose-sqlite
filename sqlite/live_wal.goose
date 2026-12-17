@@ -58,7 +58,16 @@ fn end_read(r: WalReader&) -> bool {
 // Only exclusive split recovery requests a raw single copy (0 or 48).
 // Keep acquire loads in this frame. Forwarding the borrowed output
 // slice to another getter traps in standalone direct AOT at -O0.
-fn index_header(region: const linux::Region&, buf: u8[:], single: i64 = -1) -> bool {
+fn index_header(region: const linux::Region&, buf: u8[:], single: i64 = -1, guarded: bool = false) -> bool {
+    // Both WRITE and CKPT are held shared. No stock publisher, recovery
+    // or reset can change the copies. Keep the barrier, both reads and
+    // the complete checksum. Never use a bulk copy for racing headers.
+    if guarded {
+        var second: u8[48] = [0;48];
+        if single != -1 || buf.len != 48 || linux::read_region(region,0,buf) != 0 { return false; }
+        linux::shared_barrier();
+        return linux::read_region(region,48,second[..]) == 0 && buf == second[..] && valid_header(buf);
+    }
     let offset = if single == 48 { 48 } else { 0 };
     for i in 12 {
         let word = linux::load_acquire(region, offset+i*4);
@@ -120,13 +129,13 @@ fn attach_files(r: WalReader&, dir: const linux::Directory&, name: const u8[:], 
 
 enum Pin { Pinned, Busy, Refused }
 
-fn consistent(r: const WalReader&, mx: i64) -> bool {
+fn consistent(r: const WalReader&, mx: i64, guarded: bool = false) -> bool {
     linux::shared_barrier();
     var check: u8[48] = [0; 48];
     let backfill = linux::load_acquire(r.region, 96);
     let attempted = linux::load_acquire(r.region, 128);
     return backfill >= 0 && backfill <= mx && attempted >= 0 && attempted <= mx
-        && index_header(r.region, check[..]) && check[..] == r.header[..];
+        && index_header(r.region,check[..],-1,guarded) && check[..] == r.header[..];
 }
 
 // A writer can replace the sampled header before a reader mark is
@@ -162,19 +171,19 @@ fn publish_mark(r: const WalReader&, retry: bool) -> Pin {
     return if linux::lock_shared(r.shm, WAL_READ+r.slot, 1) == 0 { Pin.Pinned } else { Pin.Refused };
 }
 
-fn confirm_slot(r: const WalReader&) -> bool {
+fn confirm_slot(r: const WalReader&, guarded: bool = false) -> bool {
     linux::shared_barrier();
     let mx = binary::u32le(r.header[..], 16);
-    return linux::load_acquire(r.region, 100+r.slot*4) == mx && consistent(r, mx);
+    return linux::load_acquire(r.region, 100+r.slot*4) == mx && consistent(r,mx,guarded);
 }
 
 // First share a current mark. If permitted, try each reader slot once
 // under EXCLUSIVE. Only actual lock conflicts may advance the search.
 // Slot zero protects database-only readers and must never be assigned.
-fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false, writer: bool = false) -> Pin {
+fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false, writer: bool = false, guarded: bool = false) -> Pin {
     let mx: i64 = binary::u32le(r.header[..], 16);
     if mx > (sqlite::MAX_IMAGE-32) / 4120 { return Pin.Refused; }
-    if !consistent(r, mx) { return changed_header(r,retry); }
+    if !consistent(r,mx,guarded) { return changed_header(r,retry); }
     let backfill = linux::load_acquire(r.region, 96);
     if backfill < 0 { return Pin.Refused; }
     if backfill > mx { return changed_header(r,retry); }
@@ -190,7 +199,7 @@ fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false, writer: bool = f
         r.slot = 0;
         linux::shared_barrier();
         if linux::load_acquire(r.region, 96) != mx || linux::load_acquire(r.region, 100) != 0
-            || linux::load_acquire(r.region, 128) != mx || !consistent(r, mx) { return changed_header(r,retry); }
+            || linux::load_acquire(r.region, 128) != mx || !consistent(r,mx,guarded) { return changed_header(r,retry); }
         return Pin.Pinned;
     }
     var busy = false;
@@ -212,7 +221,7 @@ fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false, writer: bool = f
                 let result = publish_mark(r,retry);
                 if result != Pin.Pinned { return result; }
             }
-            if !confirm_slot(r) { return changed_header(r,retry); }
+            if !confirm_slot(r,guarded) { return changed_header(r,retry); }
             return Pin.Pinned;
         }
     }

@@ -200,9 +200,13 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
         if !read_exact(w.wal,0,w.head[..]) || sqlite::scan_wal(w.head[..],end).len != 0 || end.width != 4096 { return false; }
         var sum = sqlite::WalSum {
             a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
-        var chunk: u8[>..] = [];
+        // No valid cache tag exists until after the completed scan.
+        // Reuse these private bytes for mapped frame batches, then
+        // populate each clean page with a complete read before tagging it.
+        var fallback: u8[>..] = [];
         let batch = if mapped > 0 { 15 } else { 16 };
-        zero_buffer(chunk,min(batch,mx)*sqlite::FRAME_SIZE);
+        if mapped == 0 { zero_buffer(fallback,min(batch,mx)*sqlite::FRAME_SIZE); }
+        let chunk = if mapped > 0 { w.data[..] } else { fallback[..] };
         let skip = if w.pages < sqlite::LOCK_PAGE && w.pages+mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
         let limit = min(WINDOW_LIMIT,w.pages+mx+skip);
         w.latest.resize(mx,0);

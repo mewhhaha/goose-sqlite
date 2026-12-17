@@ -316,6 +316,28 @@ class TestRanges(unittest.TestCase):
             self.assertEqual(self.invoke(*self.point,mode="pair"),self.stock_point(db))
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
 
+    def test_guarded(self):
+        db = self.seed()
+        self.edit(db)
+        shm = self.path.with_suffix(".db-shm")
+        original = shm.read_bytes()[:96]
+        self.assertEqual(original[:48],original[48:])
+        # After the first read, split either copy or present two matching
+        # copies with an invalid checksum. Keep stock idle until restored.
+        for positions in ((40,),(48+40,),(40,48+40)):
+            def damage():
+                with shm.open("r+b",buffering=0) as f:
+                    for offset in positions:
+                        f.seek(offset)
+                        f.write(bytes([original[offset]^1]))
+            try:
+                self.interleave(db,damage,reject=True)
+            finally:
+                with shm.open("r+b",buffering=0) as f:
+                    f.write(original)
+            self.assertEqual(self.invoke(*self.point),self.stock_point(db))
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
     def test_checksum(self):
         expected = []
         for endian in ("<",">"):

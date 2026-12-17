@@ -1391,3 +1391,13 @@ includes merge and lookup. These diagnostics have no elapsed-time cutoff.
 For every independently acquired mark, validate all committed frames in order. The guarded mapping uses a private 4 KiB little-endian word buffer for full native-order pages. A checked memory64 copy from the filled frame precedes the checksum. No pointers into the file mapping reach the decoder. Compare the rolling checksum after **each** frame, including obsolete pages. The byte path covers opposite byte order, shorter inputs, the fallback after mapping failure and unguarded reads. Zero blocks still advance both checksum words. Within one append-only private index region, consecutive versions of the same page can resume probing after the last occupied slot. A new region or a different page restarts at the standard hash.
 
 The range cursor decodes index probes from a borrowed page before the next fetch. No key slice survives eviction. A last-prepared slot hint may accelerate lookup only after equality with the current, non-recycled statement token. Run `dd-ranges` for independent dense, sparse and corrupt WALs, mapping failure, mixed revisions, checkpoint, truncation and cancellation. The scope and pin lifetime in the existing reader contract are unchanged.
+
+When DD already holds shared WRITE and CKPT through mark acquisition,
+no cooperating stock process can publish, checkpoint, reset or rebuild
+the WAL index. Under those two guards only, read the two 48-byte header
+copies with ordered region transfers and a barrier. Check equality,
+geometry and checksum every time. Keep individual acquire loads for
+unlocked copies, scalar marks and recovery. `dd-ranges.test_guarded`
+injects inconsistent copies and matching bad checksums. Mapped batches
+can borrow the as-yet untagged clean-page cache. No page can be tagged
+before its own complete read. Clear every bound parameter at finish.

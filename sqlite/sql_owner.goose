@@ -362,7 +362,15 @@ fn finish_on(db: i64, stmt: i64) -> bool {
     if pool[i].active && (memory_statement(pool[i].plan) || pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert
         || pool[i].plan == Plan.History || pool[i].plan == Plan.Activate)
         && pool[i].step != Step.Done { pool[i].failed = true; }
-    pool[i].params = [Parameter {}; 10];
+    // Only slots addressable by this plan can have been bound. Rebinding
+    // assigns a whole Parameter and never leaves the old text behind.
+    for j in parameters(pool[i].plan) {
+        let n = pool[i].params[j].length;
+        if n > 0 && n <= 4096 { copy_from(pool[i].params[j].text[..n],pager_linux::ZERO_BLOCK[..n]); }
+        pool[i].params[j].tag = -1;
+        pool[i].params[j].length = -1;
+        pool[i].params[j].number = 0;
+    }
     pool[i].plan = Plan.Invalid;
     pool[i].value = 0;
     pool[i].blob_len = 0;
@@ -436,8 +444,8 @@ fn statement_pin(c: Connection&) -> pager_linux::Pin {
         let rc = linux::lock_shared(c.reader.shm,pager_linux::WAL_WRITE,2);
         if rc != 0 { return if linux::lock_busy(rc) { pager_linux::Pin.Busy } else { pager_linux::Pin.Refused }; }
     }
-    let pin = if pager_linux::index_header(c.reader.region,c.reader.header[..]) {
-        pager_linux::pin_slot(c.reader,true,true)
+    let pin = if pager_linux::index_header(c.reader.region,c.reader.header[..],-1,startup) {
+        pager_linux::pin_slot(c.reader,true,true,false,startup)
     } else { pager_linux::changed_header(c.reader,true,false) };
     if startup && linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,2) != 0 {
         close(c.db);
