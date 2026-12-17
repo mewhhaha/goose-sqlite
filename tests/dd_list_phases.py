@@ -3,6 +3,7 @@ import base64
 from contextlib import ExitStack
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -17,6 +18,35 @@ def change(path,old,new):
     text = path.read_text()
     assert text.count(old)==1,old
     path.write_text(text.replace(old,new))
+
+
+def shard_timers(app,owner,trace,w):
+    # Record deltas at each actual ensure, emit after the measured call.
+    if 'fn begin_shard_v1(' in owner.read_text():
+        change(trace,'        assert(argv[3] == "list");','        assert(argv[3] == "list");\n        probe_unit = true;')
+    change(owner,'fn statement_pin(c: Connection&) -> pager_linux::Pin {','''var marks: i64 = 0;
+fn statement_pin(c: Connection&) -> pager_linux::Pin {
+    marks += 1;''')
+    change(w,'    max_ns += clock_ns()-t;', '    max_ns += clock_ns()-t;\n    maxima += 1;')
+    change(w,'var max_ns: i64 = 0;', 'var max_ns: i64 = 0;\nvar maxima: i64 = 0;')
+    wrap(app/"sqlite/sql_checkpoint.goose","names_match","c: const Connection&","c","bool","names_ns")
+    prefix=app/"sqlite/read_prefix.goose"
+    wrap(prefix,"restore_prefix","p: const ReadPrefix&, w: Window&, r: const WalReader&","p,w,r","bool","restore_ns")
+    wrap(prefix,"same_pin","p: const PinProof&, r: const WalReader&, limit: i64","p,r,limit","bool","evidence_ns")
+    wrap(app/"sqlite/live_wal.goose","confirm_slot","r: const WalReader&, guarded: bool = false","r,guarded","bool","confirm_ns")
+    observer=app/"dd_observer.goose"
+    fields=['ddsql::marks','pager_linux::scans','pager_linux::maxima','pager_linux::scan_ns','pager_linux::max_ns']
+    fields.extend(["ddsql::names_ns","pager_linux::restore_ns","pager_linux::evidence_ns","pager_linux::confirm_ns"])
+    observer.write_text("import sqlite.sql_checkpoint;\nimport sqlite.live_wal;\nimport sqlite.read_prefix;\nimport sqlite.window;\nimport sqlite.sql_owner;\n"+
+                        ''.join(f"var delta{i}: i64[32] = [0;32];\n" for i in range(len(fields)))+
+                        observer.read_text().replace('import sqlite.sql_owner;',''))
+    start='    let db = dd_db_open(path[..]);'
+    end='    st.shard_dbs[idx] = db;'
+    change(observer,start,''.join(f'    let initial{i} = {f};\n' for i,f in enumerate(fields))+start)
+    change(observer,end,''.join(f'    delta{i}[idx] = {f}-initial{i};\n' for i,f in enumerate(fields))+end)
+    done='        write_stdout(saved[..]);'
+    change(trace,done,'        for shard in 32 {\n'+
+           ''.join(f'            print(delta{i}[shard]);\n' for i in range(len(fields)))+'        }\n'+done)
 
 
 def timers(app):
@@ -53,10 +83,23 @@ def timers(app):
                 print(queries);''')
 
 
-def sample(exe,folder):
+    if os.getenv("DD_LIST_PHASES")=="bootstrap":
+        shard_timers(app,owner,trace,w)
+
+
+def sample(exe,folder,trial,unit):
     cmd=[exe,"--allow-files",".","--","disposable-storage","phases","list"]
     p=subprocess.run(cmd,cwd=folder,env={},capture_output=True,check=True,timeout=40)
-    *values,body=p.stdout.split(b'\n',32*12)
+    detail = os.getenv("DD_LIST_PHASES")=="bootstrap"
+    *values,body=p.stdout.split(b'\n',32*(21 if detail else 12))
+    if detail:
+        counts=values[32*12:]
+        values=values[:32*12]
+        for k in range(32):
+            fields=list(map(int,counts[9*k:9*k+9]))
+            want=2 if unit else 12
+            assert fields[:3]==[want,want,3] and min(fields[3:5])>0 and min(fields[5:])>=0,(k,fields)
+            print("SHARD",exe.stem,trial,k,*fields)
     assert len(values)==32*12
     assert json.loads(body)==[dict(key=f"k{i:06d}",val_b64=base64.b64encode(io.value(i%1000)).decode(),
                                    enc="text") for i in range(90001,90020) if i%101!=99][:10]
@@ -64,7 +107,7 @@ def sample(exe,folder):
         opened,slots,maxima,catalog,scans,queries,total,query,decode,window,prefix,rows=map(int,values[j*12:j*12+12])
         assert opened>=slots>=0 and rows>=maxima>=0 and total>=window+opened
         assert window>=rows+prefix+catalog and min(rows,catalog,prefix)>0
-        assert scans==(426 if j==0 else 42) and queries==(170 if j==0 else 42),(j,scans,queries)
+        assert scans==((106 if unit else 426) if j==0 else 42) and queries==(170 if j==0 else 42),(j,scans,queries)
         yield (j,total,slots,opened-slots,prefix,catalog,maxima,rows-maxima,window-prefix-rows-catalog,total-window-opened)
 
 
@@ -81,7 +124,8 @@ def measure(stock,executables):
                     shutil.copytree(root/"data",data)
                     for file in files:
                         stack.enter_context(io.pinned(data/"state"/file,33))
-                    for values in sample(exe,data):
+                    unit=os.getenv("DD_LIST_PHASES")=="bootstrap" and exe==executables[1]
+                    for values in sample(exe,data,trial,unit):
                         print(exe.stem,trial,*values,flush=True)
 
 

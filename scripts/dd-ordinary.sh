@@ -17,6 +17,10 @@ cd "$(dirname "$0")/.."
 root=$PWD
 rev=$(git rev-parse HEAD)
 # Reproduce the published pair after later SQL compatibility changes.
+if [[ ${DD_SHARD_UNIT:-0} != 0 && ${DD_MATCHED_READS:-0} != 0 ]]; then
+    echo "Choose a staged unit or a pinned comparison" >&2
+    exit 2
+fi
 case ${DD_MATCHED_READS:-0} in
     0) ;;
     1) rev=61de324ca4b111727ff335e993e2d7828b74c340
@@ -25,7 +29,10 @@ case ${DD_MATCHED_READS:-0} in
           baseline=61de324ca4b111727ff335e993e2d7828b74c340 ;;
     arena) rev=fb86ea6cc5822205a1b24ab641d0720575287c00
           baseline=61de324ca4b111727ff335e993e2d7828b74c340 ;;
-    *) echo "DD_MATCHED_READS must be 0, 1, arena or tail" >&2; exit 2 ;;
+    bootstrap) rev=72a06836c68ebdfa9e72e37510ee2e126e6e0c62
+               baseline=7951dc83b8bf7b4ebf55a0f2392c7f5987250f7f
+               DD_SHARD_UNIT=1 ;;
+    *) echo "DD_MATCHED_READS must be 0, 1, arena, bootstrap or tail" >&2; exit 2 ;;
 esac
 git cat-file -e "$rev^{commit}"
 host=1d0d203a643abe5cec465d19d623fd67ed24c137
@@ -60,7 +67,7 @@ if [[ ${DD_COLD_PHASES:-0} == 1 ]]; then /usr/bin/python3 -B tests/dd_cold.py "$
 # Run the optional call-site transformation after the pinned worker
 # registration. Both match the original open/schema error path.
 if [[ ${DD_SHARD_UNIT:-0} == 1 ]]; then
-    cp scripts/dd_shard_unit.py "$stage/integration/"
+    git show "$rev:scripts/dd_shard_unit.py" >"$stage/integration/dd_shard_unit.py"
     runner="$stage/integration/full_guest.py"
     test "$(grep -Fxc '        live_registered.install_workers(dest,src)' "$runner")" = 1
     sed -i '/^        live_registered\.install_workers(dest,src)$/a\        import dd_shard_unit\n        dd_shard_unit.install(dest)' "$runner"
@@ -71,8 +78,16 @@ PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapsh
 if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
     test -n "$stock" && test "${DD_COLD_PHASES:-0}" = 0 || exit 2
     git -C "$root" cat-file -e "$baseline^{commit}"
-    echo "Comparing SQLite $baseline and $rev with the same scope policy"
+    echo "Comparing SQLite $baseline and $rev, experiment $DD_MATCHED_READS"
+    if [[ $DD_MATCHED_READS == bootstrap ]]; then
+        # Restore the pinned host verbatim before staging the ordinary control.
+        git -C "$linux" show "$host:integration/full_guest.py" >"$runner"
+    fi
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$baseline" "$codecs" "$https" ""
+    if [[ $DD_MATCHED_READS == bootstrap ]]; then
+        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$stock" "$stage/$baseline" "$stage/$rev"
+        exit 0
+    fi
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_matched.py" "$stock" "$stage/$baseline" "$stage/$rev"
     if [[ $DD_MATCHED_READS != 1 && $GOOSE_OPT == -O2 ]]; then
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_list_tasks.py" "$stock" "$stage/$baseline" "$stage/$rev"

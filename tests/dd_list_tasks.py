@@ -11,9 +11,8 @@ from unittest.mock import patch
 import read_cost as io
 
 
-def counters(pid):
+def group(pid):
     # Only the disposable DD server and descendants in its new process group.
-    tasks={}
     pending=set()
     for name in os.listdir("/proc"):
         if name.isdecimal():
@@ -23,8 +22,12 @@ def counters(pid):
             except ProcessLookupError:
                 pass
     assert pid in pending
-    while pending:
-        root=pending.pop()
+    return pending
+
+
+def counters(pid):
+    tasks={}
+    for root in group(pid):
         assert os.getpgid(root)==pid
         for path in Path("/proc",str(root),"task").iterdir():
             stat=(path/"stat").read_text().rsplit(")",1)[1].split()
@@ -33,7 +36,7 @@ def counters(pid):
     return tasks
 
 
-def profile(root,exe,tag,files,trial):
+def profile(root,exe,tag,files,trial,frames=33,memory=None):
     processes=[]
     class Server(io.subprocess.Popen):
         def __init__(self,*args,**kwargs):
@@ -50,11 +53,15 @@ def profile(root,exe,tag,files,trial):
         def perf_counter_ns(self):
             pid,=processes
             if self.start is None:
+                if memory and not self.times:
+                    memory(pid,"health")
                 self.before=counters(pid)
                 self.start=clock.perf_counter_ns()
                 return self.start
             end=clock.perf_counter_ns()
             after=counters(pid)
+            if memory and len(self.times) in (0,31):
+                memory(pid,"first" if not self.times else "last")
             common=self.before.keys() & after.keys()
             changes=[tuple(a-b for a,b in zip(after[t],self.before[t])) for t in common]
             assert common and min(map(min,changes))>=0
@@ -66,8 +73,10 @@ def profile(root,exe,tag,files,trial):
     clock=io.time
     monitor=Clock()
     with patch.object(io.subprocess,'Popen',Server),patch.object(io,'time',monitor):
-        status,_,_=io.run(root,exe,tag=="stock","list",100000,files,33,None,31,False)
+        status,_,_=io.run(root,exe,tag=="stock","list",100000,files,frames,None,31,False)
     assert status==200 and len(monitor.times)==32
+    if memory:
+        return monitor.times
     for i,values in enumerate(monitor.times):
         print(tag,trial,i,*values,flush=True)
 
