@@ -247,6 +247,60 @@ class TestWindow(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT version FROM state_floor").fetchone(),(2,))
                 db.execute("UPDATE worker_kv SET version=12,encoding='raw',deleted=0 WHERE key='k000324'")
 
+    def test_revision_runs(self):
+        from dd_observer import Observed
+        from wal_append import raw
+        self.path = self.state
+        db = self.seed(self.state,1600,3072)
+        wal = self.path.with_suffix(".db-wal")
+        # Valid multibyte text inside one field. Adjacent invalid fields
+        # below spell valid UTF-8 only if wrongly treated as one string.
+        db.execute("UPDATE worker_kv SET key='é00324' WHERE rowid=325")
+        db.execute("INSERT INTO memory_state VALUES('w','b','e','x',x'00','raw',0,1)")
+        db.execute("INSERT INTO memory_meta VALUES('w','b','e',1,0)")
+        db.execute("INSERT INTO memory_meta VALUES('w','b','f',1,1)")
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        with Observed.actor(self,mode="disposable-checkpoint") as (step,proc):
+            def write(floor):
+                step("one",floor)
+                self.assertEqual(db.execute("SELECT value,version FROM worker_kv WHERE key='k'").fetchone(),
+                                 (b"single",floor))
+                self.assertEqual(db.execute("SELECT version FROM state_floor").fetchone(),(floor,))
+                self.assertNotIn(str(self.path)+"\n",Path(f"/proc/{proc.pid}/maps").read_text())
+            def refuse(floor):
+                prior = raw(wal)
+                step("refuse-one",floor)
+                self.assertEqual(prior,raw(wal))
+            write(3)
+            with closing(sqlite3.connect(self.path)) as old:
+                old.execute("BEGIN")
+                self.assertEqual(old.execute("SELECT max(version) FROM worker_kv").fetchone(),(3,))
+                # Hit scattered WAL overlays within otherwise sequential runs.
+                for n in (4,17,255,256,257,1223,1599):
+                    db.execute("UPDATE worker_kv SET version=120 WHERE rowid=?",(n,))
+                    refuse(3)
+                    db.execute("UPDATE worker_kv SET version=1 WHERE rowid=?",(n,))
+                write(4)
+                self.assertEqual(old.execute("SELECT max(version) FROM worker_kv").fetchone(),(3,))
+            for mode,table,col in (("RESTART","memory_state","version"),("TRUNCATE","memory_meta","max_version")):
+                self.assertEqual(db.execute("PRAGMA wal_checkpoint("+mode+")").fetchone()[0],0)
+                db.execute(f"UPDATE {table} SET {col}=?",(2**53+5,))
+                refuse(4)
+                db.execute(f"UPDATE {table} SET {col}=1")
+            write(5)
+            step("checkpoint")
+            step("close")
+            db.execute("UPDATE worker_kv SET worker=cast(x'c3' AS TEXT),binding=cast(x'a9' AS TEXT) WHERE rowid=325")
+            self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+            step("reopen")
+            refuse(5)
+            db.execute("UPDATE worker_kv SET worker='w',binding='b' WHERE rowid=325")
+            write(6)
+        run(self.root,"checkpoint","x")
+        with closing(sqlite3.connect(self.path)) as check:
+            self.assertEqual(check.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            self.assertEqual(check.execute("SELECT max(version) FROM worker_kv").fetchone(),(6,))
+
     def test_revisions(self):
         from dd_observer import Observed
         self.path = self.state

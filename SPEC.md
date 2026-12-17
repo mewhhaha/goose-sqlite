@@ -1157,7 +1157,14 @@ stock oracle. Include changing serial widths, decreasing maxima without a
 floor update, old stock readers, overflow, checkpoint and reopen. Check
 mapping retirement, schema invalidation and restoration. `revision_damage`
 requires write rejection before publication on a negative version,
-malformed UTF-8 or bad deletion flag.
+malformed UTF-8 or bad deletion flag. `revision_runs` issues single-key
+transactions on the same DD owner, interleaves stock-only revision changes
+in different positions of mapped sibling runs and checks refusal without
+any WAL change. Include older readers, decreasing maxima, Memory state
+and metadata above 2^53, RESTART, TRUNCATE, close, reopen and integrity.
+Require valid multibyte text to work and a codepoint split across two key
+fields to fail. The scan still visits every row. A mapping transfer covers
+at most 64 KiB of consecutive unshadowed children.
 
 In the ordinary traced clone count DB mmap calls, sum of requested mapping
 lengths and largest mapping separately. These potentially overlapping

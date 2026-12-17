@@ -632,6 +632,16 @@ fn observer_trace(path: const u8[:]) {
         }
         else if op == "commit" { if dd_db_exec(db,"COMMIT","") < 0 { abort("commit"); } }
         else if op == "rollback" { if dd_db_exec(db,"ROLLBACK","") < 0 { abort("rollback"); } }
+        else if op == "one" || op == "refuse-one" {
+            var batch: u8[>..] = [];
+            var rows: u8[>..] = [];
+            kv_batch_begin(batch,1,1);
+            add_kv(batch,"k","single",false,0);
+            kv_batch_end(batch);
+            let ok = run_job(BatchJob { db: db, write: true, batch: batch[..] },rows);
+            if ok != (op == "one") || (!ok && rows.len != 0) { abort("single result"); }
+            rc = read_floor(db);
+        }
         else if op == "worker" || op == "stale" {
             var batch: u8[>..] = [];
             var rows: u8[>..] = [];

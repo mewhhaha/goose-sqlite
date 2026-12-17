@@ -367,18 +367,26 @@ identical payload length and exact record header. Validate all current text
 and integers, including deleted and revision fields. Ordinary local rows
 decode on borrowed bytes. Overflow always uses the full checked reader.
 
-While holding the normal database read mark and the checkpoint guard for
-nonzero marks, a read-only Linux region can cover up to 256 physical pages.
-On first descent below the root, check both extents and the validated
-WAL directory before copying a whole 4096-byte base page in one transfer.
-Use the existing page decoder for all layouts. This eliminates a separate
-single-record prediction path and reduces crossings on dense leaves.
-Always use the ordinary pager for overlays, roots, revisited parents and
-overflow chains. A mapping or transfer refusal switches the rest of this
-scan to full checked pager reads, including the current page. Drop
-the token before releasing the snapshot and fail if unmapping fails.
-The SQLite locks and stable local file size are essential. Truncation
-outside SQLite locking or media faults can signal SIGBUS on mapped access.
+Hold the database read mark and shared checkpoint guard for nonzero
+marks. One 4096-byte owned branch survives its children's visits. A nested
+branch replaces it and forces a parent reload. The next addresses come
+from the branch itself. Group up to 16 successive child numbers within
+one 256-page read-only mapping, respecting physical extent and live page
+numbers. Search the verified WAL directory for **every** address before
+copying. Stop the run before a gap, a shadowed page or an invalid pointer.
+A staged edit disables the mapping path. Checked pager reads supply roots,
+overlays and overflow. Mapping or copy refusal falls back to pager reads
+for this page and the rest of the scan. Release the token before unlocking
+and fail on unmap error. Truncation outside SQLite locking or media faults
+can still signal SIGBUS.
+
+For identical validated record layouts, contiguous ASCII key fields can be
+checked in eight-byte words. On any high bit validate each field separately,
+including UTF-8 boundaries. Always check current encoding text, deletion flag
+and version. In memory_meta only the revision affects the maximum and the
+other integer's type is fixed by its serial code. The only saved evidence
+belongs to this scan. No cross-write high-water mark can be inferred from
+the floor, WAL salts or file attributes.
 
 For repeated statements the owner keeps a 3996-byte copy of the verified
 sqlite_schema leaf. Always fetch current page one and check geometry,

@@ -458,16 +458,44 @@ fn local_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i
     return reuse_revision(s,data,root_page,column);
 }
 
+// This layout has already passed valid_record. Exact serial codes fix
+// every type, offset and zero-width integer. Check all variable values
+// that can affect validity or the maximum, from this row only.
+fn projected_integer(data: const u8[:], v: sqlite::Value) -> i64 {
+    if v.start == v.end { return v.integer; }
+    return sqlite::signed_integer(data[v.start..v.end]);
+}
+
 fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i64) -> i64 {
-    for i in s.layout.len {
-        let v = s.layout[i];
-        if v.kind == sqlite::Kind.Text && !sqlite::valid_utf8(data[v.start..v.end]) { return -1; }
-        if v.kind == sqlite::Kind.Integer && v.start != v.end {
-            s.layout[i].integer = sqlite::signed_integer(data[v.start..v.end]);
+    let fields = s.layout[..];
+    let keys = sqlite::key_arity(root_page);
+    // A high byte requires independent UTF-8 checks at each field
+    // boundary. Never admit a codepoint split between key components.
+    if !ascii_keys(data[fields[0].start..fields[keys-1].end]) {
+        for i in keys {
+            if !sqlite::valid_utf8(data[fields[i].start..fields[i].end]) { return -1; }
         }
     }
-    if !sqlite::valid_record(root_page,s.layout[..],9223372036854775807,false) { return -1; }
-    return s.layout[column].integer;
+    if root_page != 7 {
+        let encoding = fields[keys+1];
+        if !sqlite::valid_utf8(data[encoding.start..encoding.end]) { return -1; }
+        let deleted = projected_integer(data,fields[keys+2]);
+        if deleted < 0 || deleted > 1 { return -1; }
+    }
+    return projected_integer(data,fields[column]);
+}
+
+fn ascii_keys(data: const u8[:]) -> bool {
+    var pos = 0;
+    while data.len-pos >= 8 {
+        if (binary::u64le(data,pos)&0x8080808080808080) != 0 { return false; }
+        pos += 8;
+    }
+    while pos < data.len {
+        if data[pos] >= 128 { return false; }
+        pos += 1;
+    }
+    return true;
 }
 
 // A transient read-only mapping for the current revision scan. It is
@@ -480,12 +508,19 @@ root struct RevisionMap {
     first: i64 = 0,
     count: i64 = 0,
     disabled: bool = false,
-    page: u8[4096] = [0;4096],
+    start: i64 = 0,
+    stop: i64 = 0,
+    pages: u8[>..] = [],
 }
 
-fn revision_page(w: Window&, m: RevisionMap&, n: i64) -> const u8[:] {
+fn revision_page(w: Window&, m: RevisionMap&, n: i64, parent: const u8[:], slot: i64, count: i64) -> const u8[:] {
     if w.numbers.len != 0 || m.disabled || !sqlite::live_page(n) || n > w.pages
-        || n > w.size/4096 || latest_frame(w,n) != 0 { return fetch(w,n); }
+        || n > w.size/4096 { return fetch(w,n); }
+    if n >= m.start && n < m.stop {
+        let offset = (n-m.start)*4096;
+        return m.pages[offset..offset+4096];
+    }
+    if latest_frame(w,n) != 0 { return fetch(w,n); }
     if n < m.first || n-m.first >= m.count {
         if m.region.token != 0 && linux::unmap(m.region) != 0 { return ""; }
         m.first = n;
@@ -495,16 +530,30 @@ fn revision_page(w: Window&, m: RevisionMap&, n: i64) -> const u8[:] {
             return fetch(w,n);
         }
     }
-    if linux::read_region(m.region,(n-m.first)*4096,m.page[..]) != 0 {
+    // Transfer only consecutive siblings seen in the current branch.
+    // Every page must be a base page in this immutable, pinned view.
+    var run = 1;
+    let limit = min(16,m.first+m.count-n);
+    while run < limit && slot+run <= count {
+        let ptr = if slot+run == count { 8 } else { cell_offset(parent,false,slot+run) };
+        if ptr < 0 || binary::u32be(parent,ptr) != n+run || !sqlite::live_page(n+run)
+            || latest_frame(w,n+run) != 0 { break; }
+        run += 1;
+    }
+    if m.pages.len == 0 { m.pages.resize(16*4096,0); }
+    if linux::read_region(m.region,(n-m.first)*4096,m.pages[..run*4096]) != 0 {
         m.disabled = true;
         return fetch(w,n);
     }
-    return m.page[..];
+    m.start = n;
+    m.stop = n+run;
+    return m.pages[..4096];
 }
 
 // DD's explicit MAX queries still require an ordered scan. Retain
-// page numbers across eviction and reacquire the parent after each child.
+// one branch in owned storage. Descending to a deeper branch evicts it.
 fn window_max(w: Window&, root_page: i64, column: i64) -> i64 {
+    if column != (match root_page { 3 => 6, 5 => 7, 7 => 3, _ => 0 }) || column == 0 { return -1; }
     var mapping = RevisionMap {};
     let result = scan_revisions(w,root_page,column,mapping);
     if mapping.region.token != 0 && linux::unmap(mapping.region) != 0 { return -1; }
@@ -521,6 +570,9 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
     var top = 0;
     var row = sqlite::Row {};
     var scan = RevisionScan {};
+    var branch: u8[4096] = [0;4096];
+    var parent = 0;
+    var entries = 0;
     var highest = 0;
     var previous = 0;
     while top >= 0 {
@@ -530,13 +582,13 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
             if visits > w.pages { return -1; }
             for i in top { if nodes[i] == n { return -1; } }
         }
-        let data = if slots[top] == 0 && top > 0 { revision_page(w,mapping,n) } else { fetch(w,n) };
+        let slot = slots[top];
+        let cached = slot != 0 && parent == n;
+        let data = if cached { branch[..] } else if slot == 0 && top > 0 { revision_page(w,mapping,n,branch[..],slots[top-1]-1,entries) } else { fetch(w,n) };
         if data.len != 4096 || (data[0] != 13 && data[0] != 5) { return -1; }
         let leaf = data[0] == 13;
-        let count = node_count(data,leaf);
-        if count < 0 { return -1; }
-        let slot = slots[top];
-        if count == 0 && (!leaf || top != 0) { return -1; }
+        let count = if cached { entries } else { node_count(data,leaf) };
+        if count < 0 || (count == 0 && (!leaf || top != 0)) { return -1; }
         if leaf {
             var page = data;
             for i in count {
@@ -566,6 +618,11 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
         } else if slot > count { top -= 1; }
         else {
             if top+1 >= nodes.len { return -1; }
+            if !cached {
+                copy_from(branch[..],data);
+                parent = n;
+                entries = count;
+            }
             let ptr = if slot == count { 8 } else { cell_offset(data,false,slot) };
             if ptr < 0 { return -1; }
             slots[top] += 1;
