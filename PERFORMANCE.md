@@ -1,5 +1,61 @@
 # Matched DD read costs
 
+## Retained list follow-up
+
+Use the [ordinary gate requirements](SPEC.md#ordinary-native-dd-gate)
+and [exact provider pins](LINUX_ABI.md#retained-list-first-response-and-tail).
+The baseline is 61de324. The new SQLite provider is fb86ea6, including
+the six deploy-token storage operations. The candidate allocates field
+descriptors as results grow, keeps offsets stable across overlapping
+statements and repairs them on release. That avoids allocating 3,075
+descriptors per opened shard for a ten-key request. It bulk-initializes
+revision scan buffers, reads two-byte varints directly and avoids copying
+field metadata during MAX. Short WALs and mapping fallback now use the
+same word checksum as mapped reads. No new visibility, lock, checksum,
+checkpoint, commit or durability assumptions apply.
+
+### Reproduction
+
+Run sequentially on a quiet machine. A first request follows the same
+health check on every fresh process. It includes lazy shard opens.
+This is a first application request with the OS page cache available.
+Each provider gets a new copy of the same stock-generated data. Readers
+hold the same early revision while writers publish the same visible floor.
+WAL salts may differ. The ordinary and scoped lists are separate series.
+Stock responses, contents, integrity and per-request I/O have independent
+checks. The scheduler and storage diagnostics run separately from the
+uninstrumented HTTP comparison.
+
+```bash
+DD_MATCHED_READS=tail scripts/dd-ordinary.sh release "$linux" "$codecs" "$https" "$stock_dd" > release.log
+DD_MATCHED_READS=tail scripts/dd-ordinary.sh fast "$linux" "$codecs" "$https" "$stock_dd" > fast.log
+DD_LIST_PHASES=1 scripts/dd-read-phases.sh "$linux" "$stock_dd" > storage.log
+/usr/bin/python3 -B tests/dd_read_report.py release.log fast.log
+grep -E '^(Profile binary|provider trial index|((stock|baseline|candidate) [0-3] [0-9]+ ))' release.log > tasks.log
+/usr/bin/python3 -B tests/dd_list_report.py release.log tasks.log storage.log
+```
+
+The [task diagnostic](tests/dd_list_tasks.py) reads Linux schedstat and
+fault counters for the disposable process group immediately outside each
+HTTP interval. The report requires four fresh processes per provider,
+all tasks stable at interval endpoints, matched executable hashes and all
+32 samples per trial. CPU and runqueue deltas sum across tasks and can
+overlap. A thread still running at sample time may have pending accounting.
+The warm tail comprises observations at or above nearest-rank p95.
+Its component medians describe those slow requests, not the p95 itself.
+
+The [storage probe](tests/dd_list_phases.py) starts with unopened shards
+in a separate direct release executable. It times DD's actual list through
+JSON assembly without HTTP or JS. It checks 170 DD query calls and 426
+prefix scans on first use, then 42 of each, and enforces byte-identical
+payloads and the expected live values. Times in the raw diagnostics are
+nanoseconds. The first-call slots and remaining open times exclude later
+statement work. The window timer splits full prefix validation, catalog
+checks, MAX scans, remaining row operations and residual guard work.
+The final residual includes DD calls outside the window. Each sample
+sums to its elapsed time. Independent medians need not add. Do not
+subtract these measurements from the HTTP trials.
+
 ## Ordinary late list
 
 Release 61de324 won the warm median against both stock DD and the
@@ -53,7 +109,7 @@ pages, makes 126 WAL preads, and maps 42 ranges that do not overlap preads
 within their respective statement scans. All 5,711,664 WAL bytes
 are validated every ordinary request.
 
-### Reproduce the current pair
+### Reproduce the 61de324 pair
 
 Use the [ordinary gate prerequisites](SPEC.md#ordinary-native-dd-gate)
 and full private histories for the pinned providers. Run from current

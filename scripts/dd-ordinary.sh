@@ -17,10 +17,15 @@ cd "$(dirname "$0")/.."
 root=$PWD
 rev=$(git rev-parse HEAD)
 # Reproduce the published pair after later SQL compatibility changes.
-if [[ ${DD_MATCHED_READS:-0} == 1 ]]; then
-    rev=61de324ca4b111727ff335e993e2d7828b74c340
-    git cat-file -e "$rev^{commit}"
-fi
+case ${DD_MATCHED_READS:-0} in
+    0) ;;
+    1) rev=61de324ca4b111727ff335e993e2d7828b74c340
+       baseline=26f7194c581551af34bb733bb960e7582a379db6 ;;
+    tail) rev=fb86ea6cc5822205a1b24ab641d0720575287c00
+          baseline=61de324ca4b111727ff335e993e2d7828b74c340 ;;
+    *) echo "DD_MATCHED_READS must be 0, 1 or tail" >&2; exit 2 ;;
+esac
+git cat-file -e "$rev^{commit}"
 host=1d0d203a643abe5cec465d19d623fd67ed24c137
 codec=eda743b860182a4c4433940cc51680aa1b00bca0
 web=5e8e85621f8328757f691698e4cc4079d33e3c1e
@@ -52,11 +57,13 @@ done
 if [[ ${DD_COLD_PHASES:-0} == 1 ]]; then /usr/bin/python3 -B tests/dd_cold.py "$stage"; fi
 cd "$stage"
 PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$rev" "$codecs" "$https" "$stock"
-if [[ ${DD_MATCHED_READS:-0} == 1 ]]; then
+if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
     test -n "$stock" && test "${DD_COLD_PHASES:-0}" = 0 || exit 2
-    baseline=26f7194c581551af34bb733bb960e7582a379db6
     git -C "$root" cat-file -e "$baseline^{commit}"
     echo "Comparing SQLite $baseline and $rev with the same scope policy"
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$baseline" "$codecs" "$https" ""
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_matched.py" "$stock" "$stage/$baseline" "$stage/$rev"
+    if [[ $DD_MATCHED_READS == tail && $GOOSE_OPT == -O2 ]]; then
+        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_list_tasks.py" "$stock" "$stage/$baseline" "$stage/$rev"
+    fi
 fi

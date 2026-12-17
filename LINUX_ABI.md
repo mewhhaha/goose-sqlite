@@ -146,3 +146,20 @@ The [phase probe](PERFORMANCE.md#storage-phase-probe) records a
 execution. Use the same entity, encodings and alternating reads. The
 phase probe's snapshot covers every item, regardless of which key the
 guest later selects.
+
+## Retained-list first response and tail
+
+Use SQLite `fb86ea6cc5822205a1b24ab641d0720575287c00` for both the
+62-literal contract and the [retained list measurements](PERFORMANCE.md#retained-list-follow-up).
+Keep Linux `1d0d203a643abe5cec465d19d623fd67ed24c137`,
+codecs `eda743b860182a4c4433940cc51680aa1b00bca0` and HTTPS
+`5e8e85621f8328757f691698e4cc4079d33e3c1e`. Use
+`DD_MATCHED_READS=tail` with the ordinary commands above for the
+comparison against 61de324. Run profiles sequentially from one checkout.
+
+Linux should retain the same ten values after k090000, original guest
+and default scope-off policy. Do not pre-open the 32 shards. SQLite
+checks 426 complete prefixes on the first list and 42 on each subsequent
+list. The task counters cover the whole server process group. They cannot
+isolate guest object construction, which remains a separate Linux task.
+No new registration, shared state or lock lifetime is required.

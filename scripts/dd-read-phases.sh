@@ -16,11 +16,17 @@ tar -xzf "toolchain/$dd" --strip-components=1 -C "$stage" "dd-ca6dff2f2a5a09cafd
 git -C "$linux" archive 1d0d203a643abe5cec465d19d623fd67ed24c137 |tar -x -C "$stage"
 before=26f7194c581551af34bb733bb960e7582a379db6
 after=61de324ca4b111727ff335e993e2d7828b74c340
+probe=tests/dd_read_phases.py
+if [[ ${DD_LIST_PHASES:-0} == 1 ]]; then
+    before=$after
+    after=fb86ea6cc5822205a1b24ab641d0720575287c00
+    probe=tests/dd_list_phases.py
+fi
 for rev in "$before" "$after"; do
     root="$stage/$rev"
     mkdir -p "$root/out" "$root/toolchain/linux"
     git archive "$rev" |tar -x -C "$root"
     cp toolchain/linux/*.tar.gz "$root/toolchain/linux/"
-    PYTHONPATH="$root/scripts" /usr/bin/python3 -BP tests/dd_read_phases.py build "$stage/src" "$stage/$rev.elf"
+    PYTHONPATH="$root/scripts:$PWD/tests" /usr/bin/python3 -BP "$probe" build "$stage/src" "$stage/$rev.elf"
 done
-PYTHONPATH="$stage/integration" /usr/bin/python3 -BP tests/dd_read_phases.py measure "$stock" "$stage/$before.elf" "$stage/$after.elf"
+PYTHONPATH="$stage/integration:$PWD/tests" /usr/bin/python3 -BP "$probe" measure "$stock" "$stage/$before.elf" "$stage/$after.elf"
