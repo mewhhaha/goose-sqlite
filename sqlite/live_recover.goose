@@ -90,15 +90,56 @@ fn share_owner(r: const WalReader&) -> bool {
     return linux::lock_shared(r.shm,WAL_DMS,1) == 0;
 }
 
-// Under exclusive DMS, inspect the last frame only to choose a scanner.
-// Validate the complete checksum chain before trusting any supplied size.
-fn large_commit(file: const linux::File&) -> bool {
-    var info = linux::FileStat {};
-    var size: u8[4] = [0;4];
-    return linux::stat(file,info) == 0 && info.size >= 32+sqlite::FRAME_SIZE
-        && info.size <= sqlite::LIVE_WAL_LIMIT && (info.size-32)%sqlite::FRAME_SIZE == 0
-        && read_exact(file,info.size-sqlite::FRAME_SIZE+4,size[..])
-        && binary::u32be(size[..],0) > sqlite::MAX_PAGER_PAGES;
+// Under exclusive DMS, look back at most one dirty budget. Unverified
+// commit words can only select a scanner, never authorize publication.
+fn recent_end(file: const linux::File&, length: i64) -> i64,i64 {
+    if length < 32 || length > sqlite::LIVE_WAL_LIMIT { return 0,0; }
+    var frame = (length-32)/sqlite::FRAME_SIZE;
+    var word: u8[4] = [0;4];
+    for i in 13 {
+        if frame == 0 { break; }
+        if !read_exact(file,36+(frame-1)*sqlite::FRAME_SIZE,word[..]) { return -1,-1; }
+        let pages: i64 = binary::u32be(word[..],0);
+        if pages != 0 { return frame,pages; }
+        frame -= 1;
+    }
+    return 0,0;
+}
+
+fn trim_tail(r: WalReader&, keep: i64) -> bool {
+    if linux::lock_exclusive(r.shm,WAL_READ,1) != 0 { return false; }
+    let trimmed = linux::truncate(r.log,keep) == 0 && linux::sync(r.log) == 0;
+    return linux::unlock(r.shm,WAL_READ,1) == 0 && trimmed;
+}
+
+// Only DD provisioning with the complete recovery lock set may remove
+// a trailing partial transaction. A complete bad checksum is never a cut.
+fn resume_window(r: WalReader&, w: Window&, length: i64, mx: i64, target: sqlite::Target, trim: bool) -> bool {
+    if length < 0 || length > sqlite::LIVE_WAL_LIMIT || !scan_window(w,mx,"")
+        || !window_catalog(w,target) { return false; }
+    let keep = if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE };
+    if length == keep { return true; }
+    let pos = max(32,keep);
+    if !trim || length < pos || length-pos > 12*sqlite::FRAME_SIZE { return false; }
+    if mx == 0 {
+        var header = sqlite::WalBoundary {};
+        if !read_exact(r.log,0,w.head[..]) || sqlite::scan_wal(w.head[..],header).len != 0
+            || header.width != 4096 { return false; }
+        w.a = binary::u32be(w.head[..],24);
+        w.b = binary::u32be(w.head[..],28);
+    }
+    var tail: u8[>..] = [];
+    tail.resize(length-pos,0);
+    if tail.len > 0 && (!read_exact(r.log,pos,tail[..])
+        || !unfinished_cells(tail[..],w.head[16..24],w.pages,target,true)) { return false; }
+    var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };
+    for i in (tail.len/sqlite::FRAME_SIZE) {
+        let frame = tail[i*sqlite::FRAME_SIZE..(i+1)*sqlite::FRAME_SIZE];
+        sqlite::accumulate(sum,frame[..8]);
+        sqlite::accumulate(sum,frame[24..]);
+        if !sqlite::matches_sum(sum,frame,16) { return false; }
+    }
+    return trim_tail(r,keep);
 }
 
 // On success the caller owns a live DMS lease, released with end_read.
@@ -114,13 +155,15 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         var log: u8[>..] = [];
         var image: u8[>..] = [];
         var region: u8[>..] = [];
-        if large_base(r.db) || large_commit(r.log) {
-            var info = linux::FileStat {};
+        var info = linux::FileStat {};
+        if linux::stat(r.log,info) != 0 { let _ = end_read(r); return sqlite::Outcome.Failed; }
+        let mx,hint = recent_end(r.log,info.size);
+        if mx < 0 { result = sqlite::Outcome.Failed; }
+        else if large_base(r.db) || hint > sqlite::MAX_PAGER_PAGES {
             var w = Window { db: r.db, wal: r.log, .. };
-            if linux::stat(r.log,info) != 0 || info.size < 0 || info.size > sqlite::LIVE_WAL_LIMIT
-                || (info.size != 0 && (info.size < 32+sqlite::FRAME_SIZE || (info.size-32)%sqlite::FRAME_SIZE != 0))
-                || !scan_window(w,if info.size == 0 { 0 } else { (info.size-32)/sqlite::FRAME_SIZE },"")
-                || !window_catalog(w,target) { result = sqlite::Outcome.Rejected; }
+            if !resume_window(r,w,info.size,mx,target,provision && write_log && writable) {
+                result = sqlite::Outcome.Rejected;
+            }
             else { region.append(w.region[..]); }
         } else if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
             || sqlite::recover_index(base[..],log[..],image,region,provision).len != 0 {
@@ -160,25 +203,32 @@ fn unfinished_append(log: const u8[:], pages: i64, mx: i64, target: sqlite::Targ
     var end = sqlite::WalBoundary {};
     if sqlite::scan_wal(log,end).len != 0 || end.width != sqlite::PAGE_SIZE
         || end.commit != mx || end.tail >= sqlite::FRAME_SIZE { return false; }
-    let count = end.frames-mx+(if end.tail == 0 { 0 } else { 1 });
+    return unfinished_cells(log[32+mx*sqlite::FRAME_SIZE..],log[16..24],pages,target,false);
+}
+
+fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: sqlite::Target, window: bool) -> bool {
+    let count = (tail.len+sqlite::FRAME_SIZE-1)/sqlite::FRAME_SIZE;
+    let limit = if window { WINDOW_LIMIT } else { sqlite::MAX_PAGER_PAGES };
     if count < 1 || count > sqlite::MAX_PAGER_PAGES { return false; }
     var extent = pages;
-    var seen: u8[sqlite::MAX_PAGER_PAGES] = [0;sqlite::MAX_PAGER_PAGES];
+    var seen: u8[>..] = [];
+    seen.resize(limit,0);
     for i in count {
-        let pos = 32+(mx+i)*sqlite::FRAME_SIZE;
-        let frame = log[pos..min(pos+sqlite::FRAME_SIZE,log.len)];
+        let pos = i*sqlite::FRAME_SIZE;
+        let frame = tail[pos..min(pos+sqlite::FRAME_SIZE,tail.len)];
         if frame.len < 4 {
             for b in frame { if b != 0 { return false; } }
             return true;
         }
         let n: i64 = binary::u32be(frame,0);
-        if n < 1 || n > sqlite::MAX_PAGER_PAGES || n > extent+1
+        if n < 1 || n > limit || n > extent+1
             || seen[n-1] != 0 { return false; }
         if target == sqlite::Target.Control && n >= 6 && n <= 8 { return false; }
         // Mutable transactions start on the KV floor or cache table.
         // A Memory transaction may share the floor, but never grant
         // recovery over frames for unrelated state tables.
-        if target != sqlite::Target.Control && i == 0 && n != 2 { return false; }
+        if target != sqlite::Target.Control && i == 0 && n != 2
+            && !(window && target == sqlite::Target.Cache && n > 3) { return false; }
         if target == sqlite::Target.Shard && n >= 5 && n <= 12 { return false; }
         seen[n-1] = 1;
         extent = max(extent,n);
@@ -189,7 +239,7 @@ fn unfinished_append(log: const u8[:], pages: i64, mx: i64, target: sqlite::Targ
             sqlite::put32(expected[..],0,extent);
         }
         if frame[4..min(8,frame.len)] != expected[..min(4,frame.len-4)] { return false; }
-        if frame.len > 8 && frame[8..min(16,frame.len)] != log[16..min(24,frame.len+8)] { return false; }
+        if frame.len > 8 && frame[8..min(16,frame.len)] != salts[..min(8,frame.len-8)] { return false; }
     }
     return true;
 }
@@ -213,9 +263,7 @@ fn resume_catalog(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..
         if start > log.len || sqlite::encode_frames(sqlite::Catalog { target: target },image[..],log[..start],frames).len != 0
             || log.len-start >= frames.len || frames[..log.len-start] != log[start..] { return false; }
     }
-    if linux::lock_exclusive(r.shm,WAL_READ,1) != 0 { return false; }
-    let trimmed = linux::truncate(r.log,keep) == 0 && linux::sync(r.log) == 0;
-    if linux::unlock(r.shm,WAL_READ,1) != 0 || !trimmed { return false; }
+    if !trim_tail(r,keep) { return false; }
     log.resize(keep,0);
     image.clear();
     region.clear();

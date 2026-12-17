@@ -251,3 +251,75 @@ class TestWindow(unittest.TestCase):
             self.assertEqual(wal.stat().st_size,0)
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
         self.assertLess(self.pinned_rss(key,b"r"*200),first+8*1024)
+
+    def test_interrupt(self):
+        db = self.seed(self.cache,2048,900)
+        key = ("ns","k001000")
+        db.execute("UPDATE cache_entries SET status=202 WHERE cache_key=?", (key[1],))
+        prefix = self.cache.with_suffix(".db-wal").read_bytes()
+        new = b"w"*2620
+        def launch(name,log,command,fault=None):
+            root = self.root/name
+            root.mkdir()
+            for file in (self.cache,self.root/"control.db"):
+                (root/file.name).write_bytes(file.read_bytes())
+            (root/"cache.db-wal").write_bytes(log)
+            args = ["-e","inject="+fault] if fault else []
+            proc = subprocess.run(["strace","-qq","-yy","-o","trace","-e","trace=pwrite64,fsync,ftruncate",
+                *args,*CMD,"disposable-storage",*command],env={},cwd=root,capture_output=True,timeout=10)
+            lines = (root/"trace").read_text()
+            if fault:
+                self.assertIn("SIGKILL",lines)
+                self.assertEqual(proc.returncode,-9)
+            else:
+                self.assertEqual((proc.returncode,proc.stderr),(0,b""))
+            return root,lines.splitlines()
+
+        def check(root,body):
+            # Stock independently recovers an untouched twin before DD
+            # performs any trimming, index rebuild or checkpoint.
+            for suffix in (".db",".db-wal"):
+                (root/("stock"+suffix)).write_bytes((root/("cache"+suffix)).read_bytes())
+            with closing(sqlite3.connect(root/"stock.db")) as stock:
+                self.assertEqual(stock.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+                expected = stock.execute(READ,key).fetchall()
+                self.assertEqual(expected[0][2],body)
+            self.assertEqual(run(root,"cache","raw",*key),result(expected,5))
+            run(root,"checkpoint")
+            with closing(sqlite3.connect(root/"cache.db")) as reopened:
+                self.assertEqual(reopened.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+                self.assertEqual(reopened.execute(READ,key).fetchall(),expected)
+
+        def cuts(lines,syscall,file):
+            calls = [line for line in lines if line.startswith(syscall+"(")]
+            return [i+1 for i,line in enumerate(calls) if f"/{file}>" in line]
+
+        put = ("cache","put",*key,payload(new))
+        complete,lines = launch("commit",prefix,put)
+        committed = (complete/"cache.db-wal").read_bytes()
+        self.assertTrue(committed.startswith(prefix))
+        count = (len(committed)-len(prefix))//4120
+        writes = cuts(lines,"pwrite64","cache.db-wal")
+        self.assertEqual(len(writes),count*2)
+        self.assertGreaterEqual(count,4)
+        for i in writes:
+            root,_ = launch(f"frame{i}",prefix,put,f"pwrite64:signal=SIGKILL:when={i}")
+            check(root,bytes(900))
+        sync, = cuts(lines,"fsync","cache.db-wal")
+        root,_ = launch("sync",prefix,put,f"fsync:signal=SIGKILL:when={sync}")
+        check(root,new)
+        bad = bytearray(committed[:-4120])
+        bad[-1] ^= 1
+        (complete/"cache.db-wal").write_bytes(bad)
+        run(complete,"init",rc=3)
+        self.assertEqual((complete/"cache.db-wal").read_bytes(),bad)
+        cp = ("checkpoint",)
+        _,lines = launch("backfill",committed,cp)
+        copies = cuts(lines,"pwrite64","cache.db")
+        self.assertGreaterEqual(len(copies),count)
+        for syscall,file in (("pwrite64","cache.db"),("fsync","cache.db"),("ftruncate","cache.db-wal")):
+            events = cuts(lines,syscall,file)
+            self.assertTrue(events)
+            for i in events:
+                root,_ = launch(f"{syscall}{i}",committed,cp,f"{syscall}:signal=SIGKILL:when={i}")
+                check(root,new)
