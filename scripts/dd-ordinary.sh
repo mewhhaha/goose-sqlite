@@ -57,6 +57,15 @@ for h in 836c4efae609a4bff5a58fbf4290801073ee5f4162d8fee6ea07c93d68f19892 f87b98
     if [[ -f toolchain/$h ]]; then cp "toolchain/$h" "$stage/build/$h.tar.gz"; fi
 done
 if [[ ${DD_COLD_PHASES:-0} == 1 ]]; then /usr/bin/python3 -B tests/dd_cold.py "$stage"; fi
+# Run the optional call-site transformation after the pinned worker
+# registration. Both match the original open/schema error path.
+if [[ ${DD_SHARD_UNIT:-0} == 1 ]]; then
+    cp scripts/dd_shard_unit.py "$stage/integration/"
+    runner="$stage/integration/full_guest.py"
+    test "$(grep -Fxc '        live_registered.install_workers(dest,src)' "$runner")" = 1
+    sed -i '/^        live_registered\.install_workers(dest,src)$/a\        import dd_shard_unit\n        dd_shard_unit.install(dest)' "$runner"
+    echo "TEST ONLY staged DD first-shard unit $rev"
+fi
 cd "$stage"
 PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$rev" "$codecs" "$https" "$stock"
 if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
