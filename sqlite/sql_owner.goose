@@ -541,7 +541,7 @@ fn bound_key(c: const Connection&, cache: bool) -> sqlite::IndexKey {
 
 fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
     let cache = w.target == sqlite::Target.Cache;
-    if c.plan == Plan.Wal { return 1; }
+    if c.plan == Plan.Wal { return if pager_linux::admit_memory(w) { 1 } else { -1 }; }
     if (cache && c.plan == Plan.CheckCache) || (!cache && (c.plan == Plan.CheckShard || c.plan == Plan.Seed)) {
         c.changes = 0;
         return 0;

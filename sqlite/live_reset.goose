@@ -157,7 +157,7 @@ fn verify_base(w: Window&, through: i64) -> bool {
 fn reset_window<S>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&) -> sqlite::Outcome {
     var w = Window { db: r.db, wal: r.log, .. };
     let kind = if target == sqlite::Target.None { sqlite::Target.Shard } else { target };
-    if !scan_window(w,mx,r.header[..]) || !window_catalog(w,kind)
+    if !scan_window(w,mx,r.header[..]) || !window_catalog(w,kind) || !admit_memory(w)
         || (kind == sqlite::Target.Shard && window_floor(w) < 0) { return sqlite::Outcome.Rejected; }
     if mx == 0 { return sqlite::Outcome.Committed; }
     let prior = linux::load_acquire(r.region,96);

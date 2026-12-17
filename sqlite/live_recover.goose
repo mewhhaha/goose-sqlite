@@ -116,7 +116,7 @@ fn trim_tail(r: WalReader&, keep: i64) -> bool {
 // a trailing partial transaction. A complete bad checksum is never a cut.
 fn resume_window(r: WalReader&, w: Window&, length: i64, mx: i64, target: sqlite::Target, trim: bool) -> bool {
     if length < 0 || length > sqlite::LIVE_WAL_LIMIT || !scan_window(w,mx,"")
-        || !window_catalog(w,target) { return false; }
+        || !window_catalog(w,target) || !admit_memory(w) { return false; }
     let keep = if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE };
     if length == keep { return true; }
     let pos = max(32,keep);

@@ -4,6 +4,7 @@
 namespace pager_linux;
 import sqlite.live_wal;
 import sqlite.catalog;
+import sqlite.shard_audit;
 import sqlite.wal_index;
 import linux.file;
 import binary;
@@ -440,4 +441,17 @@ fn next_key(w: Window&, path: Path&, arity: i64, row: sqlite::Row&) -> i64 {
         return 1;
     }
     return 0;
+}
+
+// Only on admission and recovery. Preserve the page window and avoid
+// rechecking unrelated rows on every subsequent indexed statement.
+fn admit_memory(w: Window&) -> bool {
+    if w.target != sqlite::Target.Shard { return true; }
+    let table = fetch(w,5);
+    if table.len != 4096 { return false; }
+    let split = table[0] != 13;
+    let index = fetch(w,6);
+    if index.len != 4096 { return false; }
+    if !split && index[0] == 10 { return true; }
+    return sqlite::audit_shard(w,w.pages) && window_floor(w) >= 0;
 }

@@ -39,7 +39,7 @@ fn install_catalog(f: Files&, target: sqlite::Target) -> sqlite::Outcome {
     if state != sqlite::Io.Ok && state != sqlite::Io.JournalPresent { return sqlite::lock_result(state); }
     if large_base(f.db) {
         var w = Window { db: f.db, wal: linux::File {}, .. };
-        if state != sqlite::Io.Ok || !scan_window(w,0,"") || !window_catalog(w,target) { return sqlite::Outcome.Rejected; }
+        if state != sqlite::Io.Ok || !scan_window(w,0,"") || !window_catalog(w,target) || !admit_memory(w) { return sqlite::Outcome.Rejected; }
     } else {
         var base: u8[>..] = [];
         if !read_extent(f.db,sqlite::MAX_PAGER_PAGES*4096,base,true) { return sqlite::Outcome.Rejected; }

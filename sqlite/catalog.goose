@@ -2,6 +2,7 @@
 // DD has no ALTER sequence. Only exact ordered catalog prefixes may grow.
 namespace sqlite;
 import sqlite.leaf;
+import sqlite.shard_audit;
 import sqlite.wal_append;
 import sqlite.journal;
 import std;
@@ -37,6 +38,15 @@ fn catalog_prefix(db: Database, target: Target) -> bool {
         || binary::u32be(db.image,52) != 0 || binary::u32be(db.image,64) != 0 { return false; }
     var ref: u8[>..] = [];
     if db.pages >= 12 {
+        // A split Memory tree is readable, but the compact mutation
+        // editor still requires shard_layout and cannot flatten its roots.
+        if db.image[18] == 2 && (page(db,5)[0] != 13 || page(db,6)[0] != 10) {
+            if !state_size(db.pages) || page(db,1)[100] != 13 || create_shard(ref).len != 0 { return false; }
+            let expected,err = open(ref[..]);
+            var source = ImageSource { db };
+            return err.len == 0 && matches_schema(db,expected) && audit_shard(source,db.pages)
+                && persisted_floor(db) >= 0;
+        }
         if !shard_layout(db) { return false; }
     } else if create_shard(ref,db.pages).len != 0 || !matches_catalog(db,ref[..]) { return false; }
     if missing_seed(db) {
