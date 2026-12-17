@@ -27,10 +27,10 @@ def footprint(pid):
     return [len(group),*total]
 
 
-def compare(stock,baseline,candidate,identity=None,*,opening=False):
+def compare(stock,baseline,candidate,identity=None,*,label="unit"):
     if not __debug__ or sqlite3.sqlite_version!="3.46.1":
         raise SystemExit("Require assertions and SQLite 3.46.1")
-    cases=[("stock",stock),("baseline",baseline),("open" if opening else "unit",candidate)]
+    cases=[("stock",stock),("baseline",baseline),(label,candidate)]
     if identity:
         cases.append(("identity",identity))
     tags=tuple(dict(cases))
@@ -70,9 +70,9 @@ def compare(stock,baseline,candidate,identity=None,*,opening=False):
 
 
 if __name__=="__main__":
-    if sys.argv[1:2]==["--open"]:
+    if sys.argv[1:2] in (["--open"],["--lookup"]):
         if len(sys.argv)!=5:
-            raise SystemExit("--open requires stock, baseline and candidate")
-        compare(*map(Path,sys.argv[2:]),opening=True)
+            raise SystemExit("Comparison requires stock, baseline and candidate")
+        compare(*map(Path,sys.argv[2:]),label=sys.argv[1][2:])
     else:
         compare(*map(Path,sys.argv[1:]))

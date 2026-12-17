@@ -1653,3 +1653,11 @@ request 42. Every row reports the exact frame count. Timed sections
 distinguish private directory and latest-map work, checksum validation,
 frame transfer and page reads. The same-call tick column estimates the
 clock cost per frame. Never subtract times from different HTTP requests.
+
+For the ordinary HTTP comparison use `DD_MATCHED_READS=lookup` and
+the pinned stock DD argument in `scripts/dd-ordinary.sh`. Keep the
+[primary wall and diagnostic samples](benchmarks/dd-reads/ac15047-release.dat)
+separate. Measure CPU, elapsed time, run queue delay and faults on the
+same diagnostic request. Use 24 diagnostic starts for zero and one
+frame and six for 33. The checker verifies executable hashes, trial
+order, stable task membership, sample cardinality and logical I/O parity.

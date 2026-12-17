@@ -40,7 +40,9 @@ case ${DD_MATCHED_READS:-0} in
           baseline=4c7127135403798895d977941f8895771c30d966 ;;
     words) rev=b93fcd40bdbc5d16be0dd9a2d2162c6e3da7760d
            baseline=4c7127135403798895d977941f8895771c30d966 ;;
-    *) echo "DD_MATCHED_READS must be 0, 1, arena, bootstrap, identity, open, words or tail" >&2; exit 2 ;;
+    lookup) rev=ac15047c98fdc3693814cd568d420e1efd9f605b
+            baseline=49ee0bf243a5e6a03477c6629fd8f677055c97a0 ;;
+    *) echo "DD_MATCHED_READS must be 0, 1, arena, bootstrap, identity, open, words, lookup or tail" >&2; exit 2 ;;
 esac
 git cat-file -e "$rev^{commit}"
 host=1d0d203a643abe5cec465d19d623fd67ed24c137
@@ -98,6 +100,10 @@ if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$baseline" "$codecs" "$https" ""
     if [[ $DD_MATCHED_READS == identity ]]; then
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$stock" "$stage/$baseline" "$stage/$prior" "$stage/$rev"
+        exit 0
+    fi
+    if [[ $DD_MATCHED_READS == lookup ]]; then
+        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" --lookup "$stock" "$stage/$baseline" "$stage/$rev"
         exit 0
     fi
     if [[ $DD_MATCHED_READS == open || $DD_MATCHED_READS == words ]]; then
