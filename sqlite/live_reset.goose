@@ -13,35 +13,6 @@ import binary;
 import os;
 import std;
 
-fn restart_header(region: u8[:]) -> bool {
-    let salt: i64 = binary::u32be(region,32);
-    sqlite::put32(region,32,salt+1);
-    if !random_bytes(region[36..40]) { return false; }
-    sqlite::native32(region,16,0);
-    sqlite::seal_header(region[..48]);
-    copy_from(region[48..96],region[..48]);
-    // Reader 1 is available at end zero, the others are unused. The
-    // prior hash entries have no visible frames and are cleared on reuse.
-    sqlite::native32(region,96,0);
-    sqlite::native32(region,104,0);
-    sqlite::native32(region,128,0);
-    return true;
-}
-
-// Keep the copies unequal until all counters are safe for mxFrame=0.
-// A surviving stock reader that encounters a torn pair will serialize
-// recovery on WRITE. Slot-zero readers need only the already synced base.
-fn publish_restart<S>(r: WalReader&, region: const u8[:], observer: S&) -> bool {
-    if !publish_header(r,region[..48],48,observer) { return false; }
-    for offset in [96,104,108,112,116,128] {
-        if !publish_word(r,offset,binary::u32le(region,offset)) { return false; }
-    }
-    linux::shared_barrier();
-    observer.phase("counters",0);
-    return publish_header(r,region[..48],0,observer) && index_header(r.region,r.header[..])
-        && r.header[..] == region[..48] && consistent(r,0);
-}
-
 fn truncate_locked<S>(r: WalReader&, observer: S&, live: bool = false) -> sqlite::Outcome {
     var base: u8[>..] = [];
     var log: u8[>..] = [];
@@ -141,18 +112,6 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) ->
     }
     // Re-read the persisted base and the entire log before publication.
     return truncate_locked(r,observer,true);
-}
-
-// With the complete reset lock set, backfill directly from last frames.
-// A partial prior checkpoint may have copied older versions. Trust only
-// unshadowed pages already known durable, and compare those before I/O.
-fn verify_base(w: Window&, through: i64) -> bool {
-    var page: u8[4096] = [0;4096];
-    for i in w.pages {
-        if w.latest[i] == 0 || w.latest[i] > through { continue; }
-        if !read_exact(w.db,i*4096,page[..]) || page[..] != fetch(w,i+1) { return false; }
-    }
-    return true;
 }
 
 fn reset_window<S>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&) -> sqlite::Outcome {

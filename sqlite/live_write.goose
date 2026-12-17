@@ -2,6 +2,7 @@
 // x64 and powersafe overwrite as on the default SQLite unix VFS.
 namespace pager_linux;
 import sqlite.live_wal;
+import sqlite.window;
 import sqlite.wal_index;
 import sqlite.transaction;
 import linux.file;
@@ -62,7 +63,7 @@ fn append_locked<S,B>(r: WalReader&, dir: const linux::Directory&, batch: const 
     if !confirm_slot(r) { return sqlite::Outcome.Busy; }
     if mx == 0 { return begin_generation(r,dir,batch,observer); }
     let backfill = linux::load_acquire(r.region,96);
-    if mx >= sqlite::LIVE_FRAMES || backfill < 0 || backfill >= mx
+    if mx > sqlite::LIVE_FRAMES || backfill < 0 || backfill > mx
         || linux::load_acquire(r.region,128) < backfill {
         return sqlite::Outcome.Rejected;
     }
@@ -83,7 +84,95 @@ fn append_locked<S,B>(r: WalReader&, dir: const linux::Directory&, batch: const 
     return publish_suffix(r,mx,frames[..],buf,observer);
 }
 
-fn publish_suffix<S>(r: WalReader&, mx: i64, frames: const u8[:], buf: u8[>..]&, observer: S&) -> sqlite::Outcome {
+fn restart_header(region: u8[:]) -> bool {
+    let salt: i64 = binary::u32be(region,32);
+    sqlite::put32(region,32,salt+1);
+    if !random_bytes(region[36..40]) { return false; }
+    sqlite::native32(region,16,0);
+    sqlite::seal_header(region[..48]);
+    copy_from(region[48..96],region[..48]);
+    // Reader 1 is available at end zero, the others are unused. The
+    // prior hash entries have no visible frames and are cleared on reuse.
+    sqlite::native32(region,96,0);
+    sqlite::native32(region,104,0);
+    for off in [108,112,116] { sqlite::native32(region,off,0xffffffff); }
+    sqlite::native32(region,128,0);
+    return true;
+}
+
+// Keep the copies unequal until all counters are safe for mxFrame=0.
+// A surviving stock reader that encounters a torn pair will serialize
+// recovery on WRITE. Slot-zero readers need only the already synced base.
+fn publish_restart<S>(r: WalReader&, region: const u8[:], observer: S&) -> bool {
+    if !publish_header(r,region[..48],48,observer) { return false; }
+    for offset in [96,104,108,112,116,128] {
+        if !publish_word(r,offset,binary::u32le(region,offset)) { return false; }
+    }
+    linux::shared_barrier();
+    observer.phase("counters",0);
+    return publish_header(r,region[..48],0,observer) && index_header(r.region,r.header[..])
+        && r.header[..] == region[..48] && consistent(r,0);
+}
+
+// The DD writer already owns WRITE, shared CKPT and a nonzero mark.
+// Upgrade all four WAL bytes in one OFD operation. A conflicting reader
+// leaves the original shared mark intact and forces an ordinary append.
+fn try_restart<S>(r: WalReader&, mx: i64, frames: u8[:], observer: S&) -> sqlite::Outcome {
+    let physical = append_extent(r,mx);
+    var w = Window { db: r.db, wal: r.log, .. };
+    if physical < 0 || !scan_window(w,mx,r.header[..]) || w.size != w.pages*4096
+        || !verify_base(w,mx) { return sqlite::Outcome.Rejected; }
+    if !map_index(r,w.region.len,false,observer) { return sqlite::Outcome.Failed; }
+    if !lookup_matches(r,w.region[..]) || !confirm_slot(r)
+        || linux::load_acquire(r.region,128) != mx { return sqlite::Outcome.Rejected; }
+    if binary::u32be(w.head[..],12) == 0xffffffff { return sqlite::Outcome.Rejected; }
+    let readers = linux::lock_exclusive(r.shm,WAL_READ+1,4);
+    if readers != 0 { return if linux::lock_busy(readers) { sqlite::Outcome.Busy } else { sqlite::Outcome.Failed }; }
+    let ok = confirm_slot(r) && linux::load_acquire(r.region,96) == w.mx
+        && linux::sync(r.log) == 0 && linux::sync(r.db) == 0;
+    copy_from(w.region[..48],r.header[..]);
+    let reset = ok && restart_header(w.region[..]) && publish_restart(r,w.region[..],observer)
+        && clear_generation(r,observer);
+    // Once mxFrame=0 is published, WRITE and CKPT alone suffice.
+    // Release all reader bytes before the next nonzero publication.
+    if linux::unlock(r.shm,WAL_READ+1,4) != 0 { return sqlite::Outcome.Uncertain; }
+    r.slot = -1;
+    r.pinned = false;
+    if !reset { return sqlite::Outcome.Uncertain; }
+    observer.phase("restart",0);
+    return recycle_locked(r,w,physical,frames,observer);
+}
+
+// The prepared transaction was encoded at the prior end. Its page
+// numbers, commit size and data stay unchanged. Rebase only frame salts
+// and rolling checksums. Sync the old base before retiring any log byte.
+fn recycle_locked<S>(r: WalReader&, w: Window&, physical: i64, frames: u8[:], observer: S&) -> sqlite::Outcome {
+    let seq: i64 = binary::u32be(w.head[..],12);
+    var head: u8[32] = [0;32];
+    sqlite::generation_header(head[..],w.region[32..40],seq+1);
+    var sum = sqlite::WalSum { a: binary::u32be(head[..],24), b: binary::u32be(head[..],28), big: false };
+    for i in (frames.len/sqlite::FRAME_SIZE) {
+        let frame = frames[i*sqlite::FRAME_SIZE..(i+1)*sqlite::FRAME_SIZE];
+        copy_from(frame[8..16],head[16..24]);
+        sqlite::accumulate(sum,frame[..8]);
+        sqlite::accumulate(sum,frame[24..]);
+        sqlite::put32(frame,16,sum.a);
+        sqlite::put32(frame,20,sum.b);
+    }
+    if !write_header(r,head[..],observer) { return sqlite::Outcome.Uncertain; }
+    var fresh: u8[>..] = [];
+    fresh.resize(SHM_SIZE,0);
+    return publish_frames(r,0,32,frames,fresh[..],observer,physical);
+}
+
+fn publish_suffix<S>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..]&, observer: S&) -> sqlite::Outcome {
+    if linux::load_acquire(r.region,96) == mx {
+        if !r.may_backfill || r.slot <= 0 || frames.len > sqlite::FIRST_REGION_FRAMES*sqlite::FRAME_SIZE {
+            return sqlite::Outcome.Rejected;
+        }
+        let status = try_restart(r,mx,frames,observer);
+        if status != sqlite::Outcome.Busy { return status; }
+    }
     let last = mx + frames.len/sqlite::FRAME_SIZE;
     if last > sqlite::LIVE_FRAMES { return sqlite::Outcome.Rejected; }
     let active = sqlite::index_bytes(mx);
@@ -113,18 +202,28 @@ fn publish_suffix<S>(r: WalReader&, mx: i64, frames: const u8[:], buf: u8[>..]&,
 }
 
 fn publish_frames<S>(r: const WalReader&, mx: i64, start: i64, frames: const u8[:],
-                     buf: u8[:], observer: S&) -> sqlite::Outcome {
+                     buf: u8[:], observer: S&, reuse: i64 = 0) -> sqlite::Outcome {
     var header: u8[48] = [0; 48];
     sqlite::next_header(r.header[..],frames[..],header[..]);
     let count = frames.len/sqlite::FRAME_SIZE;
     for i in count {
         let offset = i*sqlite::FRAME_SIZE;
         let frame = frames[offset..offset+sqlite::FRAME_SIZE];
+        // In a reused sector the old salt remains invalid while its
+        // payload changes. Never expose an old payload under new salts
+        // at a syscall boundary. New EOF frames use header-first order.
+        if start+offset < reuse {
+            let bytes,err = linux::write_at(r.log,start+offset+24,frame[24..]);
+            if bytes != 4096 || err != 0 { return sqlite::Outcome.Uncertain; }
+            observer.phase("payload",i);
+        }
         let h, rc = linux::write_at(r.log,start+offset,frame[..24]);
         if h != 24 || rc != 0 { return sqlite::Outcome.Uncertain; }
         observer.phase("header",i);
-        let n, issue = linux::write_at(r.log,start+offset+24,frame[24..]);
-        if n != 4096 || issue != 0 { return sqlite::Outcome.Uncertain; }
+        if start+offset >= reuse {
+            let n, issue = linux::write_at(r.log,start+offset+24,frame[24..]);
+            if n != 4096 || issue != 0 { return sqlite::Outcome.Uncertain; }
+        }
         observer.phase("frame",i);
     }
     if linux::sync(r.log) != 0 { return sqlite::Outcome.Uncertain; }
@@ -229,7 +328,9 @@ fn generation_extent(file: const linux::File&, size: i64) -> i64 {
         nonce = second;
         pos -= sqlite::FRAME_SIZE;
     }
-    return size;
+    // A process may die just after syncing the new header, before
+    // replacing any of the obsolete frames. Require the previous salt.
+    return if prior == 1 { 32 } else { size };
 }
 
 // Return the physical size so a publisher can retire an old suffix
@@ -307,12 +408,17 @@ fn publish_generation<S>(r: WalReader&, dir: const linux::Directory&, prefix: co
     let cleared = confirm_slot(r) && clear_generation(r,observer);
     if linux::unlock(r.shm,WAL_READ+1,4) != 0 || !cleared { return sqlite::Outcome.Failed; }
     observer.phase("locked",0);
-    let n,rc = linux::write_at(r.log,0,prefix[..]);
-    if n != 32 || rc != 0 { return sqlite::Outcome.Uncertain; }
-    observer.phase("walheader",0);
-    if linux::sync(r.log) != 0 { return sqlite::Outcome.Uncertain; }
-    observer.phase("headersync",0);
+    if !write_header(r,prefix,observer) { return sqlite::Outcome.Uncertain; }
     if linux::sync(dir) != 0 { return sqlite::Outcome.Uncertain; }
     observer.phase("namesync",0);
     return publish_frames(r,0,32,frames[..],buf[..],observer);
+}
+
+fn write_header<S>(r: const WalReader&, header: const u8[:], observer: S&) -> bool {
+    let n,rc = linux::write_at(r.log,0,header);
+    if n != 32 || rc != 0 { return false; }
+    observer.phase("walheader",0);
+    if linux::sync(r.log) != 0 { return false; }
+    observer.phase("headersync",0);
+    return true;
 }

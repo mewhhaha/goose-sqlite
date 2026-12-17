@@ -358,7 +358,17 @@ fn main() {
         ddsql::allow_writes = true;
         let db = dd_db_open(argv[2]);
         if db <= 0 { abort("open cut"); }
-        var hook = ResetCut { stop: argv[3] };
+        if argv[3].len > 8 && argv[3][..8] == "recycle-" {
+            var monitor = ResetCut { stop: argv[3][8..], .. };
+            var batch: u8[>..] = [];
+            var rows: u8[>..] = [];
+            example_batch(batch);
+            assert(dd_db_exec(db,"BEGIN IMMEDIATE","") >= 0 && db_batch(db,true,batch[..],rows));
+            let i = ddsql::owner(db);
+            let _ = ddsql::publish(ddsql::pool[i],ddsql::writes[i],monitor);
+            abort("missed recycle cut");
+        }
+        var hook = ResetCut { stop: argv[3], .. };
         let _ = ddsql::attempt_reset(ddsql::pool[ddsql::owner(db)],hook);
         abort("missed reset cut");
     }
@@ -697,13 +707,15 @@ fn cached_read(cache: KvRows&, db: i64, shard: i64, key: const u8[:], op: const 
     flush_stdout();
 }
 
-struct ResetCut { stop: const u8[:] }
+struct ResetCut { stop: const u8[:], final: bool = false }
 fn accept(h: ResetCut&, image: const u8[:]) -> bool {
     var validator = ddsql::CheckpointHook {};
     return ddsql::accept(validator,image);
 }
 fn phase(h: ResetCut&, label: const u8[:], n: i64) {
     var point: u8[>..] = [];
+    if label == "synced" { h.final = true; }
+    if h.final && (label == "half" || label == "copy") { point.append("final"); }
     format(point,label,n);
     if point[..] == h.stop { pause(); }
 }

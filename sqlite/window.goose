@@ -455,3 +455,15 @@ fn admit_memory(w: Window&) -> bool {
     if !split && index[0] == 10 { return true; }
     return sqlite::audit_shard(w,w.pages) && window_floor(w) >= 0;
 }
+
+// With the complete reset lock set, backfill directly from last frames.
+// A partial prior checkpoint may have copied older versions. Trust only
+// unshadowed pages already known durable, and compare those before I/O.
+fn verify_base(w: Window&, through: i64) -> bool {
+    var page: u8[4096] = [0;4096];
+    for i in w.pages {
+        if w.latest[i] == 0 || w.latest[i] > through { continue; }
+        if !read_exact(w.db,i*4096,page[..]) || page[..] != fetch(w,i+1) { return false; }
+    }
+    return true;
+}

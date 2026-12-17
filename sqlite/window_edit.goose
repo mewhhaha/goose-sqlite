@@ -222,7 +222,7 @@ fn publish_window<S>(w: Window&, tx: sqlite::ChangeSet&, r: WalReader&, dir: con
     }
     tx.ready = true;
     let pages = sqlite::prepared_pages(tx,true);
-    if pages == 0 || w.mx+tx.numbers.len > sqlite::LIVE_FRAMES { return sqlite::Outcome.Rejected; }
+    if pages == 0 { return sqlite::Outcome.Rejected; }
     if !confirm_slot(r) || w.mx != binary::u32le(r.header[..],16) { return sqlite::Outcome.Busy; }
     if w.mx == 0 {
         if r.slot != 0 || !empty_extent(r) || !separate_files(r.db,r.shm) { return sqlite::Outcome.RecoveryRequired; }
@@ -233,7 +233,7 @@ fn publish_window<S>(w: Window&, tx: sqlite::ChangeSet&, r: WalReader&, dir: con
         w.b = binary::u32be(w.head[..],28);
     } else {
         let prior = linux::load_acquire(r.region,96);
-        if prior < 0 || prior >= w.mx || linux::load_acquire(r.region,128) < prior
+        if prior < 0 || prior > w.mx || linux::load_acquire(r.region,128) < prior
             || append_extent(r,w.mx) < 0 { return sqlite::Outcome.RecoveryRequired; }
     }
     var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };

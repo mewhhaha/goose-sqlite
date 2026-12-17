@@ -40,7 +40,7 @@ fn names_match(c: const Connection&) -> bool {
 
 // Never wait for one lock while holding another. Take all WAL readers
 // before backfill. This intentionally forgoes partial progress on BUSY.
-fn attempt_reset<S>(c: Connection&, hook: S&, restart_only: bool = false) -> sqlite::Outcome {
+fn attempt_reset<S>(c: Connection&, hook: S&) -> sqlite::Outcome {
     let control = linux::lock_exclusive(c.reader.shm,pager_linux::WAL_WRITE,3);
     if control != 0 { return pager_linux::lock_status(control); }
     var result = sqlite::Outcome.Rejected;
@@ -48,10 +48,7 @@ fn attempt_reset<S>(c: Connection&, hook: S&, restart_only: bool = false) -> sql
         let mx: i64 = binary::u32le(c.reader.header[..],16);
         let first = if linux::load_acquire(c.reader.region,96) == mx { 1 } else { 0 };
         let start = pager_linux::WAL_READ + first;
-        // A concurrent writer may have advanced the end between
-        // releasing BEGIN and this lock. Restart the acquisition then.
-        let lock = if restart_only && first == 0 { linux::AGAIN }
-            else { linux::lock_exclusive(c.reader.shm,start,5-first) };
+        let lock = linux::lock_exclusive(c.reader.shm,start,5-first);
         if lock == 0 {
             result = pager_linux::backfill_and_reset(c.reader,hook,c.target);
             if linux::unlock(c.reader.shm,start,5-first) != 0 { result = sqlite::Outcome.Uncertain; }

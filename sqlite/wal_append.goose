@@ -9,11 +9,11 @@ import std;
 
 // A newly attached first writer has checkpoint sequence zero. The
 // publisher supplies fresh salt bytes before the header is synchronized.
-fn generation_header(header: u8[:], salts: const u8[:]) {
+fn generation_header(header: u8[:], salts: const u8[:], sequence: i64 = 0) {
     put32(header,0,0x377f0682);
     put32(header,4,3007000);
     put32(header,8,4096);
-    put32(header,12,0);
+    put32(header,12,sequence);
     copy_from(header[16..24],salts);
     var sum = WalSum { big: false, .. };
     accumulate(sum,header[..24]);

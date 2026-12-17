@@ -73,7 +73,7 @@ fn acquire(c: Connection&) -> i64 {
         return if linux::lock_busy(ckpt) { -2 } else { -1 };
     }
     if pager_linux::index_header(c.reader.region,c.reader.header[..]) {
-        let pin = pager_linux::pin_slot(c.reader,true);
+        let pin = pager_linux::pin_slot(c.reader,true,false,c.reader.may_backfill);
         if pin == pager_linux::Pin.Pinned {
             c.reader.pinned = true;
             c.active = true;
@@ -91,22 +91,13 @@ fn lock_writer(c: Connection&) -> i64 {
     loop {
         let rc = acquire(c);
         if rc == 0 {
-            if c.reader.slot != 0 || binary::u32le(c.reader.header[..],16) == 0 { break; }
-            // FULL backfill left a nonempty generation. Never upgrade
-            // a loan in place. Restart only that exact fully copied end.
-            if !release_writer(c) { return -1; }
-            if !c.reader.may_backfill { return -1; }
-            var hook = CheckpointHook { target: c.target };
-            let reset = attempt_reset(c,hook,true);
-            if reset == sqlite::Outcome.Committed { continue; }
-            if reset != sqlite::Outcome.Busy {
-                if reset != sqlite::Outcome.Rejected { close(c.db); }
-                return -1;
-            }
-        } else if rc != -2 { return rc; }
+            if c.reader.slot != 0 || binary::u32le(c.reader.header[..],16) == 0 { return 0; }
+            let _ = release_writer(c);
+            return -1;
+        }
+        if rc != -2 { return rc; }
         if !pager_linux::busy_delay(wait) { return -2; }
     }
-    return 0;
 }
 
 fn writer_image(c: Connection&, image: u8[>..]&) -> i64 {
@@ -267,7 +258,7 @@ fn publish_kv_window(c: Connection&, pending: const Pending&, op: sqlite::Mutati
     return pager_linux::publish_window(w,tx,c.reader,c.dir,hook);
 }
 
-fn publish(c: Connection&, tx: const Pending&) -> sqlite::Outcome {
+fn publish<S>(c: Connection&, tx: const Pending&, hook: S&) -> sqlite::Outcome {
     if tx.control {
         var monitor = Recovery {};
         let op = sqlite::Deployment { history: tx.data[..tx.history_end], active: tx.data[tx.history_end..tx.used] };
@@ -286,7 +277,6 @@ fn publish(c: Connection&, tx: const Pending&) -> sqlite::Outcome {
         return publish_kv_window(c,tx,ops[0]);
     }
     let batch = sqlite::Batch { ops: ops[..], floor: tx.hint, positions: tx.positions[..tx.size], .. };
-    var hook = Recovery {};
     let result = pager_linux::append_locked(c.reader,c.dir,batch,hook);
     // Rejected precedes all writes. Never retry an uncertain append.
     if result == sqlite::Outcome.Rejected && tx.at_limit && ops.len == 1 {
@@ -330,7 +320,8 @@ fn execute(c: Connection&, tx: Pending&) -> i64 {
 }
 
 fn commit(c: Connection&, tx: Pending&) -> i64 {
-    let result = publish(c,tx);
+    var hook = Recovery {};
+    let result = publish(c,tx,hook);
     if result == sqlite::Outcome.Committed {
         discard(tx);
         return if release_writer(c) { 0 } else { -1 };

@@ -160,7 +160,7 @@ fn confirm_slot(r: const WalReader&) -> bool {
 // First share a current mark. If permitted, try each reader slot once
 // under EXCLUSIVE. Only actual lock conflicts may advance the search.
 // Slot zero protects database-only readers and must never be assigned.
-fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false) -> Pin {
+fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false, writer: bool = false) -> Pin {
     let mx: i64 = binary::u32le(r.header[..], 16);
     if mx > (sqlite::MAX_IMAGE-32) / 4120 { return Pin.Refused; }
     if !consistent(r, mx) { return changed_header(r,retry); }
@@ -170,7 +170,9 @@ fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false) -> Pin {
     // SQLite readers can ignore the entire WAL once every frame has been
     // backfilled. Lock zero prevents a later checkpoint changing the base.
     // Re-read after acquisition because a writer may have reset the WAL.
-    if backfill == mx {
+    // A DD writer needs a WAL mark even after FULL. Defer any reset
+    // decision to COMMIT, when the actual dirty set is known.
+    if backfill == mx && (!writer || mx == 0) {
         let rc = linux::lock_shared(r.shm, WAL_READ, 1);
         if linux::lock_busy(rc) { return Pin.Busy; }
         if rc != 0 { return Pin.Refused; }
