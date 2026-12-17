@@ -34,6 +34,8 @@ def check(wasm, *, completion=False):
             if name in native:
                 raise ValueError("duplicate Linux binding")
             native[name] = typ
+        if completion and ((name.startswith(b"posix_") and name != b"posix_pin_cpu") or name == b"process_exit"):
+            raise ValueError(("unbound process import",name))
         if completion and name == b"dd_completion_fd":
             raise ValueError("unbound completion descriptor")
         if name == b"dd_notify":
@@ -69,7 +71,7 @@ def launch(work, linux, opt):
     tree = full_dd.sources(work)
     link.build(tree,opt,work/"dd-sql")
     stage(tree,linux,work/"dd-sql.unlinked.wasm")
-    dd.install_completion(tree)
+    dd.bind_server_platform(tree)
     products = work/"toolchain/linux"
     products.mkdir(parents=True)
     for path in (linux/"build").glob("*.tar.gz"):

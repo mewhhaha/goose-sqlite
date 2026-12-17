@@ -7,7 +7,7 @@ stock=${2:?a verified stock DD executable is required}
 echo "38ab9ebcaff9c8696d4026b0a59167ed4518f2dcd498faa689808e5cb3a86179  $stock" | sha256sum -c -
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-git -C "$linux" archive b89d44f5115be9ab2d67db4a2fb56e06c7140583 | tar -xf - -C "$stage"
+git -C "$linux" archive cf2ab243fb5e868f842b7fd3a2e5df9bac649342 | tar -xf - -C "$stage"
 cmp vendor/dd-abi/sql_abi.tsv "$stage/integration/sql_abi.tsv"
 (cd vendor/goose-linux && sha256sum --quiet -c SHA256SUMS)
 (cd vendor/dd-abi && sha256sum -c SHA256SUMS)
@@ -31,6 +31,8 @@ for opt in -O0 -O2; do
     GOOSEW_DAEMON=0 /usr/bin/python3 -B scripts/dd_link.py "$stage/dd-$rev/src" "$opt"
     PYTHONPATH="$stage/integration" timeout 120 /usr/bin/python3 -B tests/dd_restart.py "$stock"
     echo "PASS $opt · stock DD restart after candidate SQL publication and rollback"
+    PYTHONPATH="$stage/integration" timeout 120 /usr/bin/python3 -B tests/dd_service.py "$stock"
+    echo "PASS $opt · stock DD KV routing and cache rebuild"
     PYTHONPATH="$stage/integration" GOOSEW_DAEMON=0 GOOSE_OPT="$opt" timeout 360 /usr/bin/python3 -B tests/dd_native.py "$stock"
     echo "PASS $opt · composed native public loop with a Goose-created control database"
 done
