@@ -45,7 +45,7 @@ fn reader_limit(r: const WalReader&, log: const u8[:], mx: i64) -> i64 {
 fn prefix_matches(r: const WalReader&, region: const u8[:], mx: i64) -> bool {
     if region[12..40] != r.header[12..40] { return false; }
     for i in mx {
-        let offset = 136+i*4;
+        let offset = sqlite::frame_address(i+1).page_offset;
         if linux::load_acquire(r.region,offset) != binary::u32le(region,offset) { return false; }
     }
     for i in 4096..8192 {

@@ -1,11 +1,8 @@
-// First SQLite wal-index region, native little endian on Linux x86-64.
+// SQLite wal-index regions, native little endian on Linux x86-64.
 namespace sqlite;
 import sqlite.wal_append;
 import binary;
 import std;
-
-const REGION_BYTES: i64 = 32768;
-const REGION_WAL_LIMIT: i64 = 32 + FRAME_SIZE * FIRST_REGION_FRAMES;
 
 fn native32(buf: u8[:], offset: i64, value: i64) {
     for j in 4 { buf[offset+j] = (value >> (8*j)) as! u8; }
@@ -30,10 +27,10 @@ fn seal_header(header: u8[:]) {
     native32(header, 44, sum.b);
 }
 
-// Canonical index for a clean generation. Requiring unused slots to be zero
-// refuses rollback debris, interrupted publication and stale tail entries.
-fn index_entry(buf: u8[:], frame: i64, page: i64) -> i64 {
-    native32(buf,136+4*(frame-1),page);
+fn index_entry(buf: u8[:], addr: FrameAddress, page: i64) -> i64 {
+    if buf.len != REGION_BYTES || addr.local_frame < 1 || addr.local_frame > REGION_FRAMES { return -1; }
+    native32(buf,addr.page_offset,page);
+    let frame = addr.local_frame;
     var slot = (page*383) % 8192;
     for probe in frame {
         let pos = 16384+2*slot;
@@ -89,10 +86,20 @@ fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
     native32(region[..],104,end.commit);
     for i in 2..5 { native32(region[..],100+i*4,0xffffffff); }
     native32(region[..],128,end.commit);
-    for i in end.frames {
-        if index_entry(region[..],i+1,binary::u32be(log,32+i*FRAME_SIZE)) < 0 {
-            return "index insertion failed";
-        }
-    }
+    if !build_lookup(log,end.frames,region[..]) { return "index insertion failed"; }
     return "";
+}
+
+// Fill a zeroed directory/hash area. The owner decides how many regions
+// it can safely expose. Both live recovery and detached probes use this.
+fn build_lookup(log: const u8[:], count: i64, regions: u8[:]) -> bool {
+    if count < 1 || count > (log.len-32)/FRAME_SIZE
+        || regions.len != (frame_address(count).region+1)*REGION_BYTES { return false; }
+    for i in count {
+        let addr = frame_address(i+1);
+        let off = addr.region*REGION_BYTES;
+        let page = binary::u32be(log,32+i*FRAME_SIZE);
+        if index_entry(regions[off..off+REGION_BYTES],addr,page) < 0 { return false; }
+    }
+    return true;
 }

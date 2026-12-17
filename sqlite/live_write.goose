@@ -15,10 +15,7 @@ const WAL_WRITE: i64 = 120;
 fn clean_index(r: const WalReader&, log: const u8[:], buf: u8[:]) -> bool {
     let count: i64 = binary::u32le(r.header[..],16);
     if count < 1 || count > sqlite::FIRST_REGION_FRAMES { return false; }
-    for i in count {
-        let page = binary::u32be(log,32+i*sqlite::FRAME_SIZE);
-        if sqlite::index_entry(buf,i+1,page) < 0 { return false; }
-    }
+    if !sqlite::build_lookup(log,count,buf) { return false; }
     return lookup_matches(r,buf);
 }
 
@@ -38,13 +35,15 @@ fn publish_word(r: const WalReader&, offset: i64, word: u32) -> bool {
 // aligned x64 release store replaces an empty u16 and preserves the adjacent
 // u16 exactly. Stock readers can only observe an old or new complete lane.
 fn publish_entry(r: const WalReader&, buf: u8[:], frame: i64, page: u32) -> bool {
-    let pos = sqlite::index_entry(buf,frame,page);
+    let addr = sqlite::frame_address(frame);
+    if addr.region != 0 { return false; }
+    let pos = sqlite::index_entry(buf,addr,page);
     if pos < 0 { return false; }
     let aligned = pos - pos%4;
     let word = binary::u32le(buf,aligned);
     let before: i64 = word;
-    if linux::load_acquire(r.region,aligned) != before - (frame << ((pos-aligned)*8)) { return false; }
-    return publish_word(r,136+4*(frame-1),page) && publish_word(r,aligned,word);
+    if linux::load_acquire(r.region,aligned) != before - (addr.local_frame << ((pos-aligned)*8)) { return false; }
+    return publish_word(r,addr.page_offset,page) && publish_word(r,aligned,word);
 }
 
 fn publish_header<S>(r: const WalReader&, header: const u8[:], offset: i64, observer: S&) -> bool {
@@ -78,6 +77,7 @@ fn append_locked<S>(r: const WalReader&, expected: i64, op: sqlite::Mutation,
     if sqlite::kv_frames(image[..],prefix[..],expected,op,frames).len != 0 {
         return sqlite::Outcome.Rejected;
     }
+    if mx + frames.len/sqlite::FRAME_SIZE > sqlite::FIRST_REGION_FRAMES { return sqlite::Outcome.Rejected; }
     return publish_frames(r,mx,prefix.len,frames[..],buf[..],observer);
 }
 

@@ -33,7 +33,7 @@ fn write_back<S>(r: const WalReader&, base: u8[:], image: const u8[:], region: c
     var latest: i64[>..] = [];
     latest.resize(pages,0);
     for i in plan.frames {
-        let page: i64 = binary::u32le(region,136+i*4);
+        let page: i64 = binary::u32le(region,sqlite::frame_address(i+1).page_offset);
         if page < 1 || page > pages { return Checkpoint.Refused; }
         latest[page-1] = i+1;
     }

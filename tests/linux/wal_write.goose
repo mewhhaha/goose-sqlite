@@ -27,6 +27,7 @@ fn main() {
     if argv.len == 4 && argv[1] == "reset" { reset(argv[2],argv[3]); return; }
     if argv.len == 4 && argv[1] == "passive" { passive(argv[2],argv[3]); return; }
     if argv.len == 4 && (argv[1] == "recover" || argv[1] == "checkpoint") { recover(argv[2],argv[3],argv[1] == "checkpoint"); return; }
+    if argv.len == 2 && argv[1] == "layout" { layout(); return; }
     if argv.len == 2 && argv[1] == "scan" { scan(); return; }
     if argv.len == 2 && argv[1] == "encode" { encode(op); return; }
     if argv.len == 5 && argv[1] == "disposable" { live(argv[2],argv[3],argv[4],op); return; }
@@ -123,4 +124,15 @@ fn reset(name: const u8[:], stop: const u8[:]) {
     if result == sqlite::Outcome.Busy { exit(7); }
     if result == sqlite::Outcome.Uncertain { exit(5); }
     exit(6);
+}
+
+fn layout() {
+    var log: u8[>..] = [];
+    var buf: u8[>..] = [];
+    var end = sqlite::WalBoundary {};
+    if !read_file("wal.copy",log) || sqlite::scan_wal(log[..],end).len != 0
+        || end.width != 4096 || end.frames == 0 || end.tail != 0 { exit(3); }
+    buf.resize((sqlite::frame_address(end.frames).region+1)*sqlite::REGION_BYTES,0);
+    if !sqlite::build_lookup(log[..],end.frames,buf[..]) { exit(3); }
+    write_stdout(buf[sqlite::DIRECTORY_START..]);
 }

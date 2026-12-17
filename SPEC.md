@@ -274,7 +274,7 @@ These are process and syscall tests on disposable local files. They do not estab
 
 ## WAL append encoding · partial B2 and B6
 
-Both profiles run `tests/gate.py wal-append`. [The encoder](sqlite/wal_append.goose) takes a prepared fixed-size pager change set and an existing committed WAL prefix. The caller must supply the matching snapshot. Restrict the result to 4096-byte pages and 4062 frames in region zero. The [fixture driver](tests/linux/wal_write.goose) in encode mode emits only the suffix. It never edits either input.
+Both profiles run `tests/gate.py wal-append`. [The encoder](sqlite/wal_append.goose) takes a prepared fixed-size pager change set and an existing committed WAL prefix. The caller must supply the matching snapshot. The encoder requires 4096-byte pages and a result within 128 MiB. The live publisher separately enforces the 4062-frame mapped limit. The [fixture driver](tests/linux/wal_write.goose) in encode mode emits only the suffix. It never edits either input.
 
 - [test_recovery](tests/wal_append.py) creates a routed KV insert at floor 4 on the stock DD fixture. A stock SQL transaction on a recovered twin supplies the expected rows. Independently recompute both checksum orders. Require floor, table, PK and page-one frames, unchanged salts and exactly one commit marker. For both orders, stock SQLite alone rebuilds SHM on fresh copies at seven cuts per frame and after corruption in each frame. Verify schema, typed rows and rowids across all six tables, forced PK lookup and integrity. Only a complete valid commit exposes floor 5.
 - **test_refuse** requires no suffix for a damaged prefix, uncommitted frames, stale salt tail, partial frame or stale floor.
@@ -365,3 +365,7 @@ Both direct profiles require `tests/gate.py wal-reset`. [The reset path](sqlite/
 | test_passive_handoff | Run a real stock writer, Goose PASSIVE and attempted reset while still owned. Kill the last stock owner to exclude its cleanup. Require a successful first-owner reset and stock reopen at the committed version. |
 
 A first owner can recover an existing zero-length WAL from a valid same-format base. Starting the next generation in Goose, recycling a nonempty log in place, concurrent reset, automatic scheduling, resizing, DD worker parity and power-loss certification remain open. The DD replacement gate must still return 2.
+
+## Shared-index layout across regions
+
+Both profiles require [TestScan.test_regions](tests/wal_recover.py) under `wal-recover`. Stock creates 8180 frames and three 32 KiB regions with different pages on each side of the 4062/4063 and 8158/8159 boundaries. On an immutable WAL copy the direct-AOT driver builds the complete page directory and hash arrays with [the same address calculation](sqlite/wal_layout.goose) used in live publication, recovery and checkpointing. Require every byte after the 136-byte control area to match the independently generated stock mapping, including collisions and region-relative frame numbers. The driver emits bytes only. Live publication, reset, checkpoint and first-owner recovery still reject generations requiring additional mapped regions.

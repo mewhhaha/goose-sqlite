@@ -75,6 +75,32 @@ class TestScan(Fixture):
             struct.pack_into(">I",bad,pos,0)
             self.scan(checksum(bad),expected)
 
+    def test_regions(self):
+        # Give stock SQLite three regions and long collision chains with
+        # different page numbers at both region boundaries.
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        count = (len(self.prefix)-32)//STEP
+        for i in range(count+1,8181):
+            if i in (4062,8158):
+                self.db.execute("UPDATE state_floor SET version=version+1")
+            elif i in (4063,8159):
+                self.db.execute("UPDATE memory_outbox SET attempt_count=attempt_count+1")
+            else:
+                self.db.execute("UPDATE worker_kv SET value=?",(str(i).encode(),))
+        self.assertEqual(self.wal.stat().st_size,32+8180*STEP)
+        expected = raw(self.shm)
+        self.assertEqual(len(expected),3*32768)
+        for i in (1,2):
+            self.assertEqual(struct.unpack_from("<I",expected,i*32768-16384-4)[0],2)
+            self.assertEqual(struct.unpack_from("<I",expected,i*32768)[0],11)
+        root = self.ref.root
+        (root/"wal.copy").write_bytes(raw(self.wal))
+        p = subprocess.run([*CMD,"layout"],cwd=root,capture_output=True,timeout=30)
+        self.assertEqual((p.returncode,p.stderr),(0,b""))
+        self.assertEqual(p.stdout,expected[136:])
+        self.assertEqual(raw(self.shm),expected)
+        state(self.db)
+
     def test_reject(self):
         self.scan(self.prefix[:32])
         self.scan(self.prefix[:31])

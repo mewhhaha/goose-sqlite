@@ -2,12 +2,10 @@
 // snapshot and must keep the writer lock through synchronization and release.
 namespace sqlite;
 import sqlite.wal;
+import sqlite.wal_layout;
 import sqlite.kv;
 import binary;
 import std;
-
-const FIRST_REGION_FRAMES: i64 = 4062;
-const FRAME_SIZE: i64 = 4120;
 
 fn append_frames(tx: const ChangeSet&, prefix: const u8[:], out: u8[>..]&) -> const u8[:] {
     let count = tx.numbers.len;
@@ -20,7 +18,7 @@ fn append_frames(tx: const ChangeSet&, prefix: const u8[:], out: u8[>..]&) -> co
     let issue = scan_wal(prefix, end);
     if issue.len != 0 { return issue; }
     if end.width != 4096 || end.pages != tx.db.pages || end.commit == 0
-        || end.frames != end.commit || end.tail != 0 || end.frames + count > FIRST_REGION_FRAMES {
+        || end.frames != end.commit || end.tail != 0 || count > (MAX_IMAGE-prefix.len)/FRAME_SIZE {
         return "unsupported WAL append boundary";
     }
     for number in tx.numbers {
