@@ -1,0 +1,57 @@
+namespace linux;
+
+import binary;
+import linux.fd;
+import linux.socket;
+
+const READ: i64 = 1;
+const WRITE: i64 = 4;
+const ERR: i64 = 8;
+const HUP: i64 = 16;
+const NVAL: i64 = 32;
+
+root struct PollSet {
+    records: u8[>..] = [],
+}
+
+fn reset(set: PollSet&) { set.records.clear(); }
+
+// One Linux pollfd is i32 fd, i16 events, i16 revents. Keep the queue in
+// the application and use this slot index to look up its corresponding item.
+fn watch(set: PollSet&, fd: i64, events: i64) -> i64 {
+    if !valid_fd(fd) { return BAD_FD; }
+    if (events & (READ | WRITE)) != events { return INVALID; }
+    let slot = set.records.len / 8;
+    binary::write_u32le(set.records, fd as u32);
+    binary::write_u16le(set.records, events as u16);
+    binary::write_u16le(set.records, 0);
+    return slot;
+}
+
+fn wait(set: PollSet&, timeout_ms: i64) -> i64 {
+    if timeout_ms < -1 || timeout_ms > 2147483647 { return INVALID; }
+    return linuxabi::socket(linuxabi::POLL, 0, timeout_ms, set.records);
+}
+
+fn ready(set: const PollSet&, slot: i64) -> i64 {
+    if slot < 0 || slot >= set.records.len / 8 { return INVALID; }
+    let flags, _ = binary::read_u16le(set.records, slot * 8 + 6);
+    return flags as i64;
+}
+
+fn wait_one(fd: i64, events: i64, timeout_ms: i64) -> i64 {
+    var set = PollSet{};
+    let slot = watch(set, fd, events);
+    if slot < 0 { return slot; }
+    let rc = wait(set, timeout_ms);
+    if rc <= 0 { return rc; }
+    return ready(set, slot);
+}
+
+// Round up a monotonic deadline to milliseconds. Call again after EINTR
+// instead of restarting a relative timeout. Long waits are capped to i32.
+fn remaining_ms(deadline_ns: i64, now_ns: i64) -> i64 {
+    if deadline_ns <= now_ns { return 0; }
+    let ns = deadline_ns - now_ns;
+    return if ns > 2147483647000000 { 2147483647 } else { 1 + (ns-1)/1000000 };
+}

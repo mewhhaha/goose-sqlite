@@ -3,6 +3,8 @@ import os;
 // Import the pager first, so only the explicitly bound symbols form
 // the final run of imports in the direct Wasm module.
 import sqlite.sql_owner;
+import linux.wakeup;
+import linux.poll;
 import sqlite.sql_abi;
 import sqlite.host;
 import dd_floor;
@@ -303,12 +305,14 @@ fn observer_trace(path: const u8[:]) {
     var stmt: i64 = -1;
     var token = StorageToken {};
     var cache = KvRows {};
+    init_points();
     var sibling: i64 = -1;
     loop {
         line.clear();
         if !read_line(line) { break; }
         let op = line[..];
         var rc: i64 = 0;
+        if op.len > 2 && op[..2] == "m-" { point_action(op,db,shard); continue; }
         if op == "fetch" || op == "reject-read" || op == "fetch73" || op == "fetch-late" || op == "hit" || op == "hit73" || op == "wrong-binding" {
             let key = if op == "fetch73" || op == "hit73" { "73" } else { "k" };
             cached_read(cache,db,shard,key,op);
@@ -379,6 +383,7 @@ fn observer_trace(path: const u8[:]) {
         print(rc);
         flush_stdout();
     }
+    stop_points();
     if sibling > 0 { dd_db_close(sibling); }
     dd_db_close(db);
 }

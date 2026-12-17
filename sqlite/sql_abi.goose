@@ -37,7 +37,7 @@ export fn owned_sql_bind_number(stmt: i64, index: i64, tag: i64, v: i64) -> i64 
     let i = parameter_slot(stmt,index);
     if i < 0 || (tag != 0 && tag != 1) { return -1; }
     var param = Parameter { tag: tag, number: v, .. };
-    if tag == 1 && (pool[i].plan == Plan.MemoryVersion || pool[i].plan == Plan.KvValue) {
+    if tag == 1 && (pool[i].plan == Plan.MemoryVersion || pool[i].plan == Plan.Point || pool[i].plan == Plan.Get || pool[i].plan == Plan.KvValue) {
         var text: u8[>..] = [];
         format(text,v);
         for b,j in text { param.text[j] = b; }
@@ -62,6 +62,7 @@ export fn owned_sql_columns(stmt: i64) -> i64 {
     let i = borrower(stmt);
     if i < 0 { return -1; }
     let p = pool[i].plan;
+    if p == Plan.Point || p == Plan.Get { return 2; }
     return if p == Plan.Floor || p == Plan.KvValue || p == Plan.MemoryVersion || p == Plan.Wal || p == Plan.Full || p == Plan.Foreign { 1 } else { 0 };
 }
 
@@ -74,21 +75,23 @@ export fn owned_sql_next(stmt: i64) -> i64 {
 export fn owned_sql_type(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
+    if col == 1 { return if pool[i].blob_len < 0 { 0 } else { 4 }; }
     if pool[i].plan == Plan.KvValue { return 4; }
-    return if pool[i].plan == Plan.Wal { 3 } else { 1 };
+    return if pool[i].plan == Plan.Wal || pool[i].plan == Plan.Get { 3 } else { 1 };
 }
 
 export fn owned_sql_number(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
-    if pool[i].plan == Plan.KvValue { return -1; }
+    if col == 1 || pool[i].plan == Plan.KvValue || pool[i].plan == Plan.Get { return -1; }
     return pool[i].value;
 }
 
 export fn owned_sql_size(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
-    if pool[i].plan == Plan.KvValue { return pool[i].blob_len; }
+    if col == 1 || pool[i].plan == Plan.KvValue { return pool[i].blob_len; }
+    if pool[i].plan == Plan.Get { return pool[i].params[3].length; }
     var buf: u8[20] = [0;20];
     return bytes(i,buf[..]);
 }
@@ -96,9 +99,14 @@ export fn owned_sql_size(stmt: i64, col: i64) -> i64 {
 export fn owned_sql_copy(stmt: i64, col: i64, ptr: i64, n: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
-    if pool[i].plan == Plan.KvValue {
-        if n != pool[i].blob_len { return -1; }
+    if col == 1 || pool[i].plan == Plan.KvValue {
+        if n < 0 || n != pool[i].blob_len { return -1; }
         if n > 0 { copy_out(ptr,pool[i].blob[..n]); }
+        return 0;
+    }
+    if pool[i].plan == Plan.Get {
+        if n < 0 || n != pool[i].params[3].length { return -1; }
+        if n > 0 { copy_out(ptr,pool[i].params[3].text[..n]); }
         return 0;
     }
     var buf: u8[20] = [0;20];
@@ -128,4 +136,40 @@ export fn owned_sql_version(observer: i64) -> i64 {
     let i = owner(observer);
     if i < 0 { return -1; }
     return sample(pool[i].observer);
+}
+
+// DD's single executor linearizes these transitions. The low bit is
+// lent to one local point reader. The scheduler registers its callback
+// (+2) before releasing a transferred bit so nobody can jump the queue.
+export fn owned_sql_memory_pending(db: i64, delta: i64) {
+    let i = owner(db);
+    if i < 0 { return; }
+    let n = pool[i].memory;
+    if delta == 1 && n >= 0 && n < 2147483646 { pool[i].memory = n+2; return; }
+    if delta == -1 && n >= 2 { pool[i].memory = n-2; return; }
+    // The void ABI cannot report a broken registration sequence.
+    // Refuse local pins and callback admission until this ID is retired.
+    pool[i].memory = -1;
+}
+
+export fn owned_sql_memory_pinned(db: i64) -> i64 {
+    let i = owner(db);
+    if i < 0 || pool[i].memory < 0 { return 1; }
+    return pool[i].memory & 1;
+}
+
+export fn owned_sql_memory_try_pin(db: i64) -> i64 {
+    let i = owner(db);
+    if i < 0 || pool[i].memory != 0 || pool[i].observer.failed { return 0; }
+    pool[i].memory = 1;
+    return 1;
+}
+
+export fn owned_sql_memory_unpin(db: i64) -> i64 {
+    let i = owner(db);
+    if i < 0 { return 0; }
+    let n = pool[i].memory;
+    if n < 1 || (n & 1) == 0 { pool[i].memory = -1; return 0; }
+    pool[i].memory = n-1;
+    return if n > 1 { 1 } else { 0 };
 }

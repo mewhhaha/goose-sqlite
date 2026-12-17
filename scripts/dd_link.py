@@ -15,7 +15,8 @@ from sql_abi import CATALOG, imports, unsigned, vector
 
 BOUND = set("""sql_open dd_db_close sql_prepare sql_parameters sql_columns sql_next
                sql_type sql_number sql_size sql_copy sql_changes sql_finish
-               sql_bind_number sql_bind_bytes sql_observer sql_pending_write sql_version""".split())
+               sql_bind_number sql_bind_bytes sql_observer sql_pending_write sql_version
+               sql_memory_pending sql_memory_pinned sql_memory_try_pin sql_memory_unpin""".split())
 
 
 def uleb(n):

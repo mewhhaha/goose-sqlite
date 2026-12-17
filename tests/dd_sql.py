@@ -50,8 +50,7 @@ class TestOwner(Fixture):
             import dd_link
             expected = {k:dd_link.CATALOG_TYPES[k] for k in dd_link.BOUND}
             self.assertEqual(set(dd_link.CATALOG_TYPES)-set(expected),{
-                "dd_db_checkpoint","sql_memory_pending","sql_memory_pinned",
-                "sql_memory_try_pin","sql_memory_unpin"})
+                "dd_db_checkpoint"})
             raw_module = ELF.with_suffix(".unlinked.wasm")
             dd_link.check(raw_module,expected)
             with self.assertRaises(ValueError):

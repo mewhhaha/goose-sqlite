@@ -346,3 +346,181 @@ class TestLane(Observed):
             step("sample",self.version())
         self.assertIn("INJECTED",trace.read_text().splitlines()[unlocks[-1]-1])
         self.assertEqual(state(self.db),self.old)
+
+
+class TestMemory(Observed):
+    def setUp(self):
+        super().setUp()
+        self.db.executescript("""
+            BEGIN IMMEDIATE;
+            INSERT OR REPLACE INTO memory_meta VALUES('w','b','k',3,1);
+            INSERT OR REPLACE INTO memory_state VALUES('w','b','k','x',x'610062','bin',0,3);
+            COMMIT;
+        """)
+
+    def update(self):
+        self.db.executescript("""
+            BEGIN IMMEDIATE;
+            UPDATE memory_meta SET max_version=4;
+            UPDATE memory_state SET value=x'63',version=4;
+            COMMIT;
+        """)
+
+    def point(self):
+        return self.stock.execute("""
+            SELECT COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0),
+            (SELECT value FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND item_key=?4 AND deleted=0)
+        """,('w','b','k','x')).fetchone()
+
+    def warm(self,step,hit=0):
+        v,data = self.point()
+        step("m-request",hit)
+        if not hit:
+            step("m-query",v)
+        step("m-revision",v)
+        step("m-read",-1)
+        step("m-release")
+        step("m-wrong",-1)
+        step("m-read",data or b"")
+        step("m-held",1)
+
+    def test_point(self):
+        old = state(self.db)
+        with self.actor() as (s,p):
+            self.warm(s)
+            s("m-trap")
+            s("m-drain")
+            self.warm(s,1)
+            s("m-trap")
+            s("queue")
+            s("m-read",-1)
+            s("m-held")
+            s("cancel")
+            with self.hold(123,5):
+                s("m-read",-1)
+            s("m-held")
+            s("m-read",self.point()[1])
+            s("m-trap")
+        self.assertEqual(state(self.db),old)
+        self.db.execute("UPDATE memory_state SET deleted=1")
+        with self.actor() as (s,_):
+            self.warm(s)
+            s("m-trap")
+            self.db.execute("DELETE FROM memory_meta")
+            s("m-read",-1)
+            self.warm(s)
+            s("m-trap")
+
+    def test_notify(self):
+        with self.actor() as (s,p):
+            self.warm(s)
+            s("m-wait")
+            s("m-second")
+            s("m-next",-1)
+            s("m-drain")
+            s("m-trap")
+            s("m-drain",1)
+            s("m-drain")
+            s("m-pin")
+            s("m-next",4)
+            s("m-cancel")
+            s("m-next",5)
+            s("m-cancel2")
+            s("m-read",self.point()[1])
+            s("m-wait")
+            s("m-cancel")
+            s("m-abort")
+            s("m-drain")
+            s("m-next",-1)
+
+    def test_transfer(self):
+        with self.actor() as (s,_):
+            self.warm(s)
+            s("m-wait")
+            s("m-invalid")
+            s("m-transfer")
+            s("m-held")
+            s("m-drain")
+            s("m-next",3)
+            s("m-revision",self.point()[0])
+            s("m-get",b'{"items":[{"k":"x","v":"a\\u0000b"}]}')
+            s("m-next",-1)
+            s("m-pin")
+            s("m-release")
+            s("m-next",4)
+            s("m-cancel")
+            s("m-pin",1)
+            s("m-unpin")
+        state(self.db)
+
+    def test_revision(self):
+        with self.actor() as (s,_):
+            self.warm(s)
+            s("m-transfer")
+            s("m-wait")
+            self.update()
+            s("m-get",-3)
+            s("m-next",4)
+            s("m-cancel")
+            s("m-read",-1)
+            s("m-held")
+            self.warm(s)
+            s("m-transfer")
+            s("m-fail")
+            s("m-pin",1)
+            s("m-unpin")
+        state(self.db)
+
+    def test_race(self):
+        with self.actor() as (s,_):
+            s("m-request")
+            self.update()
+            s("m-query",self.point()[0])
+            s("m-release")
+            s("m-read",-1)
+            self.warm(s)
+            s("m-trap")
+            s("m-read",self.point()[1])
+            s("m-wait")
+            s("close")
+            s("reopen")
+            s("m-pin",1)
+            s("m-trap")
+            s("m-cancel")
+            s("m-held",1)
+            s("m-unpin")
+            s("m-read",-1)
+            s("m-drain")
+        state(self.db)
+
+    def test_counter(self):
+        rng = random.Random(4731)
+        with self.actor() as (s,_):
+            pending = set()
+            held = False
+            for _ in range(100):
+                action = rng.randrange(4)
+                if action == 0:
+                    success = not held and not pending
+                    s("m-pin",int(success))
+                    held |= success
+                elif action == 1 and held:
+                    s("m-unpin",int(bool(pending)))
+                    held = False
+                elif action >= 2:
+                    if action in pending:
+                        s("m-cancel" if action == 2 else "m-cancel2")
+                        pending.remove(action)
+                    else:
+                        s("m-wait" if action == 2 else "m-second")
+                        pending.add(action)
+                s("m-held",int(held))
+            s("close")
+            s("reopen")
+            s("m-underflow")
+            s("m-pin")
+            s("m-held",1)
+            s("close")
+            s("reopen")
+            s("m-unpin")
+            s("m-pin")

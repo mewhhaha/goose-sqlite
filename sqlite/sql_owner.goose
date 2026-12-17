@@ -4,12 +4,13 @@ namespace ddsql;
 import std;
 import sqlite.live_recover;
 import sqlite.linux_store;
+import sqlite.memory;
 import sqlite.leaf;
 import linux.file;
 import sqlite.sql_write;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, KvValue, Begin, Reserve, Upsert, Commit, Rollback }
+enum Plan { Invalid, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -23,6 +24,7 @@ struct Parameter {
 
 struct Connection {
     params: Parameter[7] = [Parameter {}; 7],
+    memory: i64 = 0,
     observer: Observer = Observer {},
     name: u8[247] = [0;247],
     name_len: i64 = 0,
@@ -113,6 +115,12 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "SELECT value FROM worker_kv WHERE worker = ? AND binding = ? AND key = ? AND deleted = 0" {
         return Plan.KvValue;
     }
+    if sql == "SELECT COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0),(SELECT value FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND item_key=?4 AND deleted=0)" {
+        return Plan.Point;
+    }
+    if sql == "SELECT item_key,value FROM memory_state WHERE worker=? AND binding=? AND entity_key=? AND deleted=0 AND item_key=?" {
+        return Plan.Get;
+    }
     if sql == "BEGIN IMMEDIATE" { return Plan.Begin; }
     if sql == "COMMIT" { return Plan.Commit; }
     if sql == "ROLLBACK" { return Plan.Rollback; }
@@ -172,6 +180,7 @@ fn close(db: i64) {
 }
 
 fn parameters(p: Plan) -> i64 {
+    if p == Plan.Point || p == Plan.Get { return 4; }
     if p == Plan.Reserve { return 2; }
     if p == Plan.Upsert { return 7; }
     return if p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
@@ -208,6 +217,33 @@ fn memory_version(c: Connection&, db: sqlite::Database) -> i64 {
             c.value = record.values[3].integer;
         }
     }
+}
+
+// DD's follow-up get rechecks the revision in memory_items.
+// Both scalar subqueries must see the same pinned image, even if a
+// concurrent writer replaces the entity between version and item reads.
+fn point(c: Connection&, db: sqlite::Database) -> i64 {
+    c.blob_len = -1; // SQL NULL, distinct from an empty BLOB
+    let get = c.plan == Plan.Get;
+    if !get && memory_version(c,db) < 0 { return -1; }
+    for i in 4 {
+        if c.params[i].length < 0 || c.params[i].tag == 4 { return if get { 0 } else { 1 }; }
+    }
+    let key = sqlite::Key {
+        worker: c.params[0].text[..c.params[0].length],
+        binding: c.params[1].text[..c.params[1].length],
+        key: c.params[2].text[..c.params[2].length],
+    };
+    var row = sqlite::Row {};
+    let rc = sqlite::memory_lookup(db,5,key,c.params[3].text[..c.params[3].length],row);
+    if rc < 0 { return -1; }
+    if rc == 1 && row.values[6].integer == 0 {
+        let data = sqlite::bytes(row,row.values[4]);
+        if data.len > c.blob.len { return -1; }
+        c.blob_len = data.len;
+        copy_from(c.blob[..data.len],data);
+    } else if get { return 0; }
+    return 1;
 }
 
 // The DD scheduler requests one non-deleted value. Keep the BLOB owned
@@ -258,6 +294,7 @@ fn read(c: Connection&) -> i64 {
     if err.len != 0 { return -1; }
     if c.plan == Plan.KvValue { return kv_value(c,db); }
     if !sqlite::shard_layout(db) { return -1; }
+    if c.plan == Plan.Point || c.plan == Plan.Get { return point(c,db); }
     if c.plan == Plan.MemoryVersion { return memory_version(c,db); }
     if c.plan == Plan.Floor {
         c.value = sqlite::persisted_floor(db);
@@ -302,7 +339,8 @@ fn advance(c: Connection&) -> i64 {
 
 fn row(stmt: i64, col: i64) -> i64 {
     let i = borrower(stmt);
-    if i < 0 || col != 0 || pool[i].step != Step.Row { return -1; }
+    if i < 0 || pool[i].step != Step.Row { return -1; }
+    if col != 0 && (col != 1 || (pool[i].plan != Plan.Point && pool[i].plan != Plan.Get)) { return -1; }
     return i;
 }
 

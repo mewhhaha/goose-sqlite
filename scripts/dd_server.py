@@ -8,9 +8,7 @@ import tempfile
 
 import dd_link as link
 
-UNBOUND = {"dd_db_checkpoint", "sql_memory_pending", "sql_memory_pinned",
-           "sql_memory_try_pin", "sql_memory_unpin"}
-
+UNBOUND = {"dd_db_checkpoint"}
 
 def stage(tree, linux, raw):
     shutil.copytree(link.ROOT/"sqlite", tree/"sqlite", dirs_exist_ok=True)
@@ -21,7 +19,7 @@ def stage(tree, linux, raw):
 
 def check(wasm):
     link.check(wasm, {name: link.CATALOG_TYPES[name] for name in UNBOUND})
-    print("::warning::BLOCKED full DD after 17 SQL bindings", sorted(UNBOUND))
+    print("::warning::BLOCKED full DD after 21 SQL bindings", sorted(UNBOUND))
 
 
 def direct(work, prepared, goosew, opt):
