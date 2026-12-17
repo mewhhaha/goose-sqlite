@@ -16,6 +16,11 @@ if [[ $# -ge 5 ]]; then stock=$(realpath "$5"); fi
 cd "$(dirname "$0")/.."
 root=$PWD
 rev=$(git rev-parse HEAD)
+# Reproduce the published pair after later SQL compatibility changes.
+if [[ ${DD_MATCHED_READS:-0} == 1 ]]; then
+    rev=59193900a663ee2f61410c07d7853e53c7c335c9
+    git cat-file -e "$rev^{commit}"
+fi
 host=1d0d203a643abe5cec465d19d623fd67ed24c137
 codec=eda743b860182a4c4433940cc51680aa1b00bca0
 web=5e8e85621f8328757f691698e4cc4079d33e3c1e
@@ -49,7 +54,7 @@ cd "$stage"
 PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$rev" "$codecs" "$https" "$stock"
 if [[ ${DD_MATCHED_READS:-0} == 1 ]]; then
     test -n "$stock" && test "${DD_COLD_PHASES:-0}" = 0 || exit 2
-    baseline=1ec79bb56eccd326f0fd57bc6206bdc3ad8aeb26
+    baseline=26f7194c581551af34bb733bb960e7582a379db6
     git -C "$root" cat-file -e "$baseline^{commit}"
     echo "Comparing SQLite $baseline and $rev with the same scope policy"
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$baseline" "$codecs" "$https" ""

@@ -97,3 +97,30 @@ The next cross-provider measurement should split default JS snapshot
 delivery into SQL materialization, DD encoding, descriptor transfer
 and guest decode on the same 1,000-field fixture. Preserve cancellation
 at reply transfer and generation checks during worker replacement.
+
+### Memory64 mapped checksum handoff
+
+Use SQLite `59193900a663ee2f61410c07d7853e53c7c335c9` with Linux
+`1d0d203a643abe5cec465d19d623fd67ed24c137`. Linux should stage the
+provider's own `dd_link.intrinsics` and reject a residual
+`env.dd_word_address` alongside the three existing memory primitives.
+This second typed address is lowered to the same local Wasm instruction
+as the byte address. No host registration or shared-memory change is
+needed. Stock reader ownership, the partial-page exclusion, mapping
+guard and full per-statement scans are unchanged.
+
+From this repository, with the four existing verified paths, run
+
+```bash
+DD_MATCHED_READS=1 scripts/dd-ordinary.sh release "$linux" "$codecs" "$https" "$stock_dd"
+DD_MATCHED_READS=1 scripts/dd-ordinary.sh fast "$linux" "$codecs" "$https" "$stock_dd"
+```
+
+The paired mode fixes both SQLite revisions. Omit the variable to test
+current HEAD. Compare ordinary with ordinary on the 100,000-key list.
+Report the retained one and 33 frames separately from checkpointed
+zero frames. Keep scoped series separate. Use the original 1,000-item
+point and default snapshot requests. SQLite owns SQL materialization,
+B-tree and WAL costs. Linux owns the host transfer, Scriptw invocation,
+guest decoding and scheduling split. Keep cancellation, reply-transfer
+and worker generation checks enabled throughout.
