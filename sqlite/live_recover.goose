@@ -96,7 +96,7 @@ fn recent_end(file: const linux::File&, length: i64) -> i64,i64 {
     if length < 32 || length > sqlite::LIVE_WAL_LIMIT { return 0,0; }
     var frame = (length-32)/sqlite::FRAME_SIZE;
     var word: u8[4] = [0;4];
-    for i in 13 {
+    for i in (sqlite::WINDOW_DIRTY+1) {
         if frame == 0 { break; }
         if !read_exact(file,36+(frame-1)*sqlite::FRAME_SIZE,word[..]) { return -1,-1; }
         let pages: i64 = binary::u32be(word[..],0);
@@ -120,7 +120,7 @@ fn resume_window(r: WalReader&, w: Window&, length: i64, mx: i64, target: sqlite
     let keep = if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE };
     if length == keep { return true; }
     let pos = max(32,keep);
-    if !trim || length < pos || length-pos > 12*sqlite::FRAME_SIZE { return false; }
+    if !trim || length < pos || length-pos > sqlite::WINDOW_DIRTY*sqlite::FRAME_SIZE { return false; }
     if mx == 0 {
         var header = sqlite::WalBoundary {};
         if !read_exact(r.log,0,w.head[..]) || sqlite::scan_wal(w.head[..],header).len != 0

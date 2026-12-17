@@ -4,6 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
+    "dd-tree": ("dd_tree", {"TestTree": "rowid index limit kv over promoted"}),
     "dd-ranges": ("dd_ranges", {"TestRanges": "reads"}),
     "dd-window": ("dd_window", {"TestWindow": "cache_read kv_read ceiling siblings floor transition extent interrupt"}),
     "dd-recycle": ("dd_recycle", {"TestRecycle": "cache shard index reject"}),

@@ -2,25 +2,13 @@
 // (including overflow pointers) and separator bounds outside this neighborhood.
 namespace pager_linux;
 import sqlite.window;
+import sqlite.window_tree;
 import sqlite.live_write;
 import sqlite.kv;
 import sqlite.cache;
 import linux.shared;
 import binary;
 import std;
-
-fn stage_page(w: Window&, tx: sqlite::ChangeSet&, n: i64, data: const u8[:]) -> bool {
-    if n <= 1 || n > w.pages+tx.added || data.len != 4096 || tx.numbers.len >= 11 { return false; }
-    for old in tx.numbers { if old == n { return false; } }
-    if n <= w.pages {
-        let before = fetch(w,n);
-        if before.len != 4096 { return false; }
-        if before == data { return true; }
-    }
-    tx.numbers.push(n);
-    tx.dirty.append(data);
-    return true;
-}
 
 root struct Cells {
     bytes: u8[>..] = [],
@@ -64,7 +52,7 @@ fn gather(w: Window&, loc: Location, c: Cells&, list: const sqlite::Child[:], lo
     for j in lo..hi {
         let data = fetch(w,list[j].number);
         let count = node_count(data,true);
-        if count < 1 || data[0] != 13 { return false; }
+        if count < 0 || (count == 0 && loc.rows.depth > 0) || data[0] != 13 { return false; }
         for i in count {
             let off = cell_offset(data,true,i);
             if off < 0 { return false; }
@@ -91,80 +79,118 @@ fn gather(w: Window&, loc: Location, c: Cells&, list: const sqlite::Child[:], lo
         previous = list[j].maximum;
     }
     if adding {
-        if hi != list.len || loc.child != hi-1 || c.ids.len == 0 || loc.id != c.ids[c.ids.len-1]+1 { return false; }
+        if hi != list.len || loc.child != hi-1 || loc.id != (if c.ids.len == 0 { 1 } else { c.ids[c.ids.len-1]+1 }) { return false; }
         add_cell(c,loc.id,record);
         return true;
     }
     return found;
 }
 
-// Use existing leaves first. A split appends one dense page under the
-// same parent. Reject an overfull parent before emitting any frames.
+// Combine encoded rows under one parent. Preserve the old range bound
+// at the right edge, even when stock left a gap after deleting a key.
 fn balance(w: Window&, tx: sqlite::ChangeSet&, loc: Location, record: const u8[:], adding: bool) -> bool {
+    if record.len > 4061 { return false; }
     var list: sqlite::Child[>..] = [];
-    if record.len > 4061 || !siblings(w,loc,list) { return false; }
+    let root = loc.rows.depth == 0;
+    if root { list.push(sqlite::Child { loc.leaf,9223372036854775807 }); }
+    else if !siblings(w,loc,list) { return false; }
     let lo = max(0,min(loc.child-1,list.len-3));
     let hi = min(list.len,lo+3);
     var c = Cells {};
-    if !gather(w,loc,c,list[..],lo,hi,record,adding) || c.ids.len < hi-lo { return false; }
+    if !gather(w,loc,c,list[..],lo,hi,record,adding) { return false; }
     var data: u8[4096] = [0;4096];
     var start = 0;
     var index = 0;
+    var children: sqlite::Child[>..] = [];
     let outer = list[hi-1].maximum;
-    for j in lo..(hi+1) {
-        if j == hi {
-            if w.pages+tx.added >= WINDOW_LIMIT { return false; }
-            tx.added += 1;
-            list.push(sqlite::Child { w.pages+tx.added,outer });
-            var i = list.len-1;
-            while i > hi { list[i] = list[i-1]; i -= 1; }
-            list[hi].number = w.pages+tx.added;
-        }
+    loop {
         sqlite::clear_leaf(data[..],13);
         let first = index;
-        let stop = c.ids.len-max(0,hi-j-1);
-        while index < stop {
+        while index < c.ids.len {
             let end = c.ends[index];
             if sqlite::insert_encoded(data[..],0,index-first,c.bytes[start..end],"").len != 0 { break; }
             start = end;
             index += 1;
         }
-        if index == first || !stage_page(w,tx,list[j].number,data[..]) { return false; }
-        if index == c.ids.len {
-            list[j].maximum = outer;
-            if !sqlite::table_interior(data[..],list[..]) { return false; }
-            return stage_page(w,tx,loc.parent,data[..]);
+        let done = index == c.ids.len;
+        if done && first == 0 && lo == 0 && hi == list.len && loc.rows.depth <= 1 {
+            if !root {
+                for old in list { if !retire_page(w,old.number) { return false; } }
+            }
+            return stage_page(w,tx,loc.table,data[..]);
         }
-        list[j].maximum = c.ids[index-1];
+        if first == index || children.len >= 5 { return false; }
+        let slot = lo+children.len;
+        let number = if !root && slot < hi { list[slot].number } else { take_page(w,tx) };
+        if number == 0 || !stage_page(w,tx,number,data[..]) { return false; }
+        children.push(sqlite::Child { number,if done { outer } else { c.ids[index-1] } });
+        if done { break; }
     }
-    return false;
+    if !root && lo+children.len < hi {
+        for i in (lo+children.len)..hi { if !retire_page(w,list[i].number) { return false; } }
+    }
+    var node = Node { kind: 5, .. };
+    var prior = 0;
+    let total = list.len-(hi-lo)+children.len;
+    for i in total {
+        let part = if i < lo { list[i] } else if i < lo+children.len { children[i-lo] }
+            else { list[i-children.len+hi-lo] };
+        node.links.push(part.number);
+        if i+1 < total {
+            if part.maximum <= prior { return false; }
+            sqlite::write_varint(node.data,part.maximum);
+            node.ends.push(node.data.len);
+            prior = part.maximum;
+        }
+    }
+    var none = Promotion {};
+    return repair(w,tx,loc.rows,max(0,loc.rows.depth-1),node,total < list.len,none);
 }
 
-// A changed key must fit a nonempty leaf. Promoted keys can still be
-// refreshed, since their index entries are unchanged.
-fn edit_index(w: Window&, tx: sqlite::ChangeSet&, loc: Location, key: sqlite::IndexKey, adding: bool) -> bool {
-    let src = fetch(w,loc.index);
-    let count = node_count(src,true);
-    if count < 0 || src[0] != 10 || (!adding && count <= 1) { return false; }
-    var dst: u8[4096] = [0;4096];
-    sqlite::clear_leaf(dst[..],10);
-    for i in (count+1) {
-        if i == loc.key_slot {
-            if !adding { continue; }
-            var record: u8[>..] = [];
-            var item = key;
-            item.rowid = loc.id;
-            sqlite::index_record(record,item);
-            if sqlite::insert_leaf(dst[..],0,0,record[..]).len != 0 { return false; }
+fn edit_index(w: Window&, tx: sqlite::ChangeSet&, loc: Location&, key: sqlite::IndexKey, adding: bool) -> bool {
+    var node = Node {};
+    var replacement = Promotion {};
+    var n = loc.index;
+    if !adding {
+        let data = fetch(w,n);
+        if data.len != 4096 { return false; }
+        if data[0] == 2 {
+            replacement.depth = loc.keys.depth;
+            let ptr = cell_offset(data,false,loc.key_slot);
+            if ptr < 0 { return false; }
+            n = binary::u32be(data,ptr);
+            loop {
+                if n <= sqlite::root_count(w.target) || loc.keys.depth+1 >= 32 { return false; }
+                let child = fetch(w,n);
+                if child.len != 4096 || (child[0] != 2 && child[0] != 10) { return false; }
+                let count = node_count(child,child[0] == 10);
+                if count < 1 { return false; }
+                loc.keys.depth += 1;
+                loc.keys.pages[loc.keys.depth] = n;
+                loc.keys.slots[loc.keys.depth] = count;
+                if child[0] == 10 { break; }
+                n = binary::u32be(child,8);
+            }
         }
-        if i == count { break; }
-        var pos = cell_offset(src,true,i);
-        if pos < 0 { return false; }
-        let size,ok = sqlite::read_varint(src,pos);
-        if !ok || size < 1 || size > min(1002,4096-pos)
-            || sqlite::insert_leaf(dst[..],0,0,src[pos..pos+size]).len != 0 { return false; }
     }
-    return stage_page(w,tx,loc.index,dst[..]);
+    if !load_node(w,n,10,node) { return false; }
+    if adding {
+        var record: u8[>..] = [];
+        var item = key;
+        item.rowid = loc.id;
+        sqlite::index_record(record,item);
+        if record.len > 1002 { return false; }
+        var encoded: u8[>..] = [];
+        sqlite::write_varint(encoded,record.len);
+        encoded.append(record[..]);
+        splice(node,loc.key_slot,false,encoded[..],0);
+    } else {
+        let at = if replacement.depth < 0 { loc.key_slot } else { node.ends.len-1 };
+        if at < 0 || at >= node.ends.len { return false; }
+        if replacement.depth >= 0 { replacement.key.append(cell(node,at)); }
+        splice(node,at,true,"",0);
+    }
+    return repair(w,tx,loc.keys,loc.keys.depth,node,!adding,replacement);
 }
 
 fn mutate_window(w: Window&, tx: sqlite::ChangeSet&, key: sqlite::IndexKey, record: const u8[:],
@@ -184,10 +210,16 @@ fn mutate_window(w: Window&, tx: sqlite::ChangeSet&, key: sqlite::IndexKey, reco
 
 fn publish_window<S>(w: Window&, tx: sqlite::ChangeSet&, r: WalReader&, dir: const linux::Directory&,
                      observer: S&) -> sqlite::Outcome {
+    if !seal_space(w,tx) || tx.numbers.len >= w.budget { return sqlite::Outcome.Rejected; }
     let db,err = sqlite::parse_geometry(fetch(w,1),w.pages*4096,true);
     if err.len != 0 { return sqlite::Outcome.Rejected; }
     tx.db = db;
     sqlite::bump_generation(tx);
+    if w.ownership.len != 0 {
+        let header = sqlite::edit(tx,1);
+        sqlite::put32(header,32,w.free_head);
+        sqlite::put32(header,36,w.free_left);
+    }
     tx.ready = true;
     let pages = sqlite::prepared_pages(tx,true);
     if pages == 0 || w.mx+tx.numbers.len > sqlite::LIVE_FRAMES { return sqlite::Outcome.Rejected; }

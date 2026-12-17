@@ -6,6 +6,8 @@ import std;
 // Bound the mutable working set independently of the offline reader. All
 // clients validate ownership of every page beyond their fixed catalog roots.
 const MAX_PAGER_PAGES: i64 = 128;
+// One slot is always reserved for the final commit-size page one.
+const WINDOW_DIRTY: i64 = 12;
 // At most one 4096-byte sector header per preimage, plus a final
 // unpublished sector. Stock FULL synchronization can spill many segments.
 const MAX_JOURNAL_BYTES: i64 = PAGE_SIZE + MAX_PAGER_PAGES*(2*PAGE_SIZE+8);
@@ -151,7 +153,7 @@ fn bump_generation(tx: ChangeSet&) {
 // supplied once in allocation order, and page one must name the new end.
 fn prepared_pages(tx: const ChangeSet&, window: bool = false) -> i64 {
     let limit = if window { MAX_IMAGE/PAGE_SIZE } else { MAX_PAGER_PAGES };
-    if window && (tx.db.image.len != PAGE_SIZE || tx.numbers.len > 12) { return 0; }
+    if window && (tx.db.image.len != PAGE_SIZE || tx.numbers.len > WINDOW_DIRTY) { return 0; }
     let count = tx.numbers.len;
     if !tx.ready || tx.db.local || tx.db.page_size != PAGE_SIZE || count < 1
         || tx.db.pages < 0 || (tx.db.pages == 0 && (tx.db.image.len != 0 || tx.added == 0))

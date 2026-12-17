@@ -21,6 +21,14 @@ root struct Window {
     tags: i64[WINDOW_SLOTS] = [0;WINDOW_SLOTS],
     age: i64[WINDOW_SLOTS] = [0;WINDOW_SLOTS],
     clock: i64 = 0,
+    // A writer may choose a lower dirty ceiling. Allocation stays
+    // private to the generation and only a changed trunk needs a frame.
+    budget: i64 = sqlite::WINDOW_DIRTY,
+    free_head: i64 = 0,
+    free_left: i64 = 0,
+    consumed: i64 = 0,
+    ownership: u8[>..] = [],
+    retired: i64[>..] = [],
     data: u8[>..] = [],
     latest: u32[>..] = [],
     region: u8[>..] = [],
