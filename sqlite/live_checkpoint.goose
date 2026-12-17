@@ -33,7 +33,7 @@ fn write_back<S>(r: const WalReader&, base: u8[:], image: const u8[:], region: c
     var latest: i64[>..] = [];
     latest.resize(pages,0);
     for i in plan.frames {
-        let page: i64 = binary::u32le(region,sqlite::frame_address(i+1).page_offset);
+        let page: i64 = binary::u32le(region,sqlite::directory_offset(i+1));
         if page < 1 || page > pages { return Checkpoint.Refused; }
         latest[page-1] = i+1;
     }
@@ -75,7 +75,7 @@ fn write_back<S>(r: const WalReader&, base: u8[:], image: const u8[:], region: c
 
 fn checkpoint_locked<S>(r: const WalReader&, observer: S&) -> Checkpoint {
     let mx: i64 = binary::u32le(r.header[..],16);
-    if mx < 1 || mx > sqlite::FIRST_REGION_FRAMES || !consistent(r,mx)
+    if mx < 1 || mx > sqlite::LIVE_FRAMES || !consistent(r,mx)
         || linux::load_acquire(r.region,96) != 0 || linux::load_acquire(r.region,128) != mx
         || !exact_length(r,mx) { return Checkpoint.Refused; }
     var base: u8[>..] = [];
@@ -83,7 +83,7 @@ fn checkpoint_locked<S>(r: const WalReader&, observer: S&) -> Checkpoint {
     var image: u8[>..] = [];
     var region: u8[>..] = [];
     if !read_extent(r.db,4096*sqlite::MAX_SHARD_PAGES,base)
-        || !read_extent(r.log,sqlite::REGION_WAL_LIMIT,log)
+        || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log)
         || sqlite::recover_index(base[..],log[..],image,region).len != 0
         || image.len != base.len || region[..48] != r.header[..] || !lookup_matches(r,region[..]) {
         return Checkpoint.Refused;

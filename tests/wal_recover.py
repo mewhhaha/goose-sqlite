@@ -126,7 +126,7 @@ class TestScan(Fixture):
             damaged = bytearray(self.prefix)
             damaged[byte] ^= 1
             self.scan(damaged)
-        self.scan(self.prefix+bytes(32+4062*STEP-len(self.prefix)+1))
+        self.scan(self.prefix+bytes(32+12254*STEP-len(self.prefix)+1))
 
 
 class Cold(Fixture):
@@ -265,7 +265,7 @@ class TestRebuild(Cold):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(state(db),latest)
         calls = trace.read_text()
-        self.assertNotIn("pwrite64(",calls)
+        self.assertEqual([line for line in calls.splitlines() if line.startswith("pwrite64(") and "db-shm>" not in line],[])
         for offset,length in [(128,1),(120,3),(124,4)]:
             self.assertRegex(calls,rf"db-shm>.*F_WRLCK.*l_start={offset}, l_len={length}.*= 0")
         self.assertRegex(calls,r"db-shm>.*F_RDLCK.*l_start=128, l_len=1.*= 0")

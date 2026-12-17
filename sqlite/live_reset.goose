@@ -31,13 +31,13 @@ fn truncate_locked<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
     var image: u8[>..] = [];
     var region: u8[>..] = [];
     if !read_extent(r.db,4096*sqlite::MAX_SHARD_PAGES,base)
-        || !read_extent(r.log,sqlite::REGION_WAL_LIMIT,log)
+        || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log)
         || sqlite::recover_index(base[..],log[..],image,region).len != 0
         || base[..] != image[..] { return sqlite::Outcome.Rejected; }
     let mx: i64 = binary::u32le(region[..],16);
     if mx == 0 || log.len != 32+mx*sqlite::FRAME_SIZE { return sqlite::Outcome.Rejected; }
     observer.phase("verified",0);
-    if !restart_header(region[..]) || !recovery_extent(r) || linux::sync(r.log) != 0 {
+    if !restart_header(region[..]) || !map_index(r,region.len,true,observer) || linux::sync(r.log) != 0 {
         return sqlite::Outcome.Failed;
     }
     observer.phase("logsync",0);

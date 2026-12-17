@@ -21,7 +21,7 @@ fn clean_index(r: const WalReader&, log: const u8[:], buf: u8[:]) -> bool {
 }
 
 fn lookup_matches(r: const WalReader&, buf: const u8[:]) -> bool {
-    for i in 34..8192 {
+    for i in 34..(buf.len/4) {
         if linux::load_acquire(r.region,i*4) != binary::u32le(buf,i*4) { return false; }
     }
     return true;
@@ -141,9 +141,35 @@ fn append_wal<S>(dir: const linux::Directory&, name: const u8[:], expected: i64,
     return result;
 }
 
+// Only WRITE or exclusive first-owner recovery may extend. Allocate each
+// new 4 KiB page before mapping it so a failed allocation is an I/O error.
+// A kill leaves a page-aligned, reusable extent. Keep every existing byte
+// and all kernel locks. Only this handle's own mapping is ever replaced.
+fn map_index<S>(r: WalReader&, size: i64, grow: bool, observer: S&) -> bool {
+    if size < SHM_SIZE || size > sqlite::LIVE_INDEX_LIMIT || size%SHM_SIZE != 0 { return false; }
+    var info = linux::FileStat {};
+    if linux::stat(r.shm,info) != 0 || info.size < 0 || info.size > sqlite::LIVE_INDEX_LIMIT
+        || info.size%4096 != 0 || (!grow && info.size < size) { return false; }
+    var pos = info.size;
+    while pos < size {
+        let n,rc = linux::write_at(r.shm,pos+4095,"\0");
+        if n != 1 || rc != 0 { return false; }
+        pos += 4096;
+        observer.phase("grow",pos/4096);
+    }
+    if r.region.token != 0 {
+        if size == SHM_SIZE { return true; }
+        if linux::unmap(r.region) != 0 { return false; }
+    }
+    if linux::map_shared(r.shm,0,size,true,r.region) != 0 { return false; }
+    observer.phase("mapped",size/SHM_SIZE);
+    return true;
+}
+
 fn exact_length(r: const WalReader&, mx: i64) -> bool {
     var info = linux::FileStat {};
-    return linux::stat(r.shm,info) == 0 && info.size == SHM_SIZE
+    return linux::stat(r.shm,info) == 0 && info.size >= sqlite::index_bytes(mx)
+        && info.size <= sqlite::LIVE_INDEX_LIMIT && info.size%4096 == 0
         && linux::stat(r.log,info) == 0 && info.size == 32+mx*sqlite::FRAME_SIZE;
 }
 

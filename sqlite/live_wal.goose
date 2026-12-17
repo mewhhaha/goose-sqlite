@@ -3,6 +3,7 @@
 namespace pager_linux;
 import sqlite;
 import sqlite.wal;
+import sqlite.wal_layout;
 import linux.file;
 import linux.lock;
 import linux.shared;
@@ -12,7 +13,7 @@ import std;
 const WAL_DMS: i64 = 128;
 const WAL_READ: i64 = 123;
 const WAL_CKPT: i64 = 121;
-const SHM_SIZE: i64 = 32768;
+const SHM_SIZE: i64 = sqlite::REGION_BYTES;
 
 root struct WalReader {
     db: linux::File = linux::File {},

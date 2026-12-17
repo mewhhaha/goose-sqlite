@@ -47,7 +47,7 @@ class TestCheckpoint(Cold):
         calls = trace.read_text()
         self.assertRegex(calls,r"db-shm>.*F_WRLCK.*l_start=120, l_len=2.*= 0")
         self.assertRegex(calls,r"db-shm>.*F_WRLCK.*l_start=123, l_len=5.*= 0")
-        io = [l for l in calls.splitlines() if l.startswith(("fsync(","pwrite64("))]
+        io = [l for l in calls.splitlines() if l.startswith(("fsync(","pwrite64(")) and "db-shm>" not in l]
         self.assertEqual(len(io),6)
         self.assertRegex(io[0],r"^fsync\(.*db-wal>\) += 0")
         self.assertRegex(io[-1],r"^fsync\(.*db>\) += 0")
@@ -137,7 +137,8 @@ class TestCheckpoint(Cold):
                   *(f"pwrite64:error=ENOSPC:when={i}" for i in range(1,5))]
         for i,fault in enumerate(faults):
             with self.subTest(fault=fault):
-                self.cold(str(i))
+                # Keep all injected page-write failures on the database.
+                self.cold(str(i),stale=bytes(32768))
                 trace = self.ref.root/"io.trace"
                 self.finish(self.start(mode="checkpoint",trace=trace,inject=fault),6)
                 self.assertIn("INJECTED",trace.read_text())

@@ -60,15 +60,6 @@ fn read_extent(file: const linux::File&, limit: i64, out: u8[>..]&, allow_empty:
     return n == info.size && rc == 0;
 }
 
-fn recovery_extent(r: WalReader&) -> bool {
-    var info = linux::FileStat {};
-    if linux::stat(r.shm,info) != 0 { return false; }
-    if info.size == 0 {
-        if linux::truncate(r.shm,SHM_SIZE) != 0 { return false; }
-    } else if info.size != SHM_SIZE { return false; }
-    return linux::map_shared(r.shm,0,SHM_SIZE,true,r.region) == 0;
-}
-
 fn rebuild_region<S>(r: WalReader&, region: const u8[:], observer: S&) -> bool {
     // Invalidate both copies before touching payload. Bytes 120..127 are
     // reserved for OS locks. Never overwrite them through a mapped view.
@@ -79,6 +70,10 @@ fn rebuild_region<S>(r: WalReader&, region: const u8[:], observer: S&) -> bool {
     observer.phase("directory",0);
     if !copy_lookup(r,region,4096,8192) { return false; }
     observer.phase("lookup",0);
+    if region.len > SHM_SIZE {
+        if !copy_lookup(r,region,8192,region.len/4) { return false; }
+        observer.phase("extended",0);
+    }
     if !publish_header(r,region[..48],48,observer) || !publish_header(r,region[..48],0,observer) {
         return false;
     }
@@ -105,10 +100,12 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
         var log: u8[>..] = [];
         var image: u8[>..] = [];
         var region: u8[>..] = [];
-        if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::REGION_WAL_LIMIT,log,true)
+        if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_extent(r.log,sqlite::LIVE_WAL_LIMIT,log,true)
             || sqlite::recover_index(base[..],log[..],image,region).len != 0 {
             result = sqlite::Outcome.Rejected;
-        } else if !recovery_extent(r) || !rebuild_region(r,region[..],observer) || !share_owner(r) {
+        } else if !map_index(r,region.len,true,observer) {
+            result = sqlite::Outcome.Failed;
+        } else if !rebuild_region(r,region[..],observer) || !share_owner(r) {
             result = sqlite::Outcome.Failed;
         } else {
             r.may_backfill = writable;
@@ -121,7 +118,7 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
 }
 
 fn copy_lookup(r: const WalReader&, region: const u8[:], start: i64, stop: i64) -> bool {
-    if region.len != SHM_SIZE { return false; }
+    if stop*4 > region.len { return false; }
     for i in start..stop {
         if i == 30 || i == 31 { continue; }
         if !publish_word(r,i*4,binary::u32le(region,i*4)) { return false; }

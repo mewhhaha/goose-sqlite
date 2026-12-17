@@ -140,7 +140,7 @@ fn layout() {
     var end = sqlite::WalBoundary {};
     if !read_file("wal.copy",log) || sqlite::scan_wal(log[..],end).len != 0
         || end.width != 4096 || end.frames == 0 || end.tail != 0 { exit(3); }
-    buf.resize((sqlite::frame_address(end.frames).region+1)*sqlite::REGION_BYTES,0);
+    buf.resize(sqlite::index_bytes(end.frames),0);
     if !sqlite::build_lookup(log[..],end.frames,buf[..]) { exit(3); }
     write_stdout(buf[sqlite::DIRECTORY_START..]);
 }

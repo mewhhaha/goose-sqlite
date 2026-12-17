@@ -54,7 +54,7 @@ fn index_entry(buf: u8[:], addr: FrameAddress, page: i64) -> i64 {
 // suffix has directory entries but cannot advance mxFrame or its checksum.
 fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
                  region: u8[>..]&) -> const u8[:] {
-    if region.len != 0 || log.len > REGION_WAL_LIMIT { return "expected one WAL region"; }
+    if region.len != 0 || log.len > LIVE_WAL_LIMIT { return "WAL exceeds live index limit"; }
     var end = WalBoundary {};
     if log.len <= 32 {
         // No complete frame can exist. Require a self-contained base.
@@ -80,7 +80,7 @@ fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
         if issue.len != 0 { return issue; }
         if end.width != 4096 { return "unsupported WAL geometry"; }
     }
-    region.resize(REGION_BYTES,0);
+    region.resize(index_bytes(end.frames),0);
     let h = region[..48];
     native32(h,0,3007000);
     h[12] = 1;
@@ -111,7 +111,7 @@ fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
 // it can safely expose. Both live recovery and detached probes use this.
 fn build_lookup(log: const u8[:], count: i64, regions: u8[:]) -> bool {
     if count < 1 || count > (log.len-32)/FRAME_SIZE
-        || regions.len != (frame_address(count).region+1)*REGION_BYTES { return false; }
+        || regions.len != index_bytes(count) { return false; }
     for i in count {
         let addr = frame_address(i+1);
         let off = addr.region*REGION_BYTES;
