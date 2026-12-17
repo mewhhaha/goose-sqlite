@@ -1096,7 +1096,7 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
     if match_row < 0 { return -1; }
     if match_row == 1 && row.values[6].integer == 0 {
         let data = sqlite::bytes(row,row.values[4]);
-        if data.len > 4096 { return -1; }
+        if data.len > c.blob.len { return -1; }
         c.blob_len = data.len;
         copy_from(c.blob[..data.len],data);
     } else if c.plan == Plan.Get { return 0; }

@@ -12,7 +12,7 @@ struct Command {
 
 enum Decision { Apply, Replay, Stale, Reject }
 
-// Compare text by BINARY collation. Each supported root occupies one leaf.
+// Compare text by BINARY collation across all table leaves.
 fn memory_lookup(db: Database, number: i64, k: Key, token: const u8[:], matched: Row&) -> i64 {
     if matched.payload.len != 0 || matched.values.len != 0 { return -1; }
     var row = Row {};
@@ -78,7 +78,7 @@ fn add_item(changes: Revisions&, entity: Key, item: const u8[:], value: const u8
     record.append(value);
     record.append(encoding);
     positive_body(record, version);
-    return append_change(changes, record[..], Action.Upsert);
+    return value.len <= MAX_BLOB && append_change(changes, record[..], Action.Upsert,MAX_MUTABLE_RECORD);
 }
 
 fn stage_command(tx: ChangeSet&, cmd: Command, items: const Revisions&, version: i64, epoch: i64) -> bool {

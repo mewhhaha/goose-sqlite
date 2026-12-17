@@ -15,10 +15,11 @@ fn memory_statement(p: Plan) -> bool {
         || p == Plan.Effect || p == Plan.Save || p == Plan.Undo || p == Plan.Release;
 }
 
-// The floor and four table/index pairs. Page one is added by seal_group.
-const MEMORY_ROOTS: i64 = 9;
+// Keep the base immutable and save the complete dirty prefix on SAVEPOINT.
+// The last WAL slot always belongs to the commit header.
 const IMAGE_SPACE: i64 = sqlite::MAX_PAGER_PAGES * sqlite::PAGE_SIZE;
-const LOAN_SPACE: i64 = IMAGE_SPACE + MEMORY_ROOTS * sqlite::PAGE_SIZE;
+const DIRTY_SPACE: i64 = sqlite::WINDOW_DIRTY * sqlite::PAGE_SIZE;
+const LOAN_SPACE: i64 = IMAGE_SPACE + 2*DIRTY_SPACE;
 var loans: u8[>..] = [];
 var leased: bool[>..] = [];
 
@@ -26,7 +27,9 @@ enum CommandStep { Start, Fallback, Reserved, MetaStaged, Replay }
 struct RawMemory {
     slot: i64 = -1,
     length: i64 = 0,
-    numbers: i64[MEMORY_ROOTS] = [0;MEMORY_ROOTS],
+    numbers: i64[sqlite::WINDOW_DIRTY] = [0;sqlite::WINDOW_DIRTY],
+    used: i64 = 0,
+    peak: i64 = 0,
     save: bool = false,
     grouped: bool = false,
     saved_floor: i64 = 0,
@@ -42,7 +45,10 @@ fn release_memory(m: RawMemory&) {
     if m.slot < 0 { return; }
     let start = m.slot*LOAN_SPACE;
     for i in start..(start+m.length) { loans[i] = 0; }
-    for i in (start+IMAGE_SPACE)..(start+LOAN_SPACE) { loans[i] = 0; }
+    for i in m.peak {
+        loans[start+IMAGE_SPACE+i] = 0;
+        loans[start+IMAGE_SPACE+DIRTY_SPACE+i] = 0;
+    }
     leased[m.slot] = false;
     m = RawMemory {};
 }
@@ -75,23 +81,24 @@ fn complete_memory(m: const RawMemory&) -> bool {
 }
 
 fn save_memory(c: Connection&, tx: Pending&) -> i64 {
-    let off = tx.raw.slot*LOAN_SPACE + IMAGE_SPACE;
+    let data = tx.raw.slot*LOAN_SPACE + IMAGE_SPACE;
+    let off = data+DIRTY_SPACE;
     if c.plan == Plan.Save {
         if tx.raw.save || tx.raw.step != CommandStep.Start || tx.raw.fields != 0 { return -1; }
         tx.raw.grouped = true;
         tx.raw.save = true;
         tx.raw.saved_floor = tx.floor;
-        tx.raw.saved_size = tx.used;
-        copy_from(loans[off..off+tx.used],tx.data[..tx.used]);
+        tx.raw.saved_size = tx.raw.used;
+        copy_from(loans[off..off+tx.raw.used],loans[data..data+tx.raw.used]);
         return 0;
     }
     if !tx.raw.save { return -1; }
     if c.plan == Plan.Undo {
         // release_item only appends new page numbers. The prefix survives.
         tx.floor = tx.raw.saved_floor;
-        for i in tx.raw.saved_size..tx.used { tx.data[i] = 0; }
-        tx.used = tx.raw.saved_size;
-        copy_from(tx.data[..tx.used],loans[off..off+tx.used]);
+        for i in tx.raw.saved_size..tx.raw.used { loans[data+i] = 0; }
+        tx.raw.used = tx.raw.saved_size;
+        copy_from(loans[data..data+tx.raw.used],loans[off..off+tx.raw.used]);
         c.failed = false;
     } else {
         if !complete_memory(tx.raw) { return -1; }
@@ -104,12 +111,12 @@ fn save_memory(c: Connection&, tx: Pending&) -> i64 {
     return 0;
 }
 
-// Keep command identity and optional receipt key in the unused end of the
+// Keep command identity and optional receipt key in the
 // transaction arena. A successful reservation must end with this entity's
 // meta and, if a token was checked and absent, this token's receipt.
 fn same_command(c: const Connection&, tx: Pending&) -> bool {
     let n = if c.plan == Plan.Saved || c.plan == Plan.Receipt { 4 } else { 3 };
-    var pos = MEMORY_ROOTS*sqlite::PAGE_SIZE;
+    var pos = 0;
     for i in n {
         let size = c.params[i].length;
         if c.params[i].tag != 3 || size < 0 || pos+size > tx.data.len { return false; }
@@ -118,7 +125,7 @@ fn same_command(c: const Connection&, tx: Pending&) -> bool {
         } else {
             tx.raw.identity[i] = size;
             copy_from(tx.data[pos..pos+size],c.params[i].text[..size]);
-            tx.scratch = max(tx.scratch,tx.data.len-MEMORY_ROOTS*sqlite::PAGE_SIZE);
+            tx.used = max(tx.used,pos+size);
         }
         pos += size;
     }
@@ -187,7 +194,7 @@ fn stage_memory(c: Connection&, tx: Pending&, child: sqlite::ChangeSet&) -> i64 
             if c.changes < 0 || !sqlite::add_item(changes,entity,key,"","",true,v) { return -1; }
         } else if c.params[4].tag != 4 || c.params[5].tag != 3 || c.params[6].tag != 1
             || c.params[6].number != v || !sqlite::add_item(changes,entity,key,
-                c.params[4].text[..c.params[4].length],c.params[5].text[..c.params[5].length],false,v) { return -1; }
+                c.blob[..c.params[4].length],c.params[5].text[..c.params[5].length],false,v) { return -1; }
         return if sqlite::stage_rows(child,5,changes,v).len == 0 { 0 } else { -1 };
     }
     if tx.raw.step != CommandStep.MetaStaged { return -1; }
@@ -214,9 +221,20 @@ fn stage_memory(c: Connection&, tx: Pending&, child: sqlite::ChangeSet&) -> i64 
     return 0;
 }
 
-fn restore_pages(tx: const Pending&, parent: sqlite::ChangeSet&) {
-    parent.numbers.append(tx.raw.numbers[..tx.used/sqlite::PAGE_SIZE]);
-    parent.dirty.append(tx.data[..tx.used]);
+fn restore_pages(tx: const Pending&, parent: sqlite::ChangeSet&, publishing: bool = false) {
+    let data = tx.raw.slot*LOAN_SPACE+IMAGE_SPACE;
+    var header: i64 = -1;
+    for i in tx.raw.used/sqlite::PAGE_SIZE {
+        let n = tx.raw.numbers[i];
+        let pos = data+i*sqlite::PAGE_SIZE;
+        // A modified freelist header is visible between statements, but
+        // only seal_group may publish it, after all newly allocated pages.
+        if n == 1 && publishing { header = pos; continue; }
+        parent.added = max(parent.added,n-parent.db.pages);
+        parent.numbers.push(n);
+        parent.dirty.append(loans[pos..pos+sqlite::PAGE_SIZE]);
+    }
+    if header >= 0 { copy_from(sqlite::edit(parent,1),loans[header..header+sqlite::PAGE_SIZE]); }
 }
 
 fn memory_execute(c: Connection&, tx: Pending&) -> i64 {
@@ -231,20 +249,25 @@ fn memory_execute(c: Connection&, tx: Pending&) -> i64 {
     var child = sqlite::ChangeSet { db: sqlite::local_view(parent), .. };
     let rc = stage_memory(c,tx,child);
     if rc < 0 || child.numbers.len == 0 { return rc; }
-    if !sqlite::release_item(parent,child) || parent.numbers.len > MEMORY_ROOTS { return -1; }
-    tx.used = parent.dirty.len;
-    copy_from(tx.data[..tx.used],parent.dirty[..]);
+    if child.free.changed { sqlite::stage_free(child); }
+    if !sqlite::release_item(parent,child) || parent.numbers.len >= sqlite::WINDOW_DIRTY { return -1; }
+    let data = pos+IMAGE_SPACE;
+    tx.raw.used = parent.dirty.len;
+    tx.raw.peak = max(tx.raw.peak,tx.raw.used);
+    copy_from(loans[data..data+tx.raw.used],parent.dirty[..]);
     for n,i in parent.numbers { tx.raw.numbers[i] = n; }
     return rc;
 }
 
 fn publish_memory<S>(c: Connection&, tx: const Pending&, hook: S&) -> sqlite::Outcome {
-    if tx.used == 0 { return sqlite::Outcome.Committed; }
+    if tx.raw.used == 0 { return sqlite::Outcome.Committed; }
     let pos = tx.raw.slot*LOAN_SPACE;
     let db,err = sqlite::parse_header(loans[pos..pos+tx.raw.length],true);
     if err.len != 0 { return sqlite::Outcome.Rejected; }
     var parent = sqlite::ChangeSet { db: db, .. };
-    restore_pages(tx,parent);
-    if !sqlite::seal_group(parent) { return sqlite::Outcome.Rejected; }
+    restore_pages(tx,parent,true);
+    if !sqlite::seal_group(parent) || !sqlite::shard_layout(sqlite::local_view(parent)) {
+        return sqlite::Outcome.Rejected;
+    }
     return pager_linux::append_locked(c.reader,c.dir,parent,hook);
 }

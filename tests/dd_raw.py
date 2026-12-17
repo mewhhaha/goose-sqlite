@@ -148,15 +148,46 @@ class TestRaw(unittest.TestCase):
         run(self.root,"raw-guard")
         for key in (MAIN,"other"):
             self.assertEqual(self.tables(shard(self.root,key)),self.tables(self.ref))
-        # A valid DD request outside the inline payload budget must back out
+        # A valid DD request outside the bound BLOB budget must back out
         # both the floor and previous changes, then release the savepoint.
-        big = command(1,"big",[DELETE,dict(PUT,v="x"*4050)])
+        big = command(1,"big",[DELETE,dict(PUT,v="x"*12289)])
         first = command(0,"start",[PUT])
         last = command(1,"end",[dict(PUT,v="kept")])
         got = run(self.root,"raw",*arguments(0,[first,big,last]))
         expected = stock(self.con,0,[first,command(0,"stale"),last])
         self.assertEqual(got,expected)
         self.assertEqual(self.tables(self.path),self.tables(self.ref))
+
+    def test_pages(self):
+        big = dict(PUT,v="x"*5000)
+        self.compare(0,command(0,"first",[big]))
+        self.compare(1,command(1,"replace",[dict(PUT,v="y"*12288)]))
+        # Rolling back the second savepoint must restore the freelist,
+        # newly appended pages and previous rows before the next item.
+        self.compare(2,command(2,ops=[big]),
+            command(3,"late",[DELETE,dict(PUT,v="z"*9000)],[dict(kind="bad")]),
+            command(3,"after",[dict(PUT,k="second",v="v"*5000)]))
+        self.compare(4,command(4,ops=[DELETE,dict(DELETE,k="second")]))
+        with closing(sqlite3.connect(self.path)) as db:
+            pages = db.execute("PRAGMA page_count").fetchone()[0]
+            self.assertGreater(pages,12)
+            self.assertEqual(db.execute("PRAGMA freelist_count").fetchone()[0],pages-12)
+        self.compare(5,command(5,ops=[big]))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("PRAGMA page_count").fetchone()[0],pages)
+
+    def test_split(self):
+        # Split both the rowid table and the primary index, then collapse
+        # them again without disturbing a KV row on the same shard.
+        with closing(sqlite3.connect(self.path,isolation_level=None)) as other:
+            for db in (self.con,other):
+                db.execute("INSERT INTO worker_kv VALUES('worker','binding','k',zeroblob(6000),'bytes',0,0)")
+        ops = [dict(PUT,k=str(i)+"k"*140,v="x"*160) for i in range(33)]
+        self.compare(0,command(0,ops=ops))
+        with closing(sqlite3.connect(self.path)) as db:
+            for name in ("memory_state","sqlite_autoindex_memory_state_1"):
+                self.assertGreater(db.execute("SELECT count(*) FROM dbstat WHERE name=?",(name,)).fetchone()[0],1)
+        self.compare(1,command(1,ops=[dict(DELETE,k=op["k"]) for op in ops]))
 
     def test_interrupted(self):
         batch = [command(0,"one",[PUT],EFFECTS),command(1,"two",[dict(PUT,v="last")],EFFECTS)]

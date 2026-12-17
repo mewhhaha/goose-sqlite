@@ -91,7 +91,7 @@ fn edit(tx: ChangeSet&, number: i64) -> u8[:] {
 // New pages form a dense suffix, private until publication. They have no
 // preimage. Recovery discards them by restoring the journal's original size.
 fn allocate_page(tx: ChangeSet&) -> i64 {
-    if tx.db.local || tx.ready { return 0; }
+    if tx.ready { return 0; }
     if tx.free.count > 0 {
         tx.free.count -= 1;
         tx.free.changed = true;
@@ -130,21 +130,23 @@ fn allocate_chain(tx: ChangeSet&, suffix: const u8[:]) -> i64 {
 
 // Only the trunk and header describe free space. Other free pages are
 // opaque until allocated, then fully initialized via the normal dirty set.
-fn bump_generation(tx: ChangeSet&) {
+fn stage_free(tx: ChangeSet&) {
     let count = tx.free.count;
     let head = if count > 0 { tx.free.slots[0] } else { 0 };
-    if tx.free.changed && head != 0 {
+    if head != 0 {
         let trunk = edit(tx,head);
         for i in trunk.len { trunk[i] = 0; }
         put32(trunk,4,count-1);
         for i in 1..count { put32(trunk,4+i*4,tx.free.slots[i]); }
     }
     let header = edit(tx, 1);
-    if tx.free.changed {
-        put32(header,32,head);
-        put32(header,36,count);
-    }
-    stamp_generation(header,tx.db.pages+tx.added);
+    put32(header,32,head);
+    put32(header,36,count);
+}
+
+fn bump_generation(tx: ChangeSet&) {
+    if tx.free.changed { stage_free(tx); }
+    stamp_generation(edit(tx,1),tx.db.pages+tx.added);
 }
 
 fn stamp_generation(header: u8[:], pages: i64) {
@@ -225,11 +227,22 @@ fn release_item(tx: ChangeSet&, item: const ChangeSet&) -> bool {
     if tx.ready || tx.db.local || !item.db.local || item.ready { return false; }
     let width = tx.db.page_size;
     if width != item.db.page_size || item.dirty.len != item.numbers.len * width { return false; }
+    var extent = tx.db.pages+tx.added;
+    if item.db.pages != extent { return false; }
     for n in item.numbers {
-        if n <= 1 || n > tx.db.pages { return false; }
+        if n < 1 || n > extent+1 || n > MAX_PAGER_PAGES { return false; }
+        extent = max(n,extent);
     }
+    if extent != item.db.pages+item.added { return false; }
     for n, i in item.numbers {
-        copy_from(edit(tx, n), item.dirty[i*width..(i+1)*width]);
+        let data = item.dirty[i*width..(i+1)*width];
+        if n > tx.db.pages+tx.added {
+            tx.numbers.push(n);
+            tx.dirty.append(data);
+            tx.added += 1;
+        } else {
+            copy_from(edit(tx, n), data);
+        }
     }
     return true;
 }

@@ -80,7 +80,7 @@ fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
     }
     sort(keys[..]) { a,b => index_less(a,b) };
     var layout = TreeLayout {};
-    if !control && (number == 2 || number == 3) && !mutable_children(db,number,layout) { return false; }
+    if !control && (number == 2 || number == 3 || number == 5) && !mutable_children(db,number,layout) { return false; }
     if control && number == 6 {
         sort(hashes[..]) { a,b => index_less(a,b) };
         if !check_index(db,8,layout.runs[..],hashes[..]) { return false; }
@@ -138,26 +138,36 @@ fn mutable_layout(db: Database, cache: bool) -> bool {
     let table = if cache { 2 } else { 3 };
     var free = FreePages {};
     if !collect_free(db,roots,free) { return false; }
-    var layout = TreeLayout {};
-    if !mutable_children(db,table,layout) { return false; }
-    if db.pages == roots { return local_cells(page(db,table)); }
-    for n in 2..(roots+1) {
-        if n != table && (n != table+1 || layout.indexes.len == 0) && !local_cells(page(db,n)) { return false; }
+    if db.pages == roots { return local_cells(page(db,table)) && (cache || local_cells(page(db,5))); }
+    var seen: u8[MAX_PAGER_PAGES] = [0;MAX_PAGER_PAGES];
+    for i in roots { seen[i] = 1; }
+    for i in free.count { seen[free.slots[i]-1] = 1; }
+    if !cache {
+        for n in [2,7,8,9,10,11,12] { if !local_cells(page(db,n)) { return false; } }
+        if !claim_tree(db,5,4,seen[..db.pages]) { return false; }
     }
+    if !claim_tree(db,table,if cache { 4 } else { 3 },seen[..db.pages]) { return false; }
+    for i in db.pages { if seen[i] == 0 { return false; } }
+    return true;
+}
+
+// Share ownership across KV, Memory, their indexes and the freelist.
+// The cursor claims table children and overflow chains as it reads them.
+fn claim_tree(db: Database, table: i64, blob: i64, seen: u8[:]) -> bool {
+    var layout = TreeLayout {};
     var cur = Cursor { db: db, .. };
-    if start(cur,table).len != 0 { return false; }
-    for i in roots { cur.seen[i] = 1; }
+    if !mutable_children(db,table,layout) || start(cur,table).len != 0 { return false; }
+    copy_from(cur.seen[..],seen);
     for n in layout.indexes { if !claim(cur,n) { return false; } }
-    for i in free.count { if !claim(cur,free.slots[i]) { return false; } }
     var row = Row {};
     loop {
         let more,err = next(cur,row);
         if err.len != 0 { return false; }
         if !more { break; }
         if row.payload.len > MAX_MUTABLE_RECORD || !valid_record(table,row.values[..],9223372036854775807,false)
-            || bytes(row,row.values[if cache { 4 } else { 3 }]).len > MAX_BLOB { return false; }
+            || bytes(row,row.values[blob]).len > MAX_BLOB { return false; }
     }
-    for mark in cur.seen { if mark == 0 { return false; } }
+    copy_from(seen,cur.seen[..]);
     return true;
 }
 
@@ -165,7 +175,7 @@ fn matches_catalog(db: Database, reference: const u8[:], cache: bool = false) ->
     let expected, err = open(reference);
     if err.len != 0 || db.pages < expected.pages { return false; }
     for i in 1..(expected.pages+1) {
-        if expected.pages == 12 && db.pages > 12 && (i == 3 || i == 4) { continue; }
+        if expected.pages == 12 && db.pages > 12 && i >= 3 && i <= 6 { continue; }
         if cache && db.pages > 3 && (i == 2 || i == 3) { continue; }
         if expected.pages == CONTROL_ROOTS && i == 2 { continue; }
         let h = if i == 1 { 100 } else { 0 };
@@ -343,7 +353,7 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
     // Token statements edit one row. Use increments preserve both keys.
     if number == 6 && changes.entries.len != 1 { return "expected one token mutation"; }
     let control = number == 4 || number == 6 || (number == 2 && !cache);
-    let mutable = cache || number == 3;
+    let mutable = cache || number == 3 || number == 5;
     let history = control && number == 2;
     if control {
         if !control_layout(tx.db) || (number == 6 && !prefix_index(tx.db,6)) { return "invalid control root"; }
@@ -442,16 +452,16 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         if err.len != 0 || !rebuild { return err; }
         return pack_index(tx,number+1,keys[..],layout.indexes[..]);
     }
-    if cache {
+    if cache || number == 5 {
         // Repartition both trees from one private page pool on membership
         // changes. A value-only refresh preserves every index page.
-        for n in layout.tables { if !retire(tx.free,n) { return "invalid cache child"; } }
+        for n in layout.tables { if !retire(tx.free,n) { return "invalid mutable child"; } }
         if rebuild {
             for n in layout.indexes { if !retire(tx.free,n) { return "invalid index child"; } }
         }
         var kept: Cell[>..] = [];
         for cell in cells { if cell.payload.len != 0 { kept.push(cell); } }
-        let err = pack_table(tx,2,kept[..],NO_CHANGES[..]);
+        let err = pack_table(tx,number,kept[..],NO_CHANGES[..]);
         if err.len != 0 || !rebuild { return err; }
         return pack_index(tx,number+1,keys[..],NO_CHANGES[..]);
     } else {

@@ -631,7 +631,7 @@ TestWriter.test_interior_growth requires stock dbstat, point lookups, exact scan
 
 * Both direct profiles run TestCache.test_capacity with a 360-key, 79-page independent SQLite cache, a pinned reader, DD rewrites, checkpoint, restart and stock integrity. TestCache.test_deep repeats the same 360-key operations against a wider, stock-built three-level primary index. TestDeployment.test_capacity requires more than 32 active workers and over 400000 bytes restored through the actual statement projection. The Linux gate kills the writer with a published journal above 160000 bytes on a 76-page stock shard. TestLinuxIO.test_large_journal requires both recovery engines to restore identical bytes before a new commit.
 * [Cache measurements](tests/capacity_metrics.py) use seed 7890 and seven delete and refill cycles with DD checkpoints. Record child peak RSS on Linux, process-inclusive medians and physical bytes in the normal metrics JSON. This includes startup and excludes SQL verification time. No production throughput or memory guarantee follows from the sample.
-* [Capacity plan](PAGER.md#lifting-the-extent-limit) tracks the remaining resource constraints. Every writable control, cache or shard file is limited to 128 ordinary 4096-byte pages. Exact schemas, fixed roots, no auto-vacuum, local index cells and the documented tree heights are required. Wide keys can exhaust the page budget sooner. Control history is append-only. Active pointers and Memory state, commands, metadata and outbox must fit individual leaves. A single oversized item, too many bindings or too many retained deployments can reject a transaction.
+* [Capacity plan](PAGER.md#lifting-the-extent-limit) tracks the remaining resource constraints. Every writable control, cache or shard file is limited to 128 ordinary 4096-byte pages. Exact schemas, fixed roots, no auto-vacuum, local index cells and the documented tree heights are required. Wide keys can exhaust the page budget sooner. Control history is append-only. Active pointers and Memory commands, metadata and outbox must fit individual leaves. Memory state may span leaves and overflow pages. A single oversized item, too many bindings or too many retained deployments can reject a transaction.
 * The owner admits 34 connections per serialized executor, one statement loan each, 2048 projected fields (3075 for the full Memory snapshot) and 512 KiB of projected text and blob data per statement. Bound KV batches allow 256 revisions and 65536 copied bytes. The 12288-byte source and mutable BLOB caps and 4096-byte other text binds remain. Three live WAL-index regions allow 12254 frames. Long reader pins can inhibit progress and block writes before any database reaches its extent limit. General WAL reset, device power loss, full DD statements, worker supervision and safe production cutover remain separate requirements.
 
 ### Mutable overflow and reuse
@@ -1184,14 +1184,19 @@ dispatcher and its typed adapter separate from this synchronous gate.
   commit after the last successful release. A replay reserves nothing.
   Refuse a partial command or an unfinished mutation. Rollback and close
   discard private pages.
-* The compact writer accepts at most 128 pages with local Memory tables
-  and indexes. Use at most nine dirty roots plus the commit header.
-  The shared arena grows on first use per concurrent loan by 137 pages
-  (128 base and nine saved pages) with at most 34 loans. Current pages
-  and keys use the existing transaction buffer. Input fields are at most
-  4 KiB and MemoryVersion keys at most 256 bytes. A row and its index
-  entry must fit their respective leaves. No split Memory mutation,
-  mixed KV/Memory transaction, arbitrary SQL or nested savepoints.
+* The compact writer accepts at most 128 pages. Memory state and its
+  primary index may split. Values use up to 12288 encoded bytes, with
+  overflow pages shared with the shard allocator. Keys still need local
+  index cells. Metadata, command receipts and outbox require local leaves.
+  Text binds remain at most 4 KiB and MemoryVersion keys at most 256 bytes.
+  Mixed KV/Memory transactions and nested savepoints remain unsupported.
+* The shared arena grows on first use per concurrent loan by 256 pages
+  (128 immutable base, 64 working and 64 saved) with at most 34 loans.
+  Admit at most 63 staged pages and reserve the last WAL slot for page one.
+  Keep the private freelist visible across statements. Publish the final
+  header only after all referenced pages. TestRaw.test_pages and test_split
+  compare overflow, rollback, split, merge, delete and page reuse with
+  stock SQLite, including a KV overflow chain on the same shard.
 * Test a failed command after receipt and effects, same-group replay,
   two entities on one shard, invalid bindings, abandoned loans, oversized
   rows, pinned stock reads, stock writes above 2^53 and checkpoint.
