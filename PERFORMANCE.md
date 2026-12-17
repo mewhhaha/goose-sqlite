@@ -1,5 +1,98 @@
 # Matched DD read costs
 
+## Ordinary late list
+
+Release 61de324 won the warm median against both stock DD and the
+previous Goose build in all four paired 33-frame trials. Its pooled p95
+was 16.256 ms versus stock’s 13.715 ms. Stock was faster on every first
+response. These loopback measurements do not establish a production
+latency bound. The [README](README.md#dd-read-measurements) includes
+the one-frame, checkpointed and Memory comparisons.
+
+Each entry is **first / warm p50 / warm p95** in ms. All rows use the
+same 100,000 keys, `k090000` cursor, ten live values and unmodified
+ordinary request policy. Each of 32 WALs has 33 committed frames.
+
+| Release trial | Stock DD | Before 26f7194 | After 61de324 |
+|---|---:|---:|---:|
+| 1 | 42.176 / 10.554 / 15.852 | 131.443 / 12.465 / 14.659 | 81.053 / 8.791 / 41.993 |
+| 2 | 49.602 / 9.994 / 12.254 | 127.295 / 12.966 / 17.594 | 83.016 / 8.021 / 13.402 |
+| 3 | 69.092 / 8.970 / 9.579 | 123.378 / 12.420 / 14.491 | 84.646 / 7.865 / 9.544 |
+| 4 | 80.261 / 11.283 / 13.505 | 141.445 / 14.386 / 20.240 | 133.029 / 10.350 / 16.256 |
+
+The fast profile also won all four warm medians. Its p95 was below
+stock in each trial. Across its 124 ordinary warm requests per provider,
+fast measured 8.816 / 10.920 ms at p50 / p95, versus stock’s
+9.694 / 14.226 and the previous build’s 15.584 / 22.244. Fast first
+responses took 87.533–105.827 ms versus 42.445–67.617 on stock. The default JS snapshot remained slower than stock
+in both profiles. Linux owns the host and guest timing split in the
+[handoff](LINUX_ABI.md#memory64-mapped-checksum-handoff).
+The original stock guest runtime differs. Do not attribute the full
+cross-server gap to SQLite.
+
+### What changed
+
+A separate release probe timed the ordinary 33-frame DD storage call
+without HTTP or JS execution. The previous prefix median was 6.10 ms.
+A word-load prototype measured 2.83 ms over 31 samples, motivating
+[5919390](https://github.com/mewhhaha/goose-sqlite/commit/59193900a663ee2f61410c07d7853e53c7c335c9).
+That intermediate build beat stock in only one of four release list
+medians, so the [first series](benchmarks/dd-reads/5919390-release.txt)
+is retained separately. The probe included no cross-mark validation
+reuse. Its timings cannot be subtracted from the HTTP samples.
+
+[61de324](https://github.com/mewhhaha/goose-sqlite/commit/61de324ca4b111727ff335e993e2d7828b74c340)
+copies both 48-byte WAL-index headers in order under shared WRITE and
+CKPT guards. It keeps the barrier, equality, geometry, checksum, reader
+mark and backfill tests. Racing header reads keep the scalar acquire
+path. Each fresh pin still validates every committed frame. Mapped
+batches borrow the 64 KiB clean-page cache before any tags are valid.
+The serial decoder handles short codes directly and the statement
+owner clears only addressable bindings. The same list reads 224 base
+pages, makes 126 WAL preads, and maps 42 ranges that do not overlap preads
+within their respective statement scans. All 5,711,664 WAL bytes
+are validated every ordinary request.
+
+### Reproduce the current pair
+
+Use the [ordinary gate prerequisites](SPEC.md#ordinary-native-dd-gate)
+and full private histories for the pinned providers. Run from current
+main. The optional paired mode selects the two measured revisions.
+Omit the variable for ordinary conformance at HEAD.
+
+```bash
+DD_MATCHED_READS=1 ./scripts/dd-ordinary.sh release "$linux" "$codecs" "$https" "$stock_dd" > release.log
+DD_MATCHED_READS=1 ./scripts/dd-ordinary.sh fast "$linux" "$codecs" "$https" "$stock_dd" > fast.log
+/usr/bin/python3 -B tests/dd_read_report.py release.log fast.log
+/usr/bin/python3 -B tests/dd_read_report.py benchmarks/dd-reads/*.txt
+```
+
+[Raw logs](benchmarks/dd-reads) retain every sample, executable digest,
+quantile and separate I/O trace. `SAMPLES_NS` records trial, mode, frames,
+provider, policy, first response and 31 warm timings in order. Trial
+numbers start at zero. `MATCH` is first, p50 and p95 in ms. The report
+recomputes each quantile and checks the full trial matrix before pooling
+warm samples by provider, fixture and policy. The four 33-frame list
+trials supply 124 warm samples per provider and policy. Other series
+have 62. No warm sample was trimmed. The provider order reverses between
+adjacent trials. The two Goose providers each run an additional scoped
+list independently of the ordinary list. None of its timings enter the
+ordinary results.
+
+The [driver](tests/dd_matched.py) uses Linux L80 with the provider pins
+below. Measurements used the exact retained binaries from the ordinary
+gate after conformance, checked against its SHA-256 output. The baseline
+was built at 0b59d9e. The only differences through 26f7194 are README,
+handoff and measurement files. The stock DD server makes the dataset.
+Fresh copies per process preserve the DB contents. For one and 33 frames
+a stock reader retains the first WAL version while the stock writer ends
+at floor 34. For zero frames the writer sets floor 34, runs TRUNCATE,
+closes before server launch, and retains no reader. Verify WAL length,
+stock integrity, exact HTTP responses and the independent transfer counts.
+The scoped and ordinary results must remain separate.
+
+## Earlier comparison from 1ec79bb to 0b59d9e
+
 The [Linux L80 comparison](https://github.com/mewhhaha/goose-linux/blob/e177d27417be170d6c86bb04757c4f31502a9fa3/README.md)
 identified a late list and a default JS Memory snapshot as slow paths.
 To measure this SQLite change, hold the DD guest, registered host, flags
@@ -9,7 +102,7 @@ Run the separate stock server alongside them. Its Scriptw guest runs
 with `DD_SCRIPTW_NATIVE=0`. Cross-server differences include the runtime
 and scheduler as well as database work.
 
-## Reproduce
+### Reproduce
 
 Use the [ordinary native gate](SPEC.md#ordinary-native-dd-gate) prerequisites
 and full private provider histories. The working tree must contain the
@@ -31,7 +124,7 @@ requests without tracing. Trial two reverses execution order. Stock DD
 runs once per trial per fixture. Only the registered list has a separate
 opt-in scoped variant. Use the same scope on both SQLite revisions.
 
-## Warm HTTP latency
+### Warm HTTP latency
 
 Each cell gives **p50/p95 in milliseconds** for trial one and trial two.
 The [raw table](DD_READS.tsv) also records first requests. The one-frame
@@ -59,7 +152,7 @@ after compilation finished. Shared-host timing varies.
 | fast | Scriptw point | 1 | 1.34/1.88 · 1.21/1.48 | 1.26/1.72 · 1.26/1.62 | 7.59/9.98 · 7.20/13.71 |
 | fast | Scriptw point | 33 | 1.50/2.17 · 1.56/2.07 | 1.26/1.58 · 1.37/1.72 | 7.72/11.41 · 7.34/7.82 |
 
-## Remaining costs
+### Remaining costs
 
 In release, ordinary list medians improved in both trials at both WAL
 lengths. With 33 frames, first responses still took 124–126 ms against
@@ -83,7 +176,7 @@ Keep validation on each fresh mark. Next measure DD snapshot serialization,
 transfer and guest decoding separately from SQLite projection. A point
 lookup alone cannot satisfy the default JS snapshot contract.
 
-## Linux integration and byte accounting
+### Linux integration and byte accounting
 
 The list returns ten live values after `k090000` among 100,000 keys
 across 32 shards. Memory alternates the last two keys in a 1,000-field

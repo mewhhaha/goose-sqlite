@@ -100,7 +100,7 @@ at reply transfer and generation checks during worker replacement.
 
 ### Memory64 mapped checksum handoff
 
-Use SQLite `59193900a663ee2f61410c07d7853e53c7c335c9` with Linux
+Use SQLite `61de324ca4b111727ff335e993e2d7828b74c340` with Linux
 `1d0d203a643abe5cec465d19d623fd67ed24c137`. Linux should stage the
 provider's own `dd_link.intrinsics` and reject a residual
 `env.dd_word_address` alongside the three existing memory primitives.
@@ -124,3 +124,18 @@ point and default snapshot requests. SQLite owns SQL materialization,
 B-tree and WAL costs. Linux owns the host transfer, Scriptw invocation,
 guest decoding and scheduling split. Keep cancellation, reply-transfer
 and worker generation checks enabled throughout.
+
+This measurement pin keeps WRITE and CKPT held shared during the two
+48-byte ordered header transfers. Keep the barrier between copies,
+header checksum and scalar acquire loads on all racing paths. The
+ordinary list still reads 224 base pages and validates 42 WAL prefixes.
+The [four paired release trials](benchmarks/dd-reads/61de324-release.txt)
+show a lower warm median in each trial. Linux should investigate first
+response and high-percentile scheduling along with the default snapshot
+split. Record the 1,000-field projected body and both alternating
+responses to rule out accidentally timing the point path.
+
+The separate token caller checkpoint is
+`562d558c62a8d587011eb4a56c00d582af792b42`. Re-pin that revision for
+further compatibility testing, retaining the measured performance pins
+for reproducibility. Verify HTTP policy separately from SQL.

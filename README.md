@@ -18,20 +18,29 @@ matrix](READINESS.md) covers all 62 pinned runtime SQL literals,
 including prefix continuation and [raw Memory transactions](SPEC.md#dd-raw-memory-transactions).
 The six [deploy-token statements](SPEC.md#deploy-token-storage) have staged storage tests. HTTP policy and replacement remain unverified.
 
-Release p50 in ms, two trials with a stock reader holding 33 WAL frames
-per shard. The list uses ordinary requests with the optional scope off.
+On the ordinary 100,000-key late list with a stock reader retaining
+33 WAL frames per shard, release **warm p50 was 8.46 ms**, down from
+12.88 ms and below stock DD’s 10.13 ms in the pooled series. All four
+trials favored the candidate at p50. Stock still led at p95 and on
+each first response. The first response took 81–133 ms on the candidate
+and 42–80 ms on stock.
 
-| HTTP request | SQLite 1ec79bb | SQLite 0b59d9e | Stock DD |
+Warm HTTP p50 / p95, in ms. The read comparison pins SQLite 61de324
+before the independent deploy-token change. List scope is off.
+
+| Request | Previous 26f7194 | Candidate 61de324 | Stock DD |
 |---|---:|---:|---:|
-| Ten KV results after a late cursor | 23.47 / 23.37 | 12.03 / 12.72 | 8.81 / 9.60 |
-| Default JS, 1,000-field Memory snapshot | 13.08 / 12.95 | 12.61 / 10.76 | 4.20 / 4.06 |
-| Scriptw Memory point | 1.59 / 1.56 | 1.35 / 1.37 | 7.83 / 8.66 |
+| Late list, 33 frames | 12.88 / 17.55 | 8.46 / 16.26 | 10.13 / 13.72 |
+| Late list, 1 frame | 6.28 / 10.56 | 5.26 / 6.12 | 9.92 / 12.85 |
+| Late list, checkpointed with no retained reader | 5.27 / 6.27 | 4.58 / 5.39 | 8.91 / 10.92 |
+| Default JS, 1,000-field Memory snapshot, 33 frames | 11.38 / 22.29 | 11.57 / 15.64 | 4.17 / 5.07 |
+| Scriptw Memory point, 33 frames | 1.37 / 2.59 | 1.17 / 1.36 | 7.23 / 9.96 |
 
-The late list still validates the same 5,711,664 WAL bytes. Bounded
-read-only transfers reduce syscall overhead. The snapshot gap remains
-large. The point path also uses a different guest runtime from stock.
-See [all trials](DD_READS.tsv) for first response, p50 and p95, including
-the one-frame control and opt-in scope. Tail latency varied across runs.
+The 33-frame list still validates 5,711,664 WAL bytes. The JS snapshot
+gap remains open. The point comparison includes different guest runtimes.
+[Raw samples](benchmarks/dd-reads) retain the first request and all warm
+observations, including outliers. [Reproduction and measurements](PERFORMANCE.md)
+cover scope, byte counts, profile differences and the earlier checkpoint.
 
 ## Try it
 

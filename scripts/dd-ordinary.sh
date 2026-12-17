@@ -18,7 +18,7 @@ root=$PWD
 rev=$(git rev-parse HEAD)
 # Reproduce the published pair after later SQL compatibility changes.
 if [[ ${DD_MATCHED_READS:-0} == 1 ]]; then
-    rev=59193900a663ee2f61410c07d7853e53c7c335c9
+    rev=61de324ca4b111727ff335e993e2d7828b74c340
     git cat-file -e "$rev^{commit}"
 fi
 host=1d0d203a643abe5cec465d19d623fd67ed24c137
