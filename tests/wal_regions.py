@@ -2,9 +2,12 @@
 from contextlib import closing
 import sqlite3
 import struct
+import subprocess
+import sys
 
 from wal_append import CMD, STEP, raw, state, recover
 from wal_live import PinChecks
+from wal_passive import PassivePair, PASSIVE, progress
 from wal_recover import Cold, oracle, pair
 
 REGION = 32768
@@ -130,10 +133,15 @@ class TestRegionWriter(Regions,PinChecks):
             self.assertEqual(state(self.db),expected)
             self.assertEqual(state(reader),self.old)
             self.db.execute("UPDATE state_floor SET version=6")
+            # The pinned readers are behind the Goose commit spanning
+            # regions. Let Goose advance first, then check stock progress.
+            self.finish(self.start(mode="passive"),output=f"0 {end+5} {end}\n".encode())
+            self.assertEqual(progress(self.path)[:2],(end+5,end))
             self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone(),(0,end+5,end))
             self.assertEqual(state(reader),self.old)
             self.read(goose,self.old,"previous.db")
             self.read(self.pin(allocate=True),{**expected,"state_floor":[(1,1,6)]},"current.db")
+        self.finish(self.start(mode="passive"),output=f"0 {end+5} {end+5}\n".encode())
         calls = [l for l in trace.read_text().splitlines() if l.startswith("pwrite64(")]
         count = 0 if reuse else 8
         self.assertEqual(len(calls),count+8)
@@ -216,3 +224,79 @@ class TestRegionWriter(Regions,PinChecks):
         self.assertEqual(self.shm.stat().st_size,2*REGION+3*4096)
         self.finish(self.start(mode="disposable"),output=b"committed\n")
         self.assertEqual(state(self.db),recover(self.base,self.prefix,True))
+
+
+class TestRegionPassive(PassivePair):
+    def advance(self,start,stop):
+        for db in self.owners:
+            fill(db,start,stop)
+        self.assertEqual(progress(self.path)[0],stop)
+        self.assertEqual(progress(self.twin)[0],stop)
+
+    def test_marks(self):
+        self.advance(0,4061)
+        self.sql("UPDATE memory_state SET value=x'1234'")
+        first = self.pin()
+        self.sql("UPDATE memory_meta SET max_version=101")
+        second = self.pin()
+        self.advance(4063,8157)
+        self.sql("UPDATE state_floor SET version=5")
+        third = self.pin()
+        self.sql("UPDATE worker_kv SET value=x'fedc'")
+        fourth = self.pin()
+        self.sql("UPDATE memory_outbox SET attempt_count=1001")
+        # Interrupt after the first eligible page. Stock can still read
+        # every revision. The retry must converge to exactly its checkpoint.
+        self.kill(self.start("page5",mode="passive"))
+        self.assertEqual(progress(self.path)[:2],(8160,0))
+        self.assertEqual(progress(self.path)[-1],4062)
+        pins = [first,second,third,fourth]
+        for i,end in enumerate((4062,4063,8158,8159)):
+            self.run_passive((0,8160,end))
+            for pinned in pins[i:]:
+                self.check_pin(pinned)
+            self.check_pin(pins[i],release=True)
+        self.run_passive((0,8160,8160))
+        self.reopen()
+
+    def test_race(self):
+        self.advance(0,8157)
+        writers = [self.ref.connect(path) for path in self.paths]
+        for db in writers:
+            db.executescript("""PRAGMA wal_autocheckpoint=0; BEGIN IMMEDIATE;
+                UPDATE state_floor SET version=5; UPDATE memory_state SET value=x'1234';""")
+        held = self.start("mapped2",mode="passive")
+        self.assertEqual(self.db.execute(PASSIVE).fetchone(),(1,-1,-1))
+        self.assertEqual(self.stock.execute(PASSIVE).fetchone(),(0,8157,8157))
+        for db in writers:
+            db.commit()
+            db.close()
+        self.assertEqual(self.shm.stat().st_size,3*REGION)
+        self.finish(held,output=b"0 8157 8157\n")
+        self.assertEqual(progress(self.path)[:2],(8159,8157))
+        self.same()
+        self.run_passive((0,8159,8159))
+        self.reopen()
+
+    def test_damage(self):
+        self.advance(0,8160)
+        shm = raw(self.shm)
+        def replace(offset,data):
+            # Keep the owner's POSIX locks intact. No other process
+            # accesses the fixture until we restore the damaged field.
+            subprocess.run([sys.executable,"-B","-c",
+                "import sys; f=open(sys.argv[1],'r+b'); f.seek(int(sys.argv[2])); f.write(sys.stdin.buffer.read())",
+                self.shm,str(offset)],input=data,check=True,timeout=5)
+        for off in (REGION,2*REGION):
+            slot = next(pos for pos in range(off+16384,off+REGION,2) if shm[pos:pos+2]!=b"\0\0")
+            for pos in (off,slot):
+                with self.subTest(pos=pos):
+                    replace(pos,b"\0\0")
+                    try:
+                        self.finish(self.start(mode="passive"),3)
+                        self.assertEqual(raw(self.path),self.base)
+                        self.assertEqual(raw(self.shm)[:136],shm[:136])
+                    finally:
+                        replace(pos,shm[pos:pos+2])
+        self.run_passive((0,8160,8160))
+        self.reopen()

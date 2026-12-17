@@ -75,8 +75,8 @@ The independent `./scripts/check.sh replacement` gate exits **2 (blocked)**. It 
 
 | Profile | goosew ms | wtime-aot ms | Scan 4,001 rows ms | Create 100 rows ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Fast | 44.003 | 29.012 | 6.929 | 0.375 | 157,793 / 381,176 |
-| Release | 39.073 | 35.212 | 7.237 | 0.383 | 212,936 / 504,920 |
+| Fast | 39.609 | 27.238 | 6.711 | 0.390 | 157,793 / 381,176 |
+| Release | 40.755 | 34.825 | 6.991 | 0.443 | 212,936 / 504,920 |
 
 The scan uses the 588,288-byte test fixture and checks 4,001 output lines (782,826 bytes here). Creation uses 100 ascending keys, five-byte labels and two-byte blobs, producing 8,192 bytes. These figures include serialization and are independent of the DD reference process.
 
@@ -144,7 +144,7 @@ This covers synchronous commands on one precreated 12-page shard. It does not co
 | Gate | Evidence now | Still required for adoption |
 | --- | --- | --- |
 | B1 | 32 routed files, six tables and five PK indexes | Automatic startup, deeper trees and overflow writes |
-| B2 | Online Backup to DELETE, frozen WAL and database-only pins and shared or allocated WAL marks, three-region append, exclusive recovery and reader-aware PASSIVE and sole-owner TRUNCATE | Larger logs, multi-region PASSIVE, resizing and concurrent reset |
+| B2 | Online Backup to DELETE, frozen WAL and database-only pins and shared or allocated WAL marks, three-region append, exclusive recovery and reader-aware PASSIVE and sole-owner TRUNCATE | Larger logs, database resizing and concurrent reset |
 | B3 | Reserved groups, command savepoints, monotonic floors, stale Memory checks | Async scheduling and restart repair of regressed floors |
 | B4 | Atomic Memory, replay and separate cache TTL | Worker integration and effect delivery lifecycle |
 | B5 | DELETE contention, timeouts and retries, read marks blocking reset and WAL writer exclusion | WAL retries, reset and worker behavior |
@@ -159,8 +159,8 @@ Both profiles require binutils readelf and [state_metrics.py](tests/state_metric
 
 | Linux x86-64 sample | Cold build ms | KV put ms | Memory trace ms | Wasm / ELF bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Fast | 1825.182 | 3.325 | 7.445 | 336,214 / 1,071,796 |
-| Release | 2027.107 | 3.336 | 7.418 | 538,115 / 1,669,668 |
+| Fast | 1879.627 | 3.325 | 7.429 | 336,214 / 1,071,796 |
+| Release | 2129.866 | 3.326 | 7.400 | 538,115 / 1,669,668 |
 
 These shared-machine measurements do not establish sustained throughput, tail latency or performance on physical disks.
 
@@ -212,7 +212,7 @@ Both full profiles run `tests/gate.py wal-reader` after the DD and Linux builds.
 
 Both profiles trace the physical lock offsets. Carrying a loop counter across the host store in the initial fast build produced a wrong downgrade offset. The implementation derives the native address from the owned slot in a separate publication function. A matching row result alone cannot prove the exclusive lock was downgraded correctly.
 
-This test covers stock publication and checkpointing with a Goose reader at controlled scheduling points. Live WAL as a DD backend remains blocked. Remaining gaps include general attach, automated contention retries, multi-region index maintenance, general writes, checkpoint resizing, concurrent reset, worker scheduling and DD restart.
+This test covers stock publication and checkpointing with a Goose reader at controlled scheduling points. Live WAL as a DD backend remains blocked. Remaining gaps include general attach, automated contention retries, index maintenance beyond three regions, general writes, checkpoint resizing, concurrent reset, worker scheduling and DD restart.
 
 The [live write and checkpoint plan](PAGER.md#live-wal-write-and-checkpoint-plan) separates the bounded append gate below from autonomous recovery, checkpoints and adoption. The replacement gate must stay nonzero.
 
@@ -339,7 +339,7 @@ This stage excludes active readers and writers during copying. See the separate 
 
 ## Reader-aware PASSIVE · partial B2, B5 and B6
 
-Both profiles run `tests/gate.py wal-passive`. [The live checkpointer](sqlite/live_passive.goose) needs a trusted active owner and existing database, WAL and SHM files. The captured prefix must fit one region, with 4096-byte pages and an already complete, same-size base of at most 36 pages. Follow the [pager protocol](PAGER.md#recovery-checkpoint-and-reset). The fixture driver emits the SQLite PASSIVE status triple. A competing checkpointer returns `1 -1 -1`. A reader can limit progress to zero without a busy result. Even an interrupted writer’s physical tail stays out of the captured commit. Never acquire WRITE for PASSIVE.
+Both profiles run `tests/gate.py wal-passive`. [The live checkpointer](sqlite/live_passive.goose) needs a trusted active owner and existing database, WAL and SHM files. The captured prefix must fit three regions, with 4096-byte pages and an already complete, same-size base of at most 36 pages. Follow the [pager protocol](PAGER.md#recovery-checkpoint-and-reset). The fixture driver emits the SQLite PASSIVE status triple. A competing checkpointer returns `1 -1 -1`. A reader can limit progress to zero without a busy result. Even an interrupted writer’s physical tail stays out of the captured commit. Never acquire WRITE for PASSIVE.
 
 [The differential harness](tests/wal_passive.py) initializes two identical DD shards with pinned stock SQLite and applies the same commits and pins. Compare the status triple, base bytes, all read marks, completed and attempted progress, unchanged WAL bytes, old and fresh typed views, cross-process stock reopen and integrity.
 
@@ -351,7 +351,7 @@ Both profiles run `tests/gate.py wal-passive`. [The live checkpointer](sqlite/li
 | test_randomized | Seed 4161 varies page sets, BLOBs, reader acquisition and out-of-order release for 120 transactions. Reach four simultaneous pins. Check every retained snapshot and compare each checkpoint with stock. Require complete backfill and stock reopen after releasing every pin. |
 | test_cuts, test_errors | Kill at seven barriers. Inject both sync failures, both page write failures and a real partial page write. Check attempted versus completed progress, pinned visibility and independent recovery, then require byte-exact retry against stock. |
 
-This covers a bounded PASSIVE operation. No implicit recovery on attachment, automatic checkpoint scheduling, wait policy, file growth, shrink, multi-region support or DD worker integration. Requiring database sync on partial progress is a conservative extra barrier.
+This covers a bounded PASSIVE operation. No implicit recovery on attachment, automatic checkpoint scheduling, wait policy, database growth, shrink or DD worker integration. Requiring database sync on partial progress is a conservative extra barrier.
 
 ## Sole-owner WAL reset · partial B2, B5 and B6
 
@@ -369,7 +369,7 @@ A first owner can recover an existing zero-length WAL from a valid same-format b
 
 ## Shared-index layout across regions
 
-Both profiles require [TestScan.test_regions](tests/wal_recover.py) under `wal-recover`. Stock creates 8180 frames and three 32 KiB regions with different pages on each side of the 4062/4063 and 8158/8159 boundaries. On an immutable WAL copy the direct-AOT driver builds the complete page directory and hash arrays with [the same address calculation](sqlite/wal_layout.goose) used in live publication, recovery and checkpointing. Require every byte after the 136-byte control area to match the independently generated stock mapping, including collisions and region-relative frame numbers. The driver emits bytes only. PASSIVE still refuses a committed prefix beyond one region.
+Both profiles require [TestScan.test_regions](tests/wal_recover.py) under `wal-recover`. Stock creates 8180 frames and three 32 KiB regions with different pages on each side of the 4062/4063 and 8158/8159 boundaries. On an immutable WAL copy the direct-AOT driver builds the complete page directory and hash arrays with [the same address calculation](sqlite/wal_layout.goose) used in live publication, recovery and checkpointing. Require every byte after the 136-byte control area to match the independently generated stock mapping, including collisions and region-relative frame numbers. The driver emits bytes only. Live multi-region tests are specified below.
 
 ## First commit after truncation · partial B2, B5 and B6
 
@@ -406,3 +406,12 @@ The live writer uses the same three-region bound. It locks WRITE and shared CKPT
 - **test_interrupt** kills at 17 allocation, mapping, frame, lookup, publication and release boundaries. Require exact WAL lengths and bytes, the prior pinned stock view, stock last-owner reopen, another stock write, then Goose recovery on a sibling copy with the stale index.
 - **test_space, test_remap_failure** force disk-full during third-region allocation and ENOMEM on the exact second-region mapping. Preserve the WAL, release locks and successfully retry on the retained extent.
 - **test_bound** reaches frame 12,254, rejects the next Goose update, then permits stock to open a fourth region.
+
+PASSIVE applies the same resource cap. Reader and backfill counts are global. Validate the prefix in each mapped region independently and ignore later entries only beyond the captured local end. Require the same status, marks, attempted and completed counts, database bytes, WAL preservation, all typed rows, integrity and stock reopen as a separate stock checkpointer.
+
+- **TestRegionPassive.test_marks** pins four stock revisions at 4062, 4063, 8158 and 8159. Kill during the first partial copy. Retry and compare progress against stock after each reader release through 8160.
+- **test_race** pauses after mapping region two. A stock writer commits frames 8158 and 8159 while the checkpointer owns CKPT. Exclude a competing checkpointer, finish only the captured 8157 frames, then catch up in region three.
+- **test_damage** alters a directory number and a hash entry in each later region separately. Reject before changing the base or progress. After restoring the bytes, match stock PASSIVE and reopen.
+- **TestRegionWriter.test_second, test_third** also check Goose partial and full progress after a boundary-spanning Goose transaction followed by a stock append, retaining both pinned readers until release.
+
+These Linux x86-64 fixture tests leave database size changes, concurrent reset, larger generations, asynchronous DD workers, full rollback rehearsal and media durability blocked.
