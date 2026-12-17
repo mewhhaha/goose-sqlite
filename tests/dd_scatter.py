@@ -64,6 +64,51 @@ class TestScatter(unittest.TestCase):
             for a,b in zip(db.execute(sql),ref.execute(sql),strict=True):
                 self.assertEqual(a,b)
 
+    def interrupt(self,root,path,cmd,payload,db):
+        # Preserve the pinned connections' POSIX locks. Copy the base
+        # from a separate process and hold a reader on each fault copy.
+        prefix = raw(path.with_suffix(".db-wal"))
+        self.assertEqual(len(prefix),32+22*STEP)
+        logs = []
+        for fault,extra in (("pwrite64:error=ENOSPC:when=128",63*STEP+24),
+                            ("fsync:error=EIO:when=1",64*STEP)):
+            with TemporaryDirectory(dir=root) as tmp:
+                dest = Path(tmp)/path.name
+                subprocess.run(["cp",path,dest],check=True)
+                log = dest.with_suffix(".db-wal")
+                log.write_bytes(prefix)
+                trace = Path(tmp)/"trace"
+                with closing(sqlite3.connect(dest)) as pin:
+                    pin.execute("BEGIN")
+                    self.assertEqual(pin.execute(FLOOR).fetchone(),db.execute(FLOOR).fetchone())
+                    p = subprocess.run(["strace","-qq","-o",trace,"-e","trace=pwrite64,fsync",
+                                        "-e","inject="+fault,*cmd[:-1],"raw-uncertain"],
+                                       input=payload,cwd=tmp,capture_output=True,env={},timeout=15)
+                    self.assertEqual((p.returncode,p.stdout,p.stderr),(7,b"",b""))
+                    self.assertIn("INJECTED",trace.read_text())
+                    self.assertEqual(pin.execute(FLOOR).fetchone(),db.execute(FLOOR).fetchone())
+                    logs.append(raw(log))
+                    self.assertTrue(logs[-1].startswith(prefix))
+                    self.assertEqual(len(logs[-1]),len(prefix)+extra)
+        return logs
+
+    def recover(self,root,path,log,ref):
+        # Neither cold opener inherits shared memory or the other opener's
+        # recovery. Verify the entire independently committed stock state.
+        for goose in (False,True):
+            with TemporaryDirectory(dir=root) as tmp:
+                cold = Path(tmp)
+                dest = cold/path.relative_to(root)
+                dest.parent.mkdir()
+                subprocess.run(["cp",path,dest],check=True)
+                dest.with_suffix(".db-wal").write_bytes(log)
+                if goose:
+                    shutil.copyfile(root/"control.db",cold/"control.db")
+                    run(cold,"checkpoint","x")
+                    self.assertEqual(dest.with_suffix(".db-wal").stat().st_size,0)
+                with closing(sqlite3.connect(dest)) as actual:
+                    self.compare(actual,ref)
+
     def test_populated(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -111,10 +156,12 @@ class TestScatter(unittest.TestCase):
                 before = shape(old)
                 print("base bytes",path.stat().st_size,before,flush=True)
                 for hint,n,ops,floor,frames in sequence:
+                    payload = batch(hint,n,ops)
                     if n == 62:
                         refuse(batch(1,63,dispersed(63)))
                         self.compare(db,ref)
-                    payload = batch(hint,n,ops)
+                        short,complete = self.interrupt(root,path,cmd,payload,db)
+                        self.recover(root,path,short,ref)
                     expected = self.stock_batch(stock,ref,payload,len(ops))
                     self.assertEqual(expected,field(result([(floor,)],1)))
                     if not frames:
@@ -125,6 +172,11 @@ class TestScatter(unittest.TestCase):
                         self.assertLess(peak,16*1024)
                         log = raw(wal)
                         self.assertTrue(log.startswith(prefix))
+                        if n == 62:
+                            self.assertEqual(log,complete)
+                            self.assertTrue(log.startswith(short))
+                            self.recover(root,path,complete,ref)
+                            print("populated ENOSPC and fsync EIO recovered on stock and DD",flush=True)
                         suffix = log[len(prefix) or 32:]
                         end = [struct.unpack_from(">II",suffix,j) for j in range(0,len(suffix),STEP)]
                         self.assertEqual(len(suffix),STEP*len(set(x for x,y in end)))

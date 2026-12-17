@@ -117,22 +117,22 @@ class TestRestart(Observed):
         self.cache = self.root/"cache.db"
         path = shard(self.root,"x")
         db = TestWindow.seed(self,path,256,2400)
-        advance(db,48)
-        self.assertEqual(checkpoint(db,"RESTART"),(0,48,48))
+        advance(db,96)
+        self.assertEqual(checkpoint(db,"RESTART"),(0,96,96))
         advance(db,1)
         base,log = raw(path),raw(path.with_suffix(".db-wal"))
-        self.assertEqual(len(log),32+48*STEP)
+        self.assertEqual(len(log),32+96*STEP)
         # Detached destination exercises cold window recovery. Keep a
         # separate live copy for checkpoint with a stale physical suffix.
         copy = self.root/"cold"
         (copy/"state").mkdir(parents=True)
         target = shard(copy,"x")
         pair(target,base,log)
-        self.assertEqual(run(copy,"init","x").split()[-1],b"51")
-        self.assertEqual(run(copy,"put","x").split()[-1],b"52")
+        self.assertEqual(run(copy,"init","x").split()[-1],b"99")
+        self.assertEqual(run(copy,"put","x").split()[-1],b"100")
         run(copy,"checkpoint","x")
         with closing(sqlite3.connect(target)) as check:
-            self.assertEqual(check.execute("SELECT version FROM state_floor").fetchone(),(52,))
+            self.assertEqual(check.execute("SELECT version FROM state_floor").fetchone(),(100,))
             self.assertEqual(check.execute("PRAGMA integrity_check").fetchone(),("ok",))
         run(self.root,"checkpoint","x")
         self.assertEqual(raw(path.with_suffix(".db-wal")),b"")

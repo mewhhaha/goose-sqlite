@@ -978,6 +978,11 @@ the maximum signed 64-bit floor. Refuse the next reservation with an
 unchanged WAL. The 20-key updates require 22 frames each. Require 64
 frames for the 62-key update and refuse 63 keys before any WAL change.
 No branch rewrites are necessary for these fixed child ranges.
+On detached copies with a pinned reader, inject disk full at the
+last frame payload and I/O failure at WAL sync. Both must suppress
+the reply and retire the owner. Verify exact prefix bytes and cold
+recovery of the prior or complete group on separate stock and DD
+copies without replay. This does not simulate device power loss.
 Compare every rowid, typed column and integrity result
 after each commit and after both checkpoints. Keep a prior stock reader
 through each sequence. Measure distinct frames, table branches and
@@ -1066,7 +1071,7 @@ Use the [versioned Linux handoff](PAGER.md#scoped-wal-prefix-reuse) on a single 
 Both direct profiles require `tests/gate.py dd-reuse`. Follow [SQLite file format §4](https://sqlite.org/fileformat2.html#the_write_ahead_log), [WAL locks](https://sqlite.org/walformat.html) and stock SQLite 3.46.1 walRestartHdr and walRestartLog. A restart can leave a 36-frame physical file containing one committed frame and multiple older generations. Use the published end for live operation. Under WRITE or exclusive recovery, recognize only bounded, frame-aligned old runs behind a nonzero checkpoint sequence. Require monotonically older first salts modulo 2^32 within the half range, consistent second salts within each run and plausible frame geometry. Never skip a current-salt frame. Validate the active generation normally including its checksums, commit, geometry and catalog. The stale bytes are outside the snapshot. They do not count as commit evidence. Scope reuse and lost-completion attribution still require the exact physical end.
 
 * TestRestart.tail and reset compare repeated stock RESTART, rollback, pinned old visibility, a DD KV batch, cold stock recovery, TRUNCATE and stock integrity. Refuse ambiguous physical ends and current-generation suffixes under the live writer without modifying either file.
-* TestRestart.window covers the larger pager, a stock-recycled suffix longer than the dirty budget, independent cold reopen, DD mutation and live checkpoint. Keep three index regions, 12254-frame physical WAL and 64-page KV and 12-page cache mutation limits.
+* TestRestart.window covers the larger pager, 95 recycled stock frames after one live frame, longer than the 64-frame dirty budget, independent cold reopen, DD mutation and live checkpoint. Keep three index regions, 12254-frame physical WAL and 64-page KV and 12-page cache mutation limits.
 * TestRestart.cuts injects process death or EIO during obsolete-tail retirement and append. Check the exact durable prior or complete new state independently with stock. No power-loss, hardware sync or media-corruption claim.
 
 ### Commit-time restart under live readers
