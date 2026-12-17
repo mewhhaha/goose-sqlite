@@ -36,7 +36,9 @@ case ${DD_MATCHED_READS:-0} in
               prior=72a06836c68ebdfa9e72e37510ee2e126e6e0c62
               baseline=7951dc83b8bf7b4ebf55a0f2392c7f5987250f7f
               DD_SHARD_UNIT=1 ;;
-    *) echo "DD_MATCHED_READS must be 0, 1, arena, bootstrap, identity or tail" >&2; exit 2 ;;
+    open) rev=8d62601d3f75c81b1bba1dbef679a79d9b0ea6ed
+          baseline=4c7127135403798895d977941f8895771c30d966 ;;
+    *) echo "DD_MATCHED_READS must be 0, 1, arena, bootstrap, identity, open or tail" >&2; exit 2 ;;
 esac
 git cat-file -e "$rev^{commit}"
 host=1d0d203a643abe5cec465d19d623fd67ed24c137
@@ -94,6 +96,11 @@ if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$baseline" "$codecs" "$https" ""
     if [[ $DD_MATCHED_READS == identity ]]; then
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$stock" "$stage/$baseline" "$stage/$prior" "$stage/$rev"
+        exit 0
+    fi
+    if [[ $DD_MATCHED_READS == open ]]; then
+        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" --open "$stock" "$stage/$baseline" "$stage/$rev"
+        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_short_wal.py" "$stock" "$stage/$baseline" "$stage/$rev"
         exit 0
     fi
     if [[ $DD_MATCHED_READS == bootstrap ]]; then
