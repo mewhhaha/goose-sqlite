@@ -412,13 +412,12 @@ fn maximum(p: Plan) -> bool {
 
 fn pin_image(c: Connection&,image: u8[>..]&) -> i64 {
     var wait = pager_linux::BusyWait {};
-    var log: u8[>..] = [];
     loop {
         let pin = statement_pin(c);
         if pin == pager_linux::Pin.Pinned {
             c.reader.pinned = true;
             if pager_linux::large_snapshot(c.reader) { return -1; }
-            let status = pager_linux::copy_pinned(c.reader,image,log,false);
+            let status = pager_linux::copy_compact(c.reader,image,false);
             if status == pager_linux::Snapshot.Ready { break; }
             if status == pager_linux::Snapshot.UnlockFailed {
                 close(c.db);

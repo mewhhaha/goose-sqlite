@@ -7,6 +7,7 @@ import sqlite.catalog;
 import sqlite.shard_audit;
 import sqlite.wal_index;
 import linux.file;
+import linux.lock;
 import binary;
 import std;
 
@@ -466,4 +467,41 @@ fn verify_base(w: Window&, through: i64) -> bool {
         if !read_exact(w.db,i*4096,page[..]) || page[..] != fetch(w,i+1) { return false; }
     }
     return true;
+}
+
+// The compact editor and catalog validators still consume a contiguous
+// database. Bound that cost by database pages, independently of mxFrame.
+// Match wal_snapshot's live base and partial extension checks.
+fn compact_image(w: Window&, blank: bool, image: u8[>..]&) -> bool {
+    if image.len != 0 || w.mx == 0 || w.pages > sqlite::MAX_PAGER_PAGES { return false; }
+    var base: u8[20] = [0;20];
+    if !read_exact(w.db,0,base[..]) || base[..16] != "SQLite format 3\0"
+        || binary::u16be(base[..],16) != 4096 || base[18] != 2 || base[19] != 2 { return false; }
+    if w.size%4096 != 0 && w.size < 8*4096 && w.pages != 8 && (!blank || w.pages < 3) { return false; }
+    image.resize(w.pages*4096,0);
+    for i in w.pages {
+        let page = fetch(w,i+1);
+        if page.len != 4096 { return false; }
+        copy_from(image[i*4096..(i+1)*4096],page);
+    }
+    let db,issue = sqlite::parse_header(image[..],true,blank);
+    return issue.len == 0 && db.pages == w.pages;
+}
+
+fn copy_compact(r: const WalReader&, image: u8[>..]&, guarded: bool) -> Snapshot {
+    let mx: i64 = binary::u32le(r.header[..],16);
+    if !r.pinned || r.slot < 0 || r.slot > 4 { return Snapshot.Refused; }
+    if r.slot == 0 || mx <= sqlite::MAX_PAGER_PAGES {
+        var log: u8[>..] = [];
+        return copy_pinned(r,image,log,guarded);
+    }
+    if !guarded {
+        let rc = linux::lock_shared(r.shm,WAL_CKPT,1);
+        if linux::lock_busy(rc) { return Snapshot.Busy; }
+        if rc != 0 { return Snapshot.Refused; }
+    }
+    var w = Window { db: r.db, wal: r.log, .. };
+    let ok = scan_window(w,mx,r.header[..]) && compact_image(w,r.allow_blank,image);
+    if !guarded && linux::unlock(r.shm,WAL_CKPT,1) != 0 { return Snapshot.UnlockFailed; }
+    return if ok { Snapshot.Ready } else { Snapshot.Refused };
 }

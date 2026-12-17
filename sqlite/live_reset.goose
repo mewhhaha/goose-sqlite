@@ -88,7 +88,7 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) ->
         || (mx == 0 && !empty_extent(r)) || (mx > 0 && append_extent(r,mx) < 0) {
         return sqlite::Outcome.Rejected;
     }
-    if large_snapshot(r) { return reset_window(r,mx,target,observer); }
+    if large_snapshot(r) || mx > sqlite::MAX_PAGER_PAGES { return reset_window(r,mx,target,observer); }
     var base: u8[>..] = [];
     var log: u8[>..] = [];
     var image: u8[>..] = [];
@@ -117,7 +117,12 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) ->
 fn reset_window<S>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&) -> sqlite::Outcome {
     var w = Window { db: r.db, wal: r.log, .. };
     let kind = if target == sqlite::Target.None { sqlite::Target.Shard } else { target };
-    if !scan_window(w,mx,r.header[..]) || !window_catalog(w,kind) || !admit_memory(w)
+    if !scan_window(w,mx,r.header[..]) { return sqlite::Outcome.Rejected; }
+    if w.pages <= sqlite::MAX_PAGER_PAGES {
+        var image: u8[>..] = [];
+        if !compact_image(w,r.allow_blank,image) || !backfill_size(w.size,image[..],r.allow_blank)
+            || !observer.accept(image[..]) { return sqlite::Outcome.Rejected; }
+    } else if !window_catalog(w,kind) || !admit_memory(w)
         || (kind == sqlite::Target.Shard && window_floor(w) < 0) { return sqlite::Outcome.Rejected; }
     if mx == 0 { return sqlite::Outcome.Committed; }
     let prior = linux::load_acquire(r.region,96);
@@ -295,7 +300,7 @@ fn repair_locked<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
     var a: u8[48] = [0;48];
     var b: u8[48] = [0;48];
     var info = linux::FileStat {};
-    if !header_copy(r.region,0,a[..]) || !header_copy(r.region,48,b[..]) || a[..] == b[..]
+    if !index_header(r.region,a[..],0) || !index_header(r.region,b[..],48) || a[..] == b[..]
         || (!valid_header(a[..]) && !valid_header(b[..])) || linux::stat(r.log,info) != 0 {
         return sqlite::Outcome.Rejected;
     }

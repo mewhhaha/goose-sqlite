@@ -21,24 +21,36 @@ fn generation_header(header: u8[:], salts: const u8[:], sequence: i64 = 0) {
     put32(header,28,sum.b);
 }
 
-fn append_frames(tx: const ChangeSet&, prefix: const u8[:], out: u8[>..]&) -> const u8[:] {
-    let count = tx.numbers.len;
+// Owned checksum state for exactly one verified prefix under WRITE.
+// Detached encoders validate the entire input here. The live scanner
+// derives the same boundary while building its bounded page directory.
+struct WalSeed {
+    frames: i64 = -1,
+    pages: i64 = 0,
+    salts: u8[8] = [0;8],
+    sum: WalSum = WalSum { big: false, .. },
+}
+
+fn verified_seed(log: const u8[:]) -> WalSeed {
+    var end = WalBoundary {};
+    if scan_wal(log,end).len != 0 || end.width != 4096 || end.frames != end.commit
+        || end.tail != 0 { return WalSeed {}; }
+    let pos = if log.len == 32 { 24 } else { log.len - 4096 - 8 };
+    var seed = WalSeed { frames: end.frames, pages: end.pages, .. };
+    copy_from(seed.salts[..],log[16..24]);
+    seed.sum = WalSum { a: binary::u32be(log,pos), b: binary::u32be(log,pos+4), big: (log[3]&1) != 0 };
+    return seed;
+}
+
+fn append_frames(tx: const ChangeSet&, prefix: WalSeed, out: u8[>..]&) -> const u8[:] {
     let pages = prepared_pages(tx);
     if pages == 0 || tx.db.image[18] != 2 || tx.db.image[19] != 2 || out.len != 0 {
         return "expected a prepared WAL transaction";
     }
-    var end = WalBoundary {};
-    let issue = scan_wal(prefix, end);
-    if issue.len != 0 { return issue; }
-    let initial = prefix.len == 32;
-    if end.width != 4096 || (!initial && (end.pages != tx.db.pages || end.commit == 0))
-        || end.frames != end.commit || end.tail != 0 || count > (MAX_IMAGE-prefix.len)/FRAME_SIZE {
-        return "unsupported WAL append boundary";
-    }
-    let seed = if initial { 24 } else { prefix.len - 4096 - 8 };
-    var sum = WalSum { a: binary::u32be(prefix, seed), b: binary::u32be(prefix, seed+4),
-                       big: (prefix[3] & 1) != 0 };
-    encode_suffix(tx,pages,prefix[16..24],sum,out);
+    if prefix.frames < 0 || (prefix.frames > 0 && prefix.pages != tx.db.pages)
+        || prefix.frames > (MAX_IMAGE-32)/FRAME_SIZE-tx.numbers.len { return "unsupported WAL append boundary"; }
+    var sum = prefix.sum;
+    encode_suffix(tx,pages,prefix.salts[..],sum,out);
     return "";
 }
 
@@ -58,7 +70,7 @@ fn encode_suffix(tx: const ChangeSet&, pages: i64, salts: const u8[:], sum: WalS
     }
 }
 
-fn encode_frames(batch: Batch, image: const u8[:], prefix: const u8[:],
+fn encode_frames(batch: Batch, image: const u8[:], prefix: WalSeed,
              out: u8[>..]&) -> const u8[:] {
     let db, err = parse_header(image, true);
     if err.len != 0 { return err; }
@@ -71,7 +83,7 @@ fn encode_frames(batch: Batch, image: const u8[:], prefix: const u8[:],
 
 // A prepared page set must still name the exact snapshot under WRITE.
 // Never apply dirty pages to a later generation or to a different file.
-fn encode_frames(tx: const ChangeSet&, image: const u8[:], prefix: const u8[:],
+fn encode_frames(tx: const ChangeSet&, image: const u8[:], prefix: WalSeed,
                  out: u8[>..]&) -> const u8[:] {
     if image != tx.db.image { return "stale write snapshot"; }
     return append_frames(tx,prefix,out);

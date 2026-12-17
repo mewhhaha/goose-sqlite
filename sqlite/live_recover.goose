@@ -126,6 +126,10 @@ fn trim_tail(r: WalReader&, keep: i64) -> bool {
 fn resume_window(r: WalReader&, w: Window&, length: i64, mx: i64, target: sqlite::Target, trim: bool) -> bool {
     if length < 0 || length > sqlite::LIVE_WAL_LIMIT || !scan_window(w,mx,"")
         || !window_catalog(w,target) || !admit_memory(w) { return false; }
+    return resume_suffix(r,w,length,mx,target,trim);
+}
+
+fn resume_suffix(r: WalReader&, w: Window&, length: i64, mx: i64, target: sqlite::Target, trim: bool) -> bool {
     let keep = if mx == 0 { 0 } else { 32+mx*sqlite::FRAME_SIZE };
     if length == keep { return true; }
     let pos = max(32,keep);
@@ -175,6 +179,25 @@ fn recover_live<S>(r: WalReader&, dir: const linux::Directory&, name: const u8[:
                 result = sqlite::Outcome.Rejected;
             }
             else { region.append(w.region[..]); }
+        } else if length > 32+sqlite::MAX_PAGER_PAGES*sqlite::FRAME_SIZE {
+            // A long log need not imply a large database. Stream the
+            // same full checksums, then apply the compact catalog checks.
+            var w = Window { db: r.db, wal: r.log, .. };
+            if length > sqlite::LIVE_WAL_LIMIT || !scan_window(w,mx,"")
+                || !compact_image(w,provision,image) {
+                result = sqlite::Outcome.Rejected;
+            } else if provision {
+                let db,ok = sqlite::catalog_base(image[..],target);
+                if !ok || db.pages < sqlite::root_count(target) || !writable || !write_log {
+                    result = sqlite::Outcome.Rejected;
+                }
+            }
+            if result == sqlite::Outcome.Recovered {
+                let ok = if provision { resume_suffix(r,w,length,mx,target,true) }
+                    else { index_inflight(w,length) };
+                if ok { region.append(w.region[..]); }
+                else { result = sqlite::Outcome.Rejected; }
+            }
         } else if !read_extent(r.db,sqlite::MAX_IMAGE,base) || !read_generation(r.log,length,log)
             || sqlite::recover_index(base[..],log[..],image,region,provision).len != 0 {
             result = sqlite::Outcome.Rejected;
@@ -271,7 +294,7 @@ fn resume_catalog(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..
     } else if log.len >= 32 {
         let start = max(32,keep);
         var frames: u8[>..] = [];
-        if start > log.len || sqlite::encode_frames(sqlite::Catalog { target: target },image[..],log[..start],frames).len != 0
+        if start > log.len || sqlite::encode_frames(sqlite::Catalog { target: target },image[..],sqlite::verified_seed(log[..start]),frames).len != 0
             || log.len-start >= frames.len || frames[..log.len-start] != log[start..] { return false; }
     }
     if !trim_tail(r,keep) { return false; }
@@ -279,4 +302,30 @@ fn resume_catalog(r: WalReader&, base: const u8[:], log: u8[>..]&, image: u8[>..
     image.clear();
     region.clear();
     return sqlite::recover_index(base,log[..],image,region,true).len == 0;
+}
+
+// A non-provisioning first owner has no authority to shorten the file.
+// Like stock, index each complete valid frame past the last commit, but
+// preserve the committed mxFrame, database size, checksum and read marks.
+fn index_inflight(w: Window&, length: i64) -> bool {
+    let f = sqlite::FRAME_SIZE;
+    let start = 32+w.mx*f;
+    if length < start || length-start > sqlite::WINDOW_DIRTY*f { return false; }
+    let count = (length-start)/f;
+    if count == 0 { return true; }
+    var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };
+    w.region.resize(sqlite::index_bytes(w.mx+count),0);
+    var frame: u8[4120] = [0;4120];
+    for i in count {
+        if !read_exact(w.wal,start+i*f,frame[..]) || binary::u32be(frame[..],4) != 0
+            || frame[8..16] != w.head[16..24] { return false; }
+        sqlite::accumulate(sum,frame[..8]);
+        sqlite::accumulate(sum,frame[24..]);
+        let n: i64 = binary::u32be(frame[..],0);
+        if !sqlite::matches_sum(sum,frame[..],16) || n < 1 || n > WINDOW_LIMIT { return false; }
+        let addr = sqlite::frame_address(w.mx+i+1);
+        let pos = addr.region*SHM_SIZE;
+        if sqlite::index_entry(w.region[pos..pos+SHM_SIZE],addr,n) < 0 { return false; }
+    }
+    return true;
 }

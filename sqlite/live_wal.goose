@@ -55,17 +55,17 @@ fn end_read(r: WalReader&) -> bool {
 
 // Stock SQLite publishes copy two, a barrier, then copy one. Read in
 // reverse order. The index is native-endian on the pinned Linux x64 target.
-fn header_copy(region: const linux::Region&, offset: i64, buf: u8[:]) -> bool {
+// Only exclusive split recovery requests a raw single copy (0 or 48).
+// Keep acquire loads in this frame. Forwarding the borrowed output
+// slice to another getter traps in standalone direct AOT at -O0.
+fn index_header(region: const linux::Region&, buf: u8[:], single: i64 = -1) -> bool {
+    let offset = if single == 48 { 48 } else { 0 };
     for i in 12 {
         let word = linux::load_acquire(region, offset+i*4);
         if word < 0 { return false; }
         for j in 4 { buf[i*4+j] = (word >> (8*j)) as! u8; }
     }
-    return true;
-}
-
-fn index_header(region: const linux::Region&, buf: u8[:]) -> bool {
-    if !header_copy(region,0,buf) { return false; }
+    if single >= 0 { return single == offset; }
     linux::shared_barrier();
     for i in 12 {
         if linux::load_acquire(region, 48+i*4) != binary::u32le(buf, i*4) { return false; }

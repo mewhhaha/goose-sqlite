@@ -318,3 +318,92 @@ db.close()
                     self.assertEqual(state(db),self.new)
                 with closing(sqlite3.connect(self.path)) as reopened:
                     self.assertEqual(state(reopened),self.new)
+
+    def test_capacity(self):
+        from pathlib import Path
+        from time import monotonic_ns
+        from dd_reuse import advance
+        def peak(p):
+            lines=Path(f"/proc/{p.pid}/status").read_text().splitlines()
+            return int(next(line.split()[1] for line in lines if line.startswith("VmHWM:")))
+        for n in (128,129,4063,12254):
+            with self.subTest(frames=n), self.live("size"+str(n),"TRUNCATE") as db, self.owner() as (step,p):
+                step("floor",12)
+                db.execute("PRAGMA wal_autocheckpoint=0")
+                db.execute("PRAGMA synchronous=NORMAL")
+                advance(db,n)
+                db.execute("PRAGMA synchronous=FULL")
+                self.assertEqual(self.wal.stat().st_size,32+4120*n)
+                self.assertEqual(self.path.stat().st_size,12*4096)
+                floor=12+n
+                start=monotonic_ns()
+                step("floor",floor)
+                sample=monotonic_ns()
+                read_peak=peak(p)
+                if n==12254:
+                    self.cold_limit(db,floor)
+                begin=monotonic_ns()
+                step("checkpoint")
+                duration=monotonic_ns()-begin
+                high=peak(p)
+                print("compact 12 pages frames",n,"floor/checkpoint ns",sample-start,duration,
+                      "peak KiB",read_peak,high,flush=True)
+                self.assertLess(high,16*1024)
+                self.assertEqual(raw(self.wal),b"")
+                self.assertEqual(state(db)["state_floor"][0][2],floor)
+
+    def cold_limit(self,db,floor):
+        from pathlib import Path
+        # With no SHM, stream every checksum into a new three-region
+        # directory. A FULL then permits a DD restart at the frame cap.
+        expected=state(db)
+        old=self.path
+        try:
+            self.path=self.ref.root/"cold-cap.db"
+            pair(self.path,raw(old),raw(self.wal))
+            with self.owner() as (step,p):
+                step("floor",floor)
+                with closing(sqlite3.connect(self.path,isolation_level=None,timeout=0)) as stock:
+                    self.assertEqual(state(stock),expected)
+                    self.assertEqual(checkpoint(stock,"FULL"),(0,12254,12254))
+                    step("worker",floor+5)
+                    self.assertEqual(self.path.with_suffix(".db-wal").stat().st_size,32+12254*4120)
+                    self.assertEqual(state(stock)["state_floor"][0][2],floor+5)
+                    step("checkpoint")
+                    self.assertEqual(self.path.with_suffix(".db-wal").stat().st_size,0)
+                lines=Path(f"/proc/{p.pid}/status").read_text().splitlines()
+                high=int(next(line.split()[1] for line in lines if line.startswith("VmHWM:")))
+                print("cold recovery, DD recycle, stock and DD checkpoints peak KiB",high,flush=True)
+                self.assertLess(high,16*1024)
+            with closing(sqlite3.connect(self.path)) as reopened:
+                self.assertEqual(state(reopened)["state_floor"][0][2],floor+5)
+        finally:
+            self.path=old
+
+    def test_long_exit(self):
+        from dd_reuse import advance
+        from dd_storage import run,shard
+        with self.live("prefix","TRUNCATE") as db:
+            db.execute("PRAGMA wal_autocheckpoint=0")
+            db.execute("PRAGMA synchronous=NORMAL")
+            advance(db,4063)
+            db.execute("PRAGMA synchronous=FULL")
+            expected=state(db)
+            self.kill("frame0")
+            log=raw(self.wal)
+            self.assertEqual(len(log),32+4064*4120)
+            for damage in (False,True):
+                root=self.ref.root/("corrupt" if damage else "clean")
+                (root/"state").mkdir(parents=True)
+                dest=shard(root,"x")
+                payload=log[:-1]+bytes([log[-1]^1]) if damage else log
+                pair(dest,raw(self.path),payload)
+                if damage:
+                    run(root,"init","x",rc=4)
+                    self.assertEqual(raw(dest.with_suffix(".db-wal")),payload)
+                else:
+                    self.assertEqual(run(root,"init","x").split()[-1],b"4075")
+                    self.assertEqual(raw(dest.with_suffix(".db-wal")),log[:-4120])
+                    run(root,"checkpoint","x")
+                    with closing(sqlite3.connect(dest)) as db2:
+                        self.assertEqual(state(db2),expected)

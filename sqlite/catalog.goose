@@ -118,7 +118,7 @@ fn stage_catalog(tx: ChangeSet&, target: Target) -> bool {
 }
 
 struct Catalog { target: Target }
-fn encode_frames(op: Catalog, image: const u8[:], prefix: const u8[:], out: u8[>..]&) -> const u8[:] {
+fn encode_frames(op: Catalog, image: const u8[:], prefix: WalSeed, out: u8[>..]&) -> const u8[:] {
     let db,ok = catalog_base(image,op.target);
     if !ok || db.pages < 1 || db.pages >= root_count(op.target) { return "unexpected migration source"; }
     var tx = ChangeSet { db: db, .. };

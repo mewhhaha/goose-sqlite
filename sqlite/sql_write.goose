@@ -107,11 +107,10 @@ fn writer_image(c: Connection&, image: u8[>..]&) -> i64 {
 }
 
 fn locked_image(c: Connection&, image: u8[>..]&) -> i64 {
-    var log: u8[>..] = [];
     let mx: i64 = binary::u32le(c.reader.header[..],16);
     let valid = if mx == 0 { c.reader.slot == 0 && pager_linux::empty_extent(c.reader) }
         else { c.reader.slot > 0 && pager_linux::append_extent(c.reader,mx) > 0 };
-    if valid && !pager_linux::large_snapshot(c.reader) && pager_linux::read_pinned(c.reader,image,log,true) { return 0; }
+    if valid && !pager_linux::large_snapshot(c.reader) && pager_linux::copy_compact(c.reader,image,true) == pager_linux::Snapshot.Ready { return 0; }
     let _ = release_writer(c);
     return -1;
 }

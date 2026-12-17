@@ -23,7 +23,7 @@ fn retained(db: Database, active: const Row&) -> bool {
     }
 }
 
-fn encode_frames(op: Deployment, image: const u8[:], prefix: const u8[:],
+fn encode_frames(op: Deployment, image: const u8[:], prefix: WalSeed,
                  out: u8[>..]&) -> const u8[:] {
     let db, err = parse_header(image,true);
     if err.len != 0 || !control_layout(db) { return "invalid deployment catalog"; }

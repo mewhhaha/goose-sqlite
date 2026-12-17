@@ -12,13 +12,6 @@ import binary;
 import std;
 import os;
 
-fn clean_index(r: const WalReader&, log: const u8[:], buf: u8[:]) -> bool {
-    let count: i64 = binary::u32le(r.header[..],16);
-    if count < 1 || count > sqlite::LIVE_FRAMES { return false; }
-    if !sqlite::build_lookup(log,count,buf) { return false; }
-    return lookup_matches(r,buf);
-}
-
 fn lookup_matches(r: const WalReader&, buf: const u8[:]) -> bool {
     for i in 34..(buf.len/4) {
         if linux::load_acquire(r.region,i*4) != binary::u32le(buf,i*4) { return false; }
@@ -69,19 +62,15 @@ fn append_locked<S,B>(r: WalReader&, dir: const linux::Directory&, batch: const 
     }
     if append_extent(r,mx) < 0 { return sqlite::Outcome.RecoveryRequired; }
     var image: u8[>..] = [];
-    var prefix: u8[>..] = [];
+    var w = Window { db: r.db, wal: r.log, .. };
+    if r.slot <= 0 || !r.pinned || !scan_window(w,mx,r.header[..])
+        || !compact_image(w,r.allow_blank,image) { return sqlite::Outcome.RecoveryRequired; }
+    var seed = sqlite::WalSeed { frames: mx, pages: w.pages, .. };
+    copy_from(seed.salts[..],w.head[16..24]);
+    seed.sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };
     var frames: u8[>..] = [];
-    if !read_pinned(r,image,prefix,true) {
-        return sqlite::Outcome.RecoveryRequired;
-    }
-    if batch.encode_frames(image[..],prefix[..],frames).len != 0 {
-        return sqlite::Outcome.Rejected;
-    }
-    // Keep lookup scratch out of the snapshot read and encoder lifetimes.
-    var buf: u8[>..] = [];
-    buf.resize(sqlite::index_bytes(mx),0);
-    if !sqlite::build_lookup(prefix[..],mx,buf[..]) { return sqlite::Outcome.RecoveryRequired; }
-    return publish_suffix(r,mx,frames[..],buf,observer);
+    if batch.encode_frames(image[..],seed,frames).len != 0 { return sqlite::Outcome.Rejected; }
+    return publish_suffix(r,mx,frames[..],w.region,observer);
 }
 
 fn restart_header(region: u8[:]) -> bool {
@@ -393,7 +382,7 @@ fn begin_generation<S,B>(r: const WalReader&, dir: const linux::Directory&, batc
     if !random_bytes(salts[..]) || salts[..] == r.header[32..40] { return sqlite::Outcome.Failed; }
     prefix.resize(32,0);
     sqlite::generation_header(prefix[..],salts[..]);
-    if batch.encode_frames(base[..],prefix[..],frames).len != 0
+    if batch.encode_frames(base[..],sqlite::verified_seed(prefix[..]),frames).len != 0
         || frames.len/sqlite::FRAME_SIZE > sqlite::FIRST_REGION_FRAMES { return sqlite::Outcome.Rejected; }
     return publish_generation(r,dir,prefix[..],frames[..],observer);
 }
