@@ -44,7 +44,12 @@ def dispatch(source,src):
         if grouped && ok { control("published"); }
         else if job.write && ok { barrier(-job.token); }
         dd_db_close(job.db);''')
-    queue += worker + storage[storage.index("var db_threads:"):]
+    # The registered L54 host imports DD storage. Share its queues,
+    # submit/poll/drain and connection helpers. Only choose the worker
+    # that resolves a logical shard after spawn in this disposable probe.
+    queue += worker.replace("thread_fn sql_worker(", "thread_fn local_worker(")
+    queue += definition(storage,"fn start_sql_workers(").replace("start_sql_workers","start_local_sql_pool").replace(
+        "thread_spawn(sql_worker)","thread_spawn(local_worker)")
     # Preserve DD's next_waiter ordering, position assignment, adjacent-key
     # coalescing and SQL construction. Only one deployment and shard here.
     start = definition(scheduler,"fn start_batch(")
@@ -61,7 +66,7 @@ def dispatch(source,src):
     source = source.replace(marker,'''    if argv.len == 3 && argv[1] == "mutate" { mutation_test(fd,argv[2]); return; }
     if argv.len == 3 && argv[1] == "pool" { pool_test(fd,argv[2]); return; }
 '''+marker)
-    return "\n".join([source,queue,definition(storage,"fn memory_point("),
+    return "\n".join([source,queue,
         section(conn,"const CONN_HTTP:","fn pool_add_conn("),
         "import guest.http_encoding;",
         section(scheduler,"const SCRIPTW_SLOTS:","fn init_fetches("),
@@ -78,6 +83,8 @@ def groups(storage,scheduler,src):
     tests = Path(__file__).resolve().parents[1]/"tests/dd"
     selected = subprocess.check_output([sys.executable,"-B",tests/"group_source.py",
                                         src/"dd_storage.goose"],text=True)
+    selected = (selected[:selected.index("fn memory_replay(")] + selected[selected.index("fn apply_memory_group("):])
+    selected = selected.replace("memory_step(", "commit_step(").replace("apply_memory_group(", "apply_staged_group(")
     adapter = (tests/"candidate.goose").read_text()
     trace = definition((tests/"group_trace.goose").read_text(),"fn fill_group(")
     trace = trace.replace("add_command(job,", "queue_command(job,")
@@ -85,8 +92,7 @@ def groups(storage,scheduler,src):
     admission = section(batch,"        if pending_commit(slot)", "        } else {")
     admission = admission.replace("let owner = g_rt.workers[part.worker];","assert(part.worker == 0);")
     admission = admission.replace("g_rt.str_buf[owner.name_off..owner.name_off + owner.name_len]",'"w"')
-    return "\n".join([selected, definition(storage,"root struct DdStorage {"),
-        definition(storage,"fn now_unix_ms("), definition(adapter,"fn stage_nodes("),
+    return "\n".join([selected, definition(adapter,"fn stage_nodes("),
         definition(adapter,"fn group_nodes("), definition(scheduler,"fn pending_commit("),trace,
         """fn assemble(shard: i64,request: SqlJob&) {
     let slot = next_waiter(shard);

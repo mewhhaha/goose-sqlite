@@ -46,7 +46,7 @@ fn stage_group(work: GroupWork&, tx: sqlite::ChangeSet&, floor: i64) -> bool {
     // outside the selected command decoder and is restored for SqlDone.
     work.job.token = 12;
     work.job.floor = floor;
-    let ok = apply_memory_group(tx,work.job,work.result,work.rows);
+    let ok = apply_staged_group(tx,work.job,work.result,work.rows);
     work.job.token = ticket;
     if !ok || work.rows.len > 49152 { return false; }
     // Exercise a rejected outer transaction after all item savepoints.
@@ -81,7 +81,7 @@ fn mutation_test(fd: i64,mode: const u8[:]) {
     if mode == "inspect" { inspect_group(); return; }
     assert(mode == "group" || mode == "cancel" || mode == "replay-group");
     assert(ddsql::pool.len == 0 && state_shard_index("w","b","k") == 12);
-    start_sql_workers();
+    start_local_sql_pool();
     assert(db_threads.len == 4);
     ddsql::allow_writes = true;
     let db = dd_db_open("shard-12.db");

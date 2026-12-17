@@ -1,4 +1,4 @@
-"""Select this checkout in a disposable Linux L51 registration build."""
+"""Select this checkout in a disposable Linux L54 registration build."""
 from pathlib import Path
 import sys
 import shutil
@@ -79,14 +79,10 @@ def extend(integration):
 
 def lanes(program,storage):
     import dd_link
-    from dd_observer import section
     marker = "    let fd = tcp::completion_fd();"
     if program.count(marker)!=1:
         raise ValueError("review DD native lane entry")
-    helpers = [section(storage,"fn sqlp_blob(","// --- Storage root state"),
-               section(storage,"const KV_UPSERT_SQL:","fn kv_params("),
-               section(storage,"fn kv_write_params(","fn kv_group_write("),
-               dd_link.kv_worker(storage)]
+    helpers = [dd_link.kv_worker(storage)]
     return program.replace(marker,marker+"""
     var argv = args();
     if argv.len == 2 { exercise_lanes(fd,argv[1]); return; }""")+"\n"+"\n".join(helpers)+(

@@ -2,14 +2,14 @@
 # Linux's registered native driver needs a private Linux checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-linux=${1:?usage: scripts/dd-registered.sh /path/to/goose-linux [--check-blocker] [/path/to/goose-codecs]}
+linux=${1:?usage: scripts/dd-registered.sh /path/to/goose-linux [--check-blocker] [/path/to/goose-codecs [--https /path/to/goose-https]]}
 shift
 mode=()
 if [[ ${1:-} == --check-blocker ]]; then mode=(--check-blocker); shift; fi
-if (( $# > 1 )); then exit 2; fi
+if (( $# > 1 )) && [[ $# != 3 || $2 != --https ]]; then exit 2; fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-git -C "$linux" archive 15dd7e959f1723025763bd7c48659a99f1ec261c | tar -xf - -C "$stage"
+git -C "$linux" archive 56fa4ca7fc57bcd7b8226e2c9e8ae9b0895f99e3 | tar -xf - -C "$stage"
 cmp vendor/dd-abi/sql_abi.tsv "$stage/integration/sql_abi.tsv"
 cmp vendor/dd-abi/sql_abi.py "$stage/integration/sql_abi.py"
 (cd vendor/dd-abi && sha256sum -c SHA256SUMS)

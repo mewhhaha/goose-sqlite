@@ -56,7 +56,7 @@ fn parked(fd: i64,lane: i64,key: i64,wire: const u8[:]) -> ScriptResult {
 fn pool_test(fd: i64,mode: const u8[:]) {
     var bindings: u8[>..] = [0];
     put_bytes_u32(bindings,"KV");
-    if mode == "restart" { restart_pool(fd,bindings[..]); return; }
+    if mode == "restart" { restart_local_sql_pool(fd,bindings[..]); return; }
     prepare(4,"export default {async fetch(req,env) {await env.KV.put('hello','first'); return new Response('success');}}",bindings);
     prepare(5,"export default {async fetch(req,env) {await env.KV.put('hello','last'); return new Response('success');}}",bindings);
     var mem: u8[>..] = [1];
@@ -70,7 +70,7 @@ fn pool_test(fd: i64,mode: const u8[:]) {
         let _slot = pool_alloc_slot(g_pending,256);
     }
     assert(ddsql::pool.len == 0);
-    start_sql_workers();
+    start_local_sql_pool();
     assert(db_threads.len == 4);
     let first = parked(fd,1,4,wire);
     let last = parked(fd,0,5,wire);
@@ -233,13 +233,13 @@ fn floor_value(data: const u8[:]) -> i64 {
 
 // A fresh supervisor after failure may inspect the surviving revision.
 // Never repeat the failed submit on the strength of a missing reply.
-fn restart_pool(fd: i64,bindings: const u8[:]) {
+fn restart_local_sql_pool(fd: i64,bindings: const u8[:]) {
     prepare(3,"export default {async fetch(req,env) {return new Response(await env.KV.get('hello'));}}",bindings);
     var req = HttpRequest {};
     var wire: u8[>..] = [];
     assert(scriptw_request(req,"GET","https://fixture.example.com/",wire));
     assert(ddsql::pool.len == 0);
-    start_sql_workers();
+    start_local_sql_pool();
     let db = dd_db_open("shard-00.db");
     let observer = sql_observer(db);
     let before = sql_version(observer);

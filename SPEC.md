@@ -224,18 +224,18 @@ A changed failure or a linked executable requires reassessment. These controls g
 
 ### Registered native DD storage
 
-After the regular direct build, use private checkouts containing [Linux L51](https://github.com/mewhhaha/goose-linux/tree/15dd7e959f1723025763bd7c48659a99f1ec261c) and [goose-codecs eebb064](https://github.com/mewhhaha/goose-codecs/tree/eebb064cd85299176fb1c410e9edee93063731c3). Run the diagnostic and the strict server check separately.
+After the regular direct build, use private checkouts containing [Linux L54](https://github.com/mewhhaha/goose-linux/tree/56fa4ca7fc57bcd7b8226e2c9e8ae9b0895f99e3), [goose-https f9ab9f5](https://github.com/mewhhaha/goose-https/tree/f9ab9f535a07d5db67a6a62ceaa2c7eb476a925d) and [goose-codecs eebb064](https://github.com/mewhhaha/goose-codecs/tree/eebb064cd85299176fb1c410e9edee93063731c3). Run the diagnostic and the strict server check separately.
 
 ```sh
-./scripts/dd-registered.sh /path/to/goose-linux --check-blocker /path/to/goose-codecs
-./scripts/dd-registered.sh /path/to/goose-linux /path/to/goose-codecs
+./scripts/dd-registered.sh /path/to/goose-linux --check-blocker /path/to/goose-codecs --https /path/to/goose-https
+./scripts/dd-registered.sh /path/to/goose-linux /path/to/goose-codecs --https /path/to/goose-https
 ```
 
 [The selector](scripts/dd_registered.py) supplies the local SQLite worktree to a temporary archive. Require the audited 22 memory64 signatures, stock SQLite source check, direct goosew wasm-direct and wtime-aot x64 compiler traces and ELF checks. The separate probe executable must pass both profiles in diagnostic mode. The command reports cold host and probe compile times separately for each profile, excluding SQL preparation and the stock oracle. Reproduce with the first command and compare its `registered cold builds` output. Default CI lacks these private inputs.
 
 Require fragmented gzip encoding and trailer validation, 32 real Scriptw replies on two native lanes with a shared core and clean reset, rejection of a late module, real KV suspension, expiry, cancellation reply and lane reuse after an independent stock commit. Check typed SQL results, strict observer transition, stale observer refusal, child joins, TRUNCATE and stock integrity. The core receives neither an observer nor a database handle. Require the single-owner and four-worker tests below.
 
-The strict command fails because the full server still lacks `http_perform`, `http_size`, `http_take`, `http_authority`, `http_cancel_set`, `http_close`, `evp_digest`, `evp_hmac`, `evp_gcm`, `evp_pbkdf2` and `evp_hkdf`. The diagnostic requires exactly those missing signatures and no full server executable. Omitting the codecs path in diagnostic mode runs a negative control with three additional unresolved encoder imports and explicitly skips encoder coverage. The earlier dd-launch control omits guest reset. None establishes full server readiness.
+The strict command fails because the full server still lacks `evp_digest`, `evp_hmac`, `evp_gcm`, `evp_pbkdf2` and `evp_hkdf`. The diagnostic requires exactly those missing signatures and no full server executable. HTTPS registration is unarmed. No outbound request is exercised. Omitting HTTPS adds six unresolved HTTP functions. Omitting both paths in diagnostic mode runs a negative control with three additional unresolved encoder imports and explicitly skips encoder coverage. The earlier dd-launch control omits guest reset. None establishes full server readiness.
 
 ### Serialized batch ownership
 
