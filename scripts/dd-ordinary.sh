@@ -42,9 +42,11 @@ case ${DD_MATCHED_READS:-0} in
            baseline=4c7127135403798895d977941f8895771c30d966 ;;
     lookup) rev=ac15047c98fdc3693814cd568d420e1efd9f605b
             baseline=49ee0bf243a5e6a03477c6629fd8f677055c97a0 ;;
+    catalog) rev=b1a7b822d60dc2595454b65e293a7acd774091c8
+            baseline=49ee0bf243a5e6a03477c6629fd8f677055c97a0 ;;
     mapped) rev=a3d5210cbdfe34379e6bf662a6e49d72831fa40e
             baseline=49ee0bf243a5e6a03477c6629fd8f677055c97a0 ;;
-    *) echo "DD_MATCHED_READS must be 0, 1, arena, bootstrap, identity, open, words, mapped, lookup or tail" >&2; exit 2 ;;
+    *) echo "DD_MATCHED_READS must be 0, 1, arena, bootstrap, identity, open, words, catalog, mapped, lookup or tail" >&2; exit 2 ;;
 esac
 git cat-file -e "$rev^{commit}"
 host=1d0d203a643abe5cec465d19d623fd67ed24c137
@@ -104,9 +106,9 @@ if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$stock" "$stage/$baseline" "$stage/$prior" "$stage/$rev"
         exit 0
     fi
-    if [[ $DD_MATCHED_READS == mapped || $DD_MATCHED_READS == lookup || $DD_MATCHED_READS == open || $DD_MATCHED_READS == words ]]; then
+    if [[ $DD_MATCHED_READS == catalog || $DD_MATCHED_READS == mapped || $DD_MATCHED_READS == lookup || $DD_MATCHED_READS == open || $DD_MATCHED_READS == words ]]; then
         comparison=--open
-        if [[ $DD_MATCHED_READS == mapped || $DD_MATCHED_READS == lookup ]]; then comparison=--lookup; fi
+        if [[ $DD_MATCHED_READS == catalog || $DD_MATCHED_READS == mapped || $DD_MATCHED_READS == lookup ]]; then comparison=--lookup; fi
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$comparison" "$stock" "$stage/$baseline" "$stage/$rev"
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_short_wal.py" "$stock" "$stage/$baseline" "$stage/$rev"
         exit 0

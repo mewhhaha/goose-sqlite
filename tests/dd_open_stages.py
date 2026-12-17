@@ -12,7 +12,7 @@ from dd_list_phases import change, sample, timers
 
 BASE="49ee0bf243a5e6a03477c6629fd8f677055c97a0"
 INITIAL="ea83a6cbcd981dae13b9a8e9b7b7807718e00fb5"
-REVISIONS=(INITIAL,)
+REVISIONS=(INITIAL,"b1a7b822d60dc2595454b65e293a7acd774091c8")
 OPS="open create stat lock pread pwrite sync close mapping".split()
 STEPS="scratch schema memory publish reference".split()
 EXTRA=[f"{stage}_{name}_{unit}" for stage in ("prep","attach") for name in OPS+STEPS for unit in ("ns","calls")]
@@ -120,14 +120,16 @@ def report(path):
     from statistics import median
     header,*rows=path.read_text().splitlines()
     assert header==HEADER and len(rows)==40
+    parts=header.split()
+    components=parts[parts.index("slots"):parts.index(EXTRA[0])]
     groups={rev:[] for rev in (BASE,rows[1].split()[0])}
     assert len(groups)==2 and list(groups)[1] in REVISIONS
     for ordinal,row in enumerate(rows):
         b,*fields=row.split()
-        r=dict(zip(header.split()[1:],map(int,fields),strict=True))
+        r=dict(zip(parts[1:],map(int,fields),strict=True))
         t=ordinal//2
         assert (b,r["trial"],r["index"])==(list(groups)[(ordinal%2)^(t%2)],t,0)
-        assert min(r.values())>=0 and r["total"]==sum(fields_ for key,fields_ in r.items() if key in header.split()[4:15])
+        assert min(r.values())>=0 and r["total"]==sum(r[k] for k in components)
         for stage,counts in (("prep",[9,1,9,2,3,0,3,5,0]),("attach",[6,1,14,12,3,8,0,1,97])):
             calls=counts+[1,1,1,int(stage=="attach"),int(b in (BASE,INITIAL))]
             for name,count in zip(OPS+STEPS,calls,strict=True):
@@ -138,10 +140,12 @@ def report(path):
         r["startup"]=r["prepare"]+r["attach"]
         for name in OPS+STEPS:
             r[name+"_both"]=r["prep_"+name+"_ns"]+r["attach_"+name+"_ns"]
+        r["non_sync"]=r["startup"]-r["sync_both"]
+        r["schema_all"]=r["schema_both"]+r["catalog"]
         groups[b].append(r)
     metrics=["total","startup","prepare","attach","slots","sync_both","create_both","open_both","stat_both",
              "lock_both","pread_both","pwrite_both","close_both","mapping_both","scratch_both","schema_both",
-             "reference_both","memory_both","publish_both","catalog","revision_fetch","walk"]
+             "reference_both","memory_both","publish_both","catalog","revision_fetch","walk","non_sync","schema_all"]
     print("build set count"," ".join(metrics))
     for b,runs in groups.items():
         ordered=sorted(runs,key=lambda r:r["startup"])

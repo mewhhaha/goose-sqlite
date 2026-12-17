@@ -1728,3 +1728,13 @@ and changed payload in each of the eleven rows before creating any WAL.
 Check a successful reopen and stock integrity, then reject a stock-valid
 ALTER in an active WAL. Existing stock interleavings, real statement
 admission, corruption and recovery cases remain required.
+
+Run `DD_LIST_PHASES=catalog` for the same 20-pair startup probe on
+`49ee0bf` and `b1a7b82`. The [raw calls](benchmarks/dd-reads/b1a7b82-startup.dat)
+must contain all 64 schema admission checks and zero full reference
+shard constructions for the new build. Require the same counts of all
+external calls. The ordinary three-server `DD_MATCHED_READS=catalog`
+comparison uses the same order, binary checks, CPU and PSS diagnostics
+and repeated zero/one-frame trials as the earlier mapped comparison.
+The raw tag `lookup` identifies the candidate executable in this common
+harness. Compact lookup is disabled for ordinary calls at this pin.

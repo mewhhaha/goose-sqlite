@@ -17,6 +17,12 @@ OPEN={
                "840110985cdcfa73d12bd5737d35fa7cccc684b268ba150f1136cae114e42602",
                "99e91c40ee82a50f98e322c1cff6679ece2e42c34795e766a1a7959be7619034"),
 }
+CATALOG={
+    "release":("1c9256d59b8ad4293b7029eee2ad7bad537c9c6fbd9311bf37942609d4d880bb",
+               "61f587c6a6997aa353f0667bde418940f373598297f418e1acb0f87789e69688"),
+    "fast":("b635aa45777f3b2bf3a105c4503a4743b40d668edf66cbd44812405f86fca2e4",
+               "353649d9e922db874edefc865d5d7c70942f3782f090b2b9eb5a5b5bf86c3ad9"),
+}
 MAPPED={
     "release":("1c9256d59b8ad4293b7029eee2ad7bad537c9c6fbd9311bf37942609d4d880bb",
                "026bd5d57f9f043a179ed4600f9a01709e527eccf11bfb6e16809da5a77935f6"),
@@ -91,7 +97,7 @@ def report(path):
     fixed=(ROOT/f"7951dc8-{profile}.txt").read_text().splitlines()
     assert bins["stock"]==fixed[0].split()[-1]
     if "lookup" in tags:
-        assert (bins["baseline"],bins["lookup"]) in (LOOKUP[profile],MAPPED[profile])
+        assert (bins["baseline"],bins["lookup"]) in (LOOKUP[profile],MAPPED[profile],CATALOG[profile])
     elif "open" in tags:
         assert bins["baseline"]==OPEN[profile][0] and bins["open"] in OPEN[profile][1:]
     else:
