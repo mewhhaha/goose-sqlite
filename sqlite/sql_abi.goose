@@ -14,6 +14,22 @@ extern fn copy_out(ptr: i64, src: const u8[:]) = "dd_copy_out";
 extern fn word_address(words: u64[:]) -> i64 = "dd_word_address";
 struct WordChecksum { words: u64[512] = [0;512] }
 
+// Reuse the private checksum scratch only after validating the prefix.
+// Two overlapping 2,000-byte spans cover all 3,996 bytes, including
+// the four-byte tail. Copy into aligned words, never borrow a page.
+fn equal_leaf(reader: WordChecksum&, a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != 3996 || b.len != 3996 { return false; }
+    for i in 2 {
+        let start = i*1996;
+        copy_out(word_address(reader.words[..250]),a[start..start+2000]);
+        copy_out(word_address(reader.words[250..500]),b[start..start+2000]);
+        for j in 250 {
+            if reader.words[j] != reader.words[j+250] { return false; }
+        }
+    }
+    return true;
+}
+
 fn checksum_page(reader: WordChecksum&, sum: sqlite::WalSum&, data: const u8[:]) {
     if sum.big || data.len != reader.words.len*8 {
         sqlite::accumulate(sum,data);

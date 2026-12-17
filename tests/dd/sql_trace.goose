@@ -458,6 +458,20 @@ fn startup(argv: u8[:][:]) {
     if op == "checksum" {
         var reader = ddsql::WordChecksum {};
         var page: u8[4096] = [0;4096];
+        var leaf: u8[3996] = [0;3996];
+        for i in leaf.len {
+            leaf[i] = (i*71+3) as! u8;
+            page[100+i] = leaf[i];
+        }
+        assert(reader.equal_leaf(page[100..],leaf[..]));
+        assert(!reader.equal_leaf(page[101..],leaf[..]));
+        assert(!reader.equal_leaf(page[100..],leaf[1..]));
+        for i in leaf.len {
+            leaf[i] = leaf[i]^1;
+            assert(!reader.equal_leaf(page[100..],leaf[..]));
+            leaf[i] = leaf[i]^1;
+        }
+        assert(reader.equal_leaf(page[100..],leaf[..]));
         for big in [false,true] {
             var sum = sqlite::WalSum { a: 0xffffffff, b: 0xfffffff1, big: big };
             for i in 67 {

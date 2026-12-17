@@ -1580,3 +1580,15 @@ The 33-frame test asserts 426 first and 42 subsequent validations,
 The [recorded samples](benchmarks/dd-reads/8d62601-storage.dat) are
 elapsed nanoseconds without HTTP. Four alternating pairs compare
 `4c71271` and `8d62601`. Use the separate server runs for latency.
+
+### Exact catalog comparisons in the memory64 owner
+
+Check page-one geometry, target and page count on each new window.
+The ordinary DD reader may compare the 3,996 schema bytes as aligned
+64-bit words using the existing private checksum scratch after WAL
+validation. Compare bytes [100,2100) and [2096,4096) in full. Any
+difference takes the normal schema parser. There is no digest shortcut,
+new host import or change to reader marks. The independent byte path
+remains in use for other pager operations. The DD range checksum
+test flips each of the 3,996 bytes separately, checks wrong lengths,
+then reuses the buffer for independent rolling checksum comparisons.

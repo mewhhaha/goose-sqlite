@@ -183,7 +183,7 @@ fn read_query<S>(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: C
     }
     let ok = scan_pages(w,mx,r.header[..],region,mapped,reader);
     if mapped != 0 && linux::unmap(region) != 0 { return false; }
-    return ok && checked_catalog(w,kind,proof);
+    return ok && verify_catalog(w,kind,proof,reader);
 }
 
 // Validate the complete pinned WAL prefix in bounded batches. Keep only
@@ -288,16 +288,25 @@ fn window_catalog(w: Window&, target: sqlite::Target) -> bool {
     return checked_catalog(w,target,proof);
 }
 
+fn checked_catalog(w: Window&, target: sqlite::Target, proof: CatalogProof&) -> bool {
+    var reader = ByteChecksum {};
+    return verify_catalog(w,target,proof,reader);
+}
+
+fn equal_leaf(reader: ByteChecksum&, a: const u8[:], b: const u8[:]) -> bool {
+    return a == b;
+}
+
 // Only the exact sqlite_schema leaf is memoized. Page one comes from
 // the current validated snapshot on every call. Always parse its header
 // and check the requested catalog and extent, even on a byte-for-byte hit.
-fn checked_catalog(w: Window&, target: sqlite::Target, proof: CatalogProof&) -> bool {
+fn verify_catalog<S>(w: Window&, target: sqlite::Target, proof: CatalogProof&, reader: S&) -> bool {
     let head = fetch(w,1);
     let parsed,err = sqlite::parse_geometry(head,w.pages*4096,true);
     if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
         || binary::u32be(head,52) != 0 || binary::u32be(head,64) != 0 { return false; }
     if proof.kind != sqlite::Target.None && (target == sqlite::Target.None || target == proof.kind)
-        && w.pages >= sqlite::root_count(proof.kind) && head[100..] == proof.leaf[..] {
+        && w.pages >= sqlite::root_count(proof.kind) && reader.equal_leaf(head[100..],proof.leaf[..]) {
         w.target = proof.kind;
         return true;
     }

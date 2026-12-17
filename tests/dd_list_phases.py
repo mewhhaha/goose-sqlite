@@ -103,7 +103,10 @@ def timers(app):
     instrument(app)
     w = app/"sqlite/window.goose"
     wrap(w,"window_max","w: Window&, root_page: i64, column: i64","w,root_page,column","i64","max_ns")
-    wrap(w,"checked_catalog","w: Window&, target: sqlite::Target, proof: CatalogProof&","w,target,proof","bool","catalog_ns")
+    if "fn verify_catalog<S>" in w.read_text():
+        wrap(w,"verify_catalog","w: Window&, target: sqlite::Target, proof: CatalogProof&, reader: S&","w,target,proof,reader","bool","catalog_ns")
+    else:
+        wrap(w,"checked_catalog","w: Window&, target: sqlite::Target, proof: CatalogProof&","w,target,proof","bool","catalog_ns")
     change(w,"var scan_ns: i64 = 0;","var scan_ns: i64 = 0;\nvar scans: i64 = 0;")
     change(w,"scan_ns += clock_ns()-t;","scan_ns += clock_ns()-t;\n    scans += 1;")
     owner = app/"sqlite/sql_owner.goose"
