@@ -305,3 +305,12 @@ Use the verified window directory to reconstruct only the compact database when 
 Keep the compact catalog and prospective image checks intact on streaming checkpoint. Cold recovery accepts a complete long prefix, or a validated bounded unfinished append with the required provisioning authority. Reject a full bad frame. Increasing the memory region or frame ceiling alone would reintroduce allocation failures on small databases with long logs. Next extend bounded streaming to other standalone adapters, add backpressure before exhausting a pinned WAL and retain precise uncertainty handling across scheduler replacement. Require physical persistence evidence separately.
 
 Before resolving either an intact or split publication after writer loss, check backfill at a real commit boundary and audit the complete visible shard. Before shortening a compact WAL, also run the ordinary compact checkpoint validator. A floor and a valid schema alone cannot establish ownership of the primary index. Keep this extra work on the exceptional path and retain the WAL as evidence on refusal.
+
+### Bounded WAL lookup
+
+Build one sortable 64-bit word per committed frame during checksum and index
+validation. Sort by page then frame and compact to the last frame per page.
+Binary search on cache misses and ordered traversal during backfill keep this
+metadata independent of the base file length. Reader-scope restoration rebuilds
+the same map from the pinned index. The 16-bit frame field fits the current
+12,254-frame limit. Revisit it before extending the number of regions.

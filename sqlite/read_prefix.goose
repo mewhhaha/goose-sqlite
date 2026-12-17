@@ -69,11 +69,12 @@ fn restore_prefix(p: const ReadPrefix&, w: Window&, r: const WalReader&) -> bool
     w.pages = p.base/4096;
     w.mx = binary::u32le(p.header[..],16);
     w.data.resize(WINDOW_SLOTS*4096,0);
-    w.latest.resize(w.pages,0);
+    w.latest.resize(w.mx,0);
     for j in w.mx {
         let page: i64 = p.directory[j];
         if page < 1 || page > w.pages { return false; }
-        w.latest[page-1] = (j+1) as u32;
+        w.latest[j] = page*FRAME_UNIT+j+1;
     }
+    finish_map(w);
     return true;
 }

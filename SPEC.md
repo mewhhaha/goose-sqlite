@@ -965,3 +965,7 @@ The mandatory direct AOT path checks the standalone load and both header copies 
 * Split-header repair requires all eight SQLite WAL locks. Missing witnesses, unknown tails, bad checksums, log or database shrink, reader contention and unsatisfied lock or sync conditions do not grant recovery authority. A bare standalone tool, general SQL executor and deployed DD have separate support requirements. Replacement remains blocked.
 
 TestSurvivor.invalid_base damages the checkpointed KV primary-index root after a writer exits at sync and during the second header copy. Require refusal before any WAL shortening or shared-header store, byte-identical database, WAL and SHM after refusal, then successful recovery when the disposable test restores the original root. Both exceptional paths audit ownership of the entire shard, including index links and overflow pages. This can cost a full database walk and can reject layouts beyond the bounded audit.
+
+The window's latest-frame map is bounded by the validated WAL prefix. Require
+`dd-survivor`, `dd-reuse` and `dd-ranges` for interrupted publication, scoped
+restoration and multi-page reads after compaction of repeated frame numbers.

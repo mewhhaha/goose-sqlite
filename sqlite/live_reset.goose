@@ -138,9 +138,12 @@ fn reset_window<S>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&)
         observer.phase("attempt",0);
         if linux::sync(r.log) != 0 { return sqlite::Outcome.Failed; }
         observer.phase("logsync",0);
-        for i in w.pages {
-            let idx = (i+1)%w.pages;
-            if w.latest[idx] <= prior { continue; }
+        // Preserve ascending write order with page one last.
+        let first = if w.latest[0]/FRAME_UNIT == 1 { 1 } else { 0 };
+        for i in w.latest.len {
+            let word = w.latest[(i+first)%w.latest.len];
+            if word%FRAME_UNIT <= prior { continue; }
+            let idx = word/FRAME_UNIT-1;
             let data = fetch(w,idx+1);
             if data.len != 4096 { return sqlite::Outcome.Failed; }
             let n,rc = linux::write_at(r.db,idx*4096,data);

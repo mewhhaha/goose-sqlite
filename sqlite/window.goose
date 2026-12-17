@@ -32,7 +32,7 @@ root struct Window {
     ownership: u8[>..] = [],
     retired: i64[>..] = [],
     data: u8[>..] = [],
-    latest: u32[>..] = [],
+    latest: i64[>..] = [],
     region: u8[>..] = [],
     head: u8[32] = [0;32],
     mx: i64 = 0,
@@ -57,6 +57,35 @@ fn read_exact(file: const linux::File&, offset: i64, buf: u8[:]) -> bool {
     return rc == 0 && n == buf.len;
 }
 
+// One sortable word per committed frame. The low 16 bits fit all
+// three regions. The high 32 bits are an unsigned SQLite page number.
+// Keep the last frame per page in ascending page order for backfill.
+const FRAME_UNIT: i64 = 65536;
+
+fn finish_map(w: Window&) {
+    sort(w.latest[..]) { a,b => a < b };
+    var size = 0;
+    for i in w.latest.len {
+        let word = w.latest[i];
+        if size == 0 || w.latest[size-1]/FRAME_UNIT != word/FRAME_UNIT { size += 1; }
+        w.latest[size-1] = word;
+    }
+    w.latest.resize(size,0);
+}
+
+fn latest_frame(w: const Window&, page: i64) -> i64 {
+    var left = 0;
+    var right = w.latest.len;
+    while left < right {
+        let mid = (left+right)/2;
+        let word = w.latest[mid];
+        let n = word/FRAME_UNIT;
+        if n == page { return word%FRAME_UNIT; }
+        if n < page { left = mid+1; } else { right = mid; }
+    }
+    return 0;
+}
+
 fn fetch(w: Window&, n: i64) -> const u8[:] {
     if n <= 0 || n > w.pages { return ""; }
     w.clock += 1;
@@ -69,7 +98,7 @@ fn fetch(w: Window&, n: i64) -> const u8[:] {
         if w.age[i] < w.age[slot] { slot = i; }
     }
     w.tags[slot] = 0;
-    let frame: i64 = if w.mx > 0 { w.latest[n-1] } else { 0 };
+    let frame = latest_frame(w,n);
     let data = w.data[slot*4096..(slot+1)*4096];
     let ok = if frame == 0 { read_exact(w.db,(n-1)*4096,data) }
         else { read_exact(w.wal,56+(frame-1)*sqlite::FRAME_SIZE,data) };
@@ -97,7 +126,8 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
             a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
         var chunk: u8[>..] = [];
         chunk.resize(16*sqlite::FRAME_SIZE,0);
-        w.latest.resize(min(WINDOW_LIMIT,w.pages+mx),0);
+        let limit = min(WINDOW_LIMIT,w.pages+mx);
+        w.latest.resize(mx,0);
         var highest = 0;
         var prior = 0;
         while end.frames < mx {
@@ -107,7 +137,7 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
                 let frame = chunk[j*sqlite::FRAME_SIZE..(j+1)*sqlite::FRAME_SIZE];
                 let n: i64 = binary::u32be(frame,0);
                 let pages: i64 = binary::u32be(frame,4);
-                if n <= 0 || n > w.latest.len || frame[8..16] != w.head[16..24] { return false; }
+                if n <= 0 || n > limit || frame[8..16] != w.head[16..24] { return false; }
                 sqlite::accumulate(sum,frame[..8]);
                 sqlite::accumulate(sum,frame[24..]);
                 if !sqlite::matches_sum(sum,frame,16) { return false; }
@@ -115,10 +145,10 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
                 let addr = sqlite::frame_address(end.frames);
                 let pos = addr.region*SHM_SIZE;
                 if sqlite::index_entry(w.region[pos..pos+SHM_SIZE],addr,n) < 0 { return false; }
-                w.latest[n-1] = end.frames as u32;
+                w.latest[end.frames-1] = n*FRAME_UNIT+end.frames;
                 highest = max(highest,n);
                 if pages != 0 {
-                    if pages < prior || pages > w.latest.len || highest > pages { return false; }
+                    if pages < prior || pages > limit || highest > pages { return false; }
                     end.commit = end.frames;
                     end.pages = pages;
                     prior = pages;
@@ -126,8 +156,9 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
             }
         }
         if end.commit != mx || end.pages*4096 < w.size { return false; }
-        for i in w.pages..end.pages { if w.latest[i] == 0 { return false; } }
-        if w.size != 4096*end.pages && w.latest[0] == 0 { return false; }
+        finish_map(w);
+        for i in w.pages..end.pages { if latest_frame(w,i+1) == 0 { return false; } }
+        if w.size != 4096*end.pages && latest_frame(w,1) == 0 { return false; }
         w.pages = end.pages;
         w.a = sum.a;
         w.b = sum.b;
@@ -462,9 +493,10 @@ fn admit_memory(w: Window&) -> bool {
 // unshadowed pages already known durable, and compare those before I/O.
 fn verify_base(w: Window&, through: i64) -> bool {
     var page: u8[4096] = [0;4096];
-    for i in w.pages {
-        if w.latest[i] == 0 || w.latest[i] > through { continue; }
-        if !read_exact(w.db,i*4096,page[..]) || page[..] != fetch(w,i+1) { return false; }
+    for word in w.latest {
+        if word%FRAME_UNIT > through { continue; }
+        let n = word/FRAME_UNIT;
+        if !read_exact(w.db,(n-1)*4096,page[..]) || page[..] != fetch(w,n) { return false; }
     }
     return true;
 }
