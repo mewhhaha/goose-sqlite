@@ -20,14 +20,17 @@ fn geometry() {
     let db = sqlite::Database { image: one[..], page_size: 4096, pages: 1024, .. };
     var numbers: i64[>..] = [];
     var frames: u8[>..] = [];
-    for count in 64..66 {
+    for count in [64,65,160,161] {
         numbers.clear();
         for i in (count-1) { numbers.push(i+2); }
         numbers.push(1);
         frames.resize(count*4120,0);
         sqlite::put32(frames[..],(count-1)*4120+24+28,1024);
         let expected = if count == 64 { 1024 } else { 0 };
-        if sqlite::prepared_extent(db,0,numbers[..],frames[..],24) != expected
+        let cache = if count <= 160 { 1024 } else { 0 };
+        if sqlite::prepared_extent(db,0,numbers[..],frames[..],24,true) != cache
+            || sqlite::prepared_extent(db,0,numbers[..],frames[..frames.len-1],24,true) != 0
+            || sqlite::prepared_extent(db,0,numbers[..],frames[..],24) != expected
             || sqlite::prepared_extent(db,0,numbers[..],frames[..frames.len-1],24) != 0 {
             abort("window frame budget or alignment");
         }

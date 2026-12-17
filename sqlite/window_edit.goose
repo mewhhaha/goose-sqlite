@@ -273,7 +273,7 @@ fn publish_window<S>(w: Window&, r: WalReader&, dir: const linux::Directory&,
         sqlite::put32(header,32,w.free_head);
         sqlite::put32(header,36,w.free_left);
     }
-    let pages = sqlite::prepared_extent(db,w.added,w.numbers[..],w.frames[..],24);
+    let pages = sqlite::prepared_extent(db,w.added,w.numbers[..],w.frames[..],24,w.target == sqlite::Target.Cache);
     if pages == 0 { return sqlite::Outcome.Rejected; }
     if !confirm_slot(r) || w.mx != binary::u32le(r.header[..],16) { return sqlite::Outcome.Busy; }
     if w.mx == 0 {

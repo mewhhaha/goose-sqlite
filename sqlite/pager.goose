@@ -171,11 +171,13 @@ fn prepared_pages(tx: const ChangeSet&) -> i64 {
 
 // A compact journal stores consecutive pages. A live window leaves a
 // private 24-byte header before each image for in-place WAL publication.
-fn prepared_extent(db: Database, added: i64, numbers: const i64[:], images: const u8[:], prefix: i64) -> i64 {
+fn prepared_extent(db: Database, added: i64, numbers: const i64[:], images: const u8[:], prefix: i64, cache: bool = false) -> i64 {
     if prefix != 0 && prefix != 24 { return 0; }
     let window = prefix == 24;
     let limit = if window { LIVE_PAGE_LIMIT } else { MAX_PAGER_PAGES };
-    if window && (db.image.len != PAGE_SIZE || numbers.len > CACHE_DIRTY) { return 0; }
+    // Only a verified cache catalog may use the larger response budget.
+    let budget = if cache { CACHE_DIRTY } else { WINDOW_DIRTY };
+    if window && (db.image.len != PAGE_SIZE || numbers.len > budget) { return 0; }
     let count = numbers.len;
     let width = PAGE_SIZE+prefix;
     if db.local || db.page_size != PAGE_SIZE || count < 1
