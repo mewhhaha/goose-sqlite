@@ -225,7 +225,7 @@ def guest(src, app):
         "    if res.row_count != 1 { return -1; }\n    return floor_v;\n}\n")
 
 
-def build(src,opt,elf=ROOT/"out/dd-sql"):
+def build(src,opt,elf=ROOT/"out/dd-sql",instrument=None):
     os.environ["BUILD_OUT"] = str(ROOT/"toolchain/linux")
     linux = load("linux_build",ROOT/"vendor/goose-linux/build.py")
     linux.OUT.mkdir(exist_ok=True,parents=True)
@@ -240,6 +240,8 @@ def build(src,opt,elf=ROOT/"out/dd-sql"):
         cache.mkdir(exist_ok=True)
         app = stage/"app"
         guest(src,app)
+        if instrument is not None:
+            instrument(app)
         raw, linked = elf.with_suffix(".unlinked.wasm"),elf.with_suffix(".wasm")
         flags = [goosew,app/"sql_trace.goose","--target","wasm-direct","--wasm-memory64",
                  "--wasm-max-pages","65536","--cache-dir",cache,opt,"-o"]

@@ -1007,6 +1007,18 @@ worker launch, database open and FULL commit. The independent stock
 transport includes IPC, so use it as a semantic oracle. Neither these
 times nor the composed HTTP reads measure persistent server write latency.
 
+To isolate costs in this same workload, build release, source
+`scripts/reference.sh` and run
+`GOOSEW_DAEMON=0 /usr/bin/python3 -B tests/dd_writer_phases.py 31`.
+The harness instruments only a temporary guest. It compares each write to
+the normal release worker and stock transport, including pinned reads and
+stock reopen. Times are nanoseconds, with frame pass counts and database
+growth in pages. Open includes shard configuration. Both open and the DD
+write job include their own prefix scans, which include frame checksums.
+Do not sum nested times. The job also reports the revision scans, WAL and
+directory sync calls and residual time. Probe overhead is included. Use
+the uninstrumented comparison above for end-to-end latency.
+
 ### Ordinary native DD gate
 
 Run `scripts/dd-ordinary.sh fast /path/to/goose-linux /path/to/goose-codecs /path/to/goose-https` and repeat with `release`. Use git checkouts containing the script's pinned commits, Node v24.22.3, the usual Linux tool prerequisites and access to the pinned archives. The script stages Linux 1d0d203 in a temporary directory, checks the exact codec and HTTPS pins, uses the committed SQLite HEAD with Linux's signed snapshot registration and its opt-in v1 list probe and runs Linux's `integration/full_dd_native.py --persist --deployment` with all providers. The staged gate checks the static executable, native lost KV replies, grouped Memory results, authenticated deployment, rollback, stock disk contents and restarts. No consumer checkout edits are required. Run separately from the standalone dd-window profile tests. It uses the Linux test grants and instrumentation. It does not exercise large live deployments, unrelated outbound transport scenarios, general supervision or physical-device failure.
