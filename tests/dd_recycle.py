@@ -18,7 +18,7 @@ from wal_recover import pair
 
 
 class TestRecycle(unittest.TestCase):
-    def seed(self,cache):
+    def seed(self,cache,index_mode=None):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -32,6 +32,11 @@ class TestRecycle(unittest.TestCase):
         run(self.seed_dir,"init",*self.keys)
         self.relative = Path("cache.db") if cache else shard(Path(),self.keys[0])
         path = self.seed_dir/self.relative
+        self.checkpoint = [*CMD,"disposable-storage","checkpoint",*self.keys]
+        self.index_mode = index_mode
+        if index_mode:
+            return self.seed_index(path)
+        self.frames = 5 if cache else 6
         self.query = ("SELECT rowid,body FROM cache_entries" if cache else
                       "SELECT rowid,value,version FROM worker_kv")
         self.pages = 6 if cache else 15
@@ -47,11 +52,12 @@ class TestRecycle(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
             db.execute("UPDATE cache_entries SET body=x'02'" if cache else "UPDATE worker_kv SET value=x'02'")
             self.old = db.execute(self.query).fetchall()
-            self.assertEqual(audit(self,db),(self.pages,set(range(self.pages-2,self.pages+1))))
+            self.before = (self.pages,set(range(self.pages-2,self.pages+1)))
+            self.after = (self.pages,set())
+            self.assertEqual(audit(self,db),self.before)
             self.base,self.prefix = raw(path),raw(path.with_suffix(".db-wal"))
         self.new = [(1,self.body)] if cache else [(1,self.body,2)]
         pair(path,self.base,self.prefix)
-        self.checkpoint = [*CMD,"disposable-storage","checkpoint",*self.keys]
         self.write = ([*CMD,"disposable-storage","cache","put","ns","k",payload(self.body)]
                       if cache else [*CMD,"disposable-write",path.name,"raw"])
         self.data = b"" if cache else batch(0,1,[("k",self.body,0,0)])
@@ -91,7 +97,7 @@ class TestRecycle(unittest.TestCase):
         with closing(sqlite3.connect(cold)) as db:
             self.assertEqual(db.execute(self.query).fetchall(),expected)
             inventory = audit(self,db)
-        self.assertEqual(inventory,(self.pages,set() if visible else set(range(self.pages-2,self.pages+1))))
+        self.assertEqual(inventory,self.after if visible else self.before)
         # Real storage_init owns the cold reconstruction. It must permit
         # the very next checkpoint and a stock write on that same inode.
         inode = path.stat().st_ino
@@ -101,6 +107,11 @@ class TestRecycle(unittest.TestCase):
         with closing(sqlite3.connect(path,isolation_level=None)) as db:
             self.assertEqual(db.execute(self.query).fetchall(),expected)
             self.assertEqual(audit(self,db),inventory)
+            if self.index_mode:
+                self.assertEqual(raw(path)[8192],2 if len(expected)==5 else 10)
+                db.execute("UPDATE cache_entries SET body=x'aa' WHERE rowid=1")
+                audit(self,db)
+                return
             if not self.cache:
                 self.assertEqual(db.execute("SELECT version FROM state_floor").fetchone(),(1+visible,))
             db.execute("UPDATE cache_entries SET body=zeroblob(12288)" if self.cache else
@@ -111,7 +122,7 @@ class TestRecycle(unittest.TestCase):
         root,path,lines = self.execute("commit")
         self.complete = raw(path.with_suffix(".db-wal"))
         self.assertEqual(self.complete[:len(self.prefix)],self.prefix)
-        frames = 5 if self.cache else 6
+        frames = self.frames
         self.assertEqual(len(self.complete),len(self.prefix)+frames*STEP)
         sizes = [int(line.split(" = ")[-1]) for line in lines if line.startswith("pwrite64(")]
         pre = len(sizes)-2*frames
@@ -130,7 +141,9 @@ class TestRecycle(unittest.TestCase):
         root,path,lines = self.execute("checkpoint",True)
         self.assertEqual(raw(path.with_suffix(".db-wal")),b"")
         sizes = [int(line.split(" = ")[-1]) for line in lines if line.startswith("pwrite64(")]
-        self.assertEqual(sizes.count(4096),frames)
+        # The prefix may dirty a child retired by the final transaction.
+        dirty = {self.complete[i:i+4] for i in range(32,len(self.complete),STEP)}
+        self.assertEqual(sizes.count(4096),len(dirty))
         syncs = sum(s.startswith("fsync(") for s in lines)
         self.assertGreaterEqual(syncs,3)
         cuts = [f"pwrite64:signal=SIGKILL:when={i}" for i,size in enumerate(sizes,1) if size==4096]
@@ -140,6 +153,41 @@ class TestRecycle(unittest.TestCase):
             with self.subTest(checkpoint=fault):
                 root,path,_ = self.execute(f"db{i}",True,fault)
                 self.compare(root,path,True)
+
+    def test_index(self):
+        # Four long keys fit both roots. A fifth splits both, then removal
+        # returns all four children. Exercise append, collapse and reuse.
+        for mode in ("split","merge","refill"):
+            with self.subTest(mode=mode):
+                self.seed(True,index_mode=mode)
+                self.schedule()
+
+    def seed_index(self,path):
+        keys = [str(i)+"q"*840 for i in range(5)]
+        merge = self.index_mode=="merge"
+        self.query = "SELECT rowid,cache_key,body FROM cache_entries ORDER BY rowid"
+        with closing(sqlite3.connect(path,isolation_level=None)) as db:
+            db.executemany("INSERT INTO cache_entries VALUES('ns',?,200,'{}',x'01','',NULL,1)",
+                           [(k,) for k in keys[:5 if merge else 4]])
+            if self.index_mode=="refill":
+                db.execute("UPDATE cache_entries SET body=zeroblob(12288) WHERE rowid=1")
+                db.execute("UPDATE cache_entries SET body=x'01' WHERE rowid=1")
+            self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+            db.execute("UPDATE cache_entries SET body=x'02' WHERE rowid=1")
+            self.old = db.execute(self.query).fetchall()
+            self.before = audit(self,db)
+            self.base,self.prefix = raw(path),raw(path.with_suffix(".db-wal"))
+            self.assertEqual(self.base[8192],2 if merge else 10)
+        pair(path,self.base,self.prefix)
+        self.new = self.old[:-1] if merge else [*self.old,(5,keys[4],b"new")]
+        self.after = (7,set(range(4,8)) if merge else set())
+        self.frames = 4 if merge else 7
+        if self.index_mode=="refill":
+            self.assertEqual(self.before,(6,{4,5,6}))
+        self.write = [*CMD,"disposable-storage","cache","delete" if merge else "put","ns",keys[4]]
+        if not merge:
+            self.write.append(payload(b"new"))
+        self.data = b""
 
     def test_cache(self):
         self.seed(True)

@@ -43,7 +43,7 @@ const CONTROL_ROOTS: i64 = 8;
 // past the size of a shard, so a page count cannot identify the schema.
 fn history_leaves(db: Database, leaves: i64[>..]&) -> bool {
     var seen: u8[MAX_SHARD_PAGES] = [0; MAX_SHARD_PAGES];
-    return children(db,2,seen[..],leaves,CONTROL_ROOTS,MAX_HISTORY_RECORD);
+    return children(db,2,seen[..],leaves,CONTROL_ROOTS,false,MAX_HISTORY_RECORD);
 }
 
 fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
@@ -75,8 +75,8 @@ fn prefix_index(db: Database, number: i64, control: bool = true) -> bool {
         for visited in cursor.seen { if visited == 0 { return false; } }
     }
     sort(keys[..]) { a,b => index_less(a,b) };
-    var layout = KvLayout {};
-    if number == 3 && db.pages > 12 && !kv_children(db,layout) { return false; }
+    var layout = TreeLayout {};
+    if !control && (number == 2 || number == 3) && !mutable_children(db,number,layout) { return false; }
     return check_index(db,number+1,layout.indexes[..],keys[..]);
 }
 
@@ -130,14 +130,11 @@ fn mutable_layout(db: Database, cache: bool) -> bool {
     let table = if cache { 2 } else { 3 };
     var free = FreePages {};
     if !collect_free(db,roots,free) { return false; }
-    var layout = KvLayout {};
-    if cache {
-        var seen: u8[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES];
-        if !children(db,2,seen[..],layout.tables,3,MAX_MUTABLE_RECORD) { return false; }
-    } else if !kv_children(db,layout) { return false; }
+    var layout = TreeLayout {};
+    if !mutable_children(db,table,layout) { return false; }
     if db.pages == roots { return local_cells(page(db,table)); }
     for n in 2..(roots+1) {
-        if n != table && (n != 4 || layout.indexes.len == 0) && !local_cells(page(db,n)) { return false; }
+        if n != table && (n != table+1 || layout.indexes.len == 0) && !local_cells(page(db,n)) { return false; }
     }
     var cur = Cursor { db: db, .. };
     if start(cur,table).len != 0 { return false; }
@@ -161,7 +158,8 @@ fn matches_catalog(db: Database, reference: const u8[:], cache: bool = false) ->
     if err.len != 0 || db.pages < expected.pages { return false; }
     for i in 1..(expected.pages+1) {
         if expected.pages == 12 && db.pages > 12 && (i == 3 || i == 4) { continue; }
-        if (cache || expected.pages == CONTROL_ROOTS) && i == 2 { continue; }
+        if cache && db.pages > 3 && (i == 2 || i == 3) { continue; }
+        if expected.pages == CONTROL_ROOTS && i == 2 { continue; }
         let h = if i == 1 { 100 } else { 0 };
         if page(db, i)[h] != page(expected, i)[h] { return false; }
     }
@@ -356,8 +354,8 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         cells.push(Cell { rowid: last, overflow: row.overflow, payload: arena[p..] });
     }
     sort(keys[..]) { a, b => index_less(a, b) };
-    var layout = KvLayout {};
-    if number == 3 && !kv_children(db, layout) { return "unsupported shard layout"; }
+    var layout = TreeLayout {};
+    if mutable && !mutable_children(db,number,layout) { return "unsupported shard layout"; }
     if !check_index(db, number+1, layout.indexes[..], keys[..]) {
         return if number == 3 { "inconsistent KV index" } else { "inconsistent primary index" };
     }
@@ -400,10 +398,10 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
         if last == 9223372036854775807 { return "rowid exhausted"; }
         last += 1;
         item.rowid = last;
-        if number == 3 && layout.indexes.len != 0 { rebuild = true; }
+        if mutable && layout.indexes.len != 0 { rebuild = true; }
         if !rebuild {
             let issue = insert_index(edit(tx, number+1), keys[..], item, pos);
-            if number == 3 && issue == LEAF_FULL { rebuild = true; }
+            if mutable && issue == LEAF_FULL { rebuild = true; }
             else if issue.len != 0 { return issue; }
         }
         keys.push(item);
@@ -419,18 +417,20 @@ fn stage_rows(tx: ChangeSet&, number: i64, changes: const Revisions&, ceiling: i
     if number == 3 {
         let err = pack_table(tx,number,cells[..],layout.tables[..]);
         if err.len != 0 || !rebuild { return err; }
-        return pack_index(tx, keys[..], layout.indexes[..]);
+        return pack_index(tx,number+1,keys[..],layout.indexes[..]);
     }
     if cache {
-        // Cache removal may collapse the whole tree. Return every child
-        // to this private allocation pool before repacking survivors.
-        var seen: u8[MAX_SHARD_PAGES] = [0;MAX_SHARD_PAGES];
-        if !children(db,2,seen[..],layout.tables,3,MAX_MUTABLE_RECORD) { return "invalid cache tree"; }
+        // Repartition both trees from one private page pool on membership
+        // changes. A value-only refresh preserves every index page.
         for n in layout.tables { if !retire(tx.free,n) { return "invalid cache child"; } }
+        if rebuild {
+            for n in layout.indexes { if !retire(tx.free,n) { return "invalid index child"; } }
+        }
         var kept: Cell[>..] = [];
         for cell in cells { if cell.payload.len != 0 { kept.push(cell); } }
         let err = pack_table(tx,2,kept[..],NO_CHANGES[..]);
-        if err.len != 0 { return err; }
+        if err.len != 0 || !rebuild { return err; }
+        return pack_index(tx,number+1,keys[..],NO_CHANGES[..]);
     } else {
         let data = edit(tx, number);
         clear_leaf(data, 13);

@@ -4,8 +4,8 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-recycle": ("dd_recycle", {"TestRecycle": "cache shard reject"}),
-    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision readers cancel bounds reuse evictions interrupted front admission suspended mixed"}),
+    "dd-recycle": ("dd_recycle", {"TestRecycle": "cache shard index reject"}),
+    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision readers cancel bounds reuse evictions index bad_index interrupted front admission suspended mixed"}),
     "dd-storage": ("dd_storage", {"TestStorage": "attach routes prefixes maxima reject race creation migration_wal rebuild resize"}),
     "dd-provision": ("dd_provision", {"TestProvision": "new migration reject compete pinned creation_cuts torn wal_cuts stock_start first_generation resize control_tail"}),
     "dd-deploy": ("dd_deploy", {"TestDeployment": "settings publish stock_overflow bad_chain growth capacity record_bound mixed_growth rollback_source restore failure contention interrupted overflow_cuts checkpoint_cuts"}),

@@ -250,6 +250,135 @@ class TestCache(unittest.TestCase):
             self.assertEqual(self.path.stat().st_size,peak*4096)
             self.assertEqual(self.log.stat().st_size,0)
 
+    def test_index(self):
+        self.index_cycle(48,390,30)
+
+    def index_cycle(self,count,width,seed_count):
+        # Stock builds the original interior node with its own split policy.
+        # Promotions are *entries*. Select the first by the left leaf's
+        # cardinality, independently of the candidate partition algorithm.
+        name = "sqlite_autoindex_cache_entries_1"
+        inventory = "SELECT path,pageno,ncell FROM dbstat WHERE name=? ORDER BY path"
+        rows = """SELECT rowid,namespace,cache_key,status,headers_json,body,vary,expires_at_ms
+                  FROM cache_entries ORDER BY namespace,cache_key"""
+        upsert = """INSERT INTO cache_entries VALUES(?,?,200,?,?,'',?,1700000000000)
+                    ON CONFLICT(namespace,cache_key) DO UPDATE SET status=excluded.status,
+                    headers_json=excluded.headers_json,body=excluded.body,vary=excluded.vary,
+                    expires_at_ms=excluded.expires_at_ms"""
+        remove = "DELETE FROM cache_entries WHERE namespace=? AND cache_key=?"
+        twin = sqlite3.connect(":memory:",isolation_level=None)
+        self.addCleanup(twin.close)
+        twin.executescript("".join(CACHE))
+        def check():
+            expected = twin.execute(rows).fetchall()
+            self.assertEqual(self.db.execute(rows).fetchall(),expected)
+            pages,free = audit(self,self.db)
+            nodes = self.db.execute(inventory,(name,)).fetchall()
+            self.assertEqual(nodes[0][1],3)
+            self.assertEqual(sum(n for _,_,n in nodes),len(expected))
+            return pages,free,nodes
+        def put(key,body,expiry=None,stock=False):
+            params = (*key,'{"pairs":[],"__req_vary":{}}',body,expiry)
+            if stock:
+                self.db.execute(upsert,params)
+            else:
+                self.assertEqual(self.cache("put",payload(body,expires_at_ms=expiry or 0),key=key),b"1\n")
+            twin.execute(upsert,params)
+        def fetch(key):
+            got = json.loads(self.cache("get",key=key))
+            expected = twin.execute(READ,key).fetchone()
+            if expected is None or expected[-1]==1:
+                self.assertIsNone(got)
+                twin.execute(remove,key)
+            else:
+                self.assertEqual(base64.b64decode(got["body_b64"]),expected[2])
+        def index_bytes():
+            image = self.db.serialize()
+            return {n:image[(n-1)*4096:n*4096] for _,n,_ in self.db.execute(inventory,(name,))}
+        rng = random.Random(5941)
+        keys = [(["a","λ","ab"][i%3],f"{i:03d}/"+"k"*(width+i%59)) for i in range(count)]
+        rng.shuffle(keys)
+        put(KEY,b"old",stock=True)
+        for key in keys[:seed_count]:
+            put(key,b"stock",stock=True)
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        put(KEY,b"old",stock=True)
+        old = twin.execute(rows).fetchall()
+        _,_,nodes = check()
+        self.assertGreaterEqual(len(nodes),4)
+        ref = self.connect()
+        ref.execute("BEGIN")
+        self.assertEqual(ref.execute(rows).fetchall(),old)
+        with self.paused("pin") as reader:
+            for key in keys[seed_count:]:
+                put(key,b"fresh")
+            peak,_,nodes = check()
+            self.assertGreaterEqual(len(nodes),6)
+            divider = twin.execute(rows).fetchall()[nodes[1][2]][1:3]
+            before = index_bytes()
+            put(divider,b"refresh",FUTURE)
+            fetch(divider)
+            self.assertEqual(index_bytes(),before)
+            put(divider,b"expired",1)
+            fetch(divider)
+            self.assertEqual(self.compare(divider),[])
+            self.assertEqual(self.cache("delete"),b"1\n")
+            twin.execute(remove,KEY)
+            remaining = len(nodes)
+            for key in keys:
+                if key==divider:
+                    continue
+                self.assertEqual(self.cache("delete",key=key),b"1\n")
+                twin.execute(remove,key)
+                pages,free,now = check()
+                self.assertEqual(pages,peak)
+                self.assertLessEqual(len(now),remaining)
+                remaining = len(now)
+            self.assertEqual((remaining,free),(1,set(range(4,peak+1))))
+            put(KEY,b"new")
+            for key in keys:
+                put(key,b"again")
+            self.assertEqual(check()[0],peak)
+            for key in keys[::4]:
+                fetch(key)
+            self.assertEqual(ref.execute(rows).fetchall(),old)
+            ref.rollback()
+            self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0],1)
+            self.resume(reader,b"old")
+        self.assertTrue(json.loads(run(self.data,"checkpoint"))["checkpoint"]["cache"])
+        self.assertEqual(self.log.stat().st_size,0)
+        self.db.close()
+        run(self.data,"init")
+        self.db = self.connect()
+        check()
+        fetch(divider)
+        self.db.execute(remove,divider)
+        twin.execute(remove,divider)
+        put(divider,b"restart")
+        check()
+
+    def test_bad_index(self):
+        self.db.executemany("INSERT INTO cache_entries VALUES(?,?,200,'{}',x'01','',NULL,1)",
+                            [("ns",str(i)+"x"*820) for i in range(8)])
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.db.close()
+        image = self.path.read_bytes()
+        root = 8192
+        self.assertEqual(image[root],2)
+        ptr = root+int.from_bytes(image[root+12:root+14],"big")
+        for defect in ("root","sibling","table","divider"):
+            with self.subTest(defect=defect):
+                bad = bytearray(image)
+                if defect=="divider":
+                    bad[ptr+20] ^= 1
+                else:
+                    bad[ptr:ptr+4] = {"root":(3).to_bytes(4,"big"),
+                        "sibling":image[root+8:root+12],"table":image[4104:4108]}[defect]
+                self.path.write_bytes(bad)
+                run(self.data,"init",rc=3)
+                self.assertEqual(self.path.read_bytes(),bad)
+                self.assertFalse(self.log.exists() and self.log.stat().st_size)
+
     def test_bounds(self):
         for size in (4012,4013,4097,12288,12289):
             before = self.log.read_bytes() if self.log.exists() else b""

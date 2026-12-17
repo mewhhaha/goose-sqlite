@@ -92,9 +92,8 @@ fn insert_index(data: u8[:], keys: const IndexKey[:], item: IndexKey, lo: i64) -
 // Sibling page numbers are independent of key order. A single ownership
 // map covers table and index children, including stock interleaved layouts.
 fn children(db: Database, root_number: i64, seen: u8[:], leaves: i64[>..]&,
-            roots: i64 = 12, payload_limit: i64 = PAGE_SIZE-35) -> bool {
+            roots: i64, index: bool, payload_limit: i64 = PAGE_SIZE-35) -> bool {
     let root_page = page(db, root_number);
-    let index = root_number == 4;
     let kind: u8 = if index { 10 } else { 13 };
     if root_page[0] == kind { return true; }
     let branch: u8 = if index { 2 } else { 5 };
@@ -149,15 +148,16 @@ fn children(db: Database, root_number: i64, seen: u8[:], leaves: i64[>..]&,
     return true;
 }
 
-root struct KvLayout {
+root struct TreeLayout {
     tables: i64[>..] = [],
     indexes: i64[>..] = [],
 }
 
-fn kv_children(db: Database, layout: KvLayout&) -> bool {
+fn mutable_children(db: Database, table: i64, layout: TreeLayout&) -> bool {
+    let roots = if table == 2 { 3 } else { 12 };
     var seen: u8[MAX_SHARD_PAGES] = [0; MAX_SHARD_PAGES];
-    return children(db, 3, seen[..], layout.tables,12,MAX_MUTABLE_RECORD)
-        && children(db, 4, seen[..], layout.indexes);
+    return children(db,table,seen[..],layout.tables,roots,false,MAX_MUTABLE_RECORD)
+        && children(db,table+1,seen[..],layout.indexes,roots,true);
 }
 
 // In-order traversal must consume every sorted key/rowid exactly once.
@@ -255,7 +255,7 @@ fn partition_index(prefix: const i64[:], minimum: i64, limit: i64, cuts: i64[>..
     return false;
 }
 
-fn pack_index(tx: ChangeSet&, keys: const IndexKey[:], leaves: const i64[:]) -> const u8[:] {
+fn pack_index(tx: ChangeSet&, root_page: i64, keys: const IndexKey[:], leaves: const i64[:]) -> const u8[:] {
     var prefix: i64[>..] = [0];
     var record: u8[>..] = [];
     for key in keys {
@@ -266,9 +266,21 @@ fn pack_index(tx: ChangeSet&, keys: const IndexKey[:], leaves: const i64[:]) -> 
         let total = prefix[prefix.len-1] + width;
         prefix.push(total);
     }
+    // With no reserved siblings a merge can collapse the entire index.
+    if leaves.len == 0 && prefix[keys.len] <= PAGE_SIZE-8 {
+        let root_data = edit(tx,root_page);
+        clear_leaf(root_data,10);
+        for key in keys {
+            record.clear();
+            index_record(record,key);
+            let err = insert_leaf(root_data,0,0,record[..]);
+            if err.len != 0 { return err; }
+        }
+        return "";
+    }
     var cuts: i64[>..] = [];
     let limit = leaves.len + MAX_SHARD_PAGES - tx.db.pages - tx.added + tx.free.count;
-    if !partition_index(prefix[..], leaves.len, limit, cuts) { return "KV index page limit"; }
+    if !partition_index(prefix[..], leaves.len, limit, cuts) { return if root_page == 4 { "KV index page limit" } else { "cache index page limit" }; }
     // Build the interior page separately so allocation cannot invalidate a
     // borrowed dirty-page slice. Each divider is absent from both leaves.
     var branch: u8[PAGE_SIZE] = [0; PAGE_SIZE];
@@ -279,7 +291,7 @@ fn pack_index(tx: ChangeSet&, keys: const IndexKey[:], leaves: const i64[:]) -> 
     var size: u8[>..] = [];
     for stop, i in cuts {
         let n = if i < leaves.len { leaves[i] } else { allocate_page(tx) };
-        if n == 0 || stop <= start { return "invalid KV index leaf"; }
+        if n == 0 || stop <= start { return "invalid index leaf"; }
         let data = edit(tx, n);
         clear_leaf(data, 10);
         for j in start..stop {
@@ -296,7 +308,7 @@ fn pack_index(tx: ChangeSet&, keys: const IndexKey[:], leaves: const i64[:]) -> 
             size.clear();
             write_varint(size, record.len);
             end -= 4+size.len+record.len;
-            if end < 12+2*(cuts.len-1) { return "KV index root full"; }
+            if end < 12+2*(cuts.len-1) { return "index root full"; }
             put16(branch[..], 12+2*i, end);
             put32(branch[..], end, n);
             copy_from(branch[end+4..end+4+size.len], size[..]);
@@ -305,6 +317,6 @@ fn pack_index(tx: ChangeSet&, keys: const IndexKey[:], leaves: const i64[:]) -> 
         start = stop+1;
     }
     put16(branch[..], 5, end);
-    copy_from(edit(tx, 4), branch[..]);
+    copy_from(edit(tx,root_page),branch[..]);
     return "";
 }
