@@ -193,9 +193,12 @@ def guest(src, app):
     shutil.copy2(ROOT/"tests/dd/sql_trace.goose",app)
     from dd_observer import stage_observer
     stage_observer(src,app)
-    from dd_shard_unit import adapt
-    observer = app/"dd_observer.goose"
-    observer.write_text("import sqlite.sql_owner;\n"+adapt(observer.read_text(),probe=True))
+    # Linux's pinned registration deliberately strips disposable-storage
+    # and its grants. Never inject probe callbacks into that smaller build.
+    if "fn unit_trace(" in (app/"sql_trace.goose").read_text():
+        from dd_shard_unit import adapt
+        observer = app/"dd_observer.goose"
+        observer.write_text("import sqlite.sql_owner;\n"+adapt(observer.read_text(),probe=True))
     storage = (src/"dd_storage.goose").read_text()
     schema, = re.findall(r"^fn init_control_schema\(.*?^}",storage,re.S|re.M)
     ddl = re.findall(r'"(CREATE TABLE IF NOT EXISTS .*?)"',schema)
