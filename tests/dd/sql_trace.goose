@@ -4,6 +4,10 @@ import os;
 // imports. The executable gates exercise relocated calls in both directions.
 import sqlite.sql_abi;
 import sqlite.wal;
+import sqlite.wal_layout;
+import sqlite.window;
+import sqlite.live_wal;
+import linux.lock;
 import sqlite.record;
 import sqlite.sql_owner;
 import sqlite.lane;
@@ -118,6 +122,35 @@ fn errors(db: i64) {
     if n < 1 || n > 19 || sql_copy(v,0,buf[..n]) != 0 { abort("number"); }
     sql_finish(v);
     write_stdout(buf[..n]);
+}
+
+// Compare both projections under one stock-compatible mark. The caller
+// independently reconstructs the last frame for each page from stock WAL.
+fn lookup_trace(c: ddsql::Connection&) {
+    assert(ddsql::statement_pin(c) == pager_linux::Pin.Pinned);
+    c.reader.pinned = true;
+    let guarded = c.reader.slot != 0;
+    if guarded { assert(linux::lock_shared(c.reader.shm,pager_linux::WAL_CKPT,1) == 0); }
+    var a = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+    var b = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+    var reader = ddsql::WordChecksum {};
+    assert(pager_linux::read_query(a,c.reader,c.target,c.catalog,reader,false));
+    assert(pager_linux::read_query(b,c.reader,c.target,c.catalog,reader,true));
+    assert(a.region.len == sqlite::DIRECTORY_START && b.region.len == sqlite::index_bytes(b.mx));
+    assert(a.mx == b.mx && a.pages == b.pages && a.region[..] == b.region[..sqlite::DIRECTORY_START]);
+    assert(a.latest[..] == b.latest[..] && a.latest.len <= a.mx);
+    print(a.mx);
+    print(a.pages);
+    for page in 1..a.pages+1 {
+        let frame = pager_linux::latest_frame(a,page);
+        assert(frame == pager_linux::latest_frame(b,page));
+        if frame > 0 {
+            print(page);
+            print(frame);
+        }
+    }
+    if guarded { assert(linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) == 0); }
+    assert(pager_linux::release_pin(c.reader));
 }
 
 fn capacity(path: const u8[:]) {
@@ -455,6 +488,13 @@ fn startup(argv: u8[:][:]) {
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
     if op == "unit" { unit_trace(argv[3]); return; }
+    if op == "lookup" {
+        let db = ddsql::open(argv[3]);
+        assert(db > 0);
+        lookup_trace(ddsql::pool[ddsql::owner(db)]);
+        ddsql::close(db);
+        return;
+    }
     if op == "checksum" {
         var reader = ddsql::WordChecksum {};
         var page: u8[4096] = [0;4096];

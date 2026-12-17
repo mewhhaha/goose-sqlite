@@ -1613,3 +1613,32 @@ retest. The [release data](benchmarks/dd-reads/b93fcd4-release.dat)
 includes a high 33-frame CPU observation. The [short-WAL
 retest](benchmarks/dd-reads/b93fcd4-short-release.dat) includes two
 slow first requests at one frame. Do not infer a worst-case bound.
+
+### Ordinary DD read lookup
+
+After acquiring the same reader and checkpoint guards, validate the
+whole committed prefix with the existing header, salt, checksum, page,
+commit and growth checks. An ordinary query allocates just the first
+136 bytes of private index metadata for header reconstruction. It uses
+the existing bounded list of absolute (page, frame) pairs for lookup.
+At most 12,254 pairs of 8 bytes are live before compaction. Adjacent
+duplicates keep the last validated frame, including across region
+boundaries. Monotone input is now unique and sorted. For a decrease
+use the usual sort and last-frame reduction. Check the final extent
+and the entire expected header slice before reading through the map.
+
+Stock hash insertion into a fresh private region does no input validation
+beyond this scan. Local ordinal j is in 1..4096 by construction. At
+most j-1 entries occupy the 8,192 slots, so j consecutive probes always
+find a free one. No shared lookup bytes are trusted in its place.
+Retained directory capture, writes, publication and recovery still
+build full stock-format regions. Lock lifetimes and disk formats stay
+unchanged.
+
+`dd-ranges.test_lookup` compares the two private representations under
+one pin and independently derives the latest page map from stock bytes
+at 0, 1, 33, 4062, 4063, 8158, 8159 and 12254 frames. It exercises
+scattered and repeated writes, old readers, passive backfill, obsolete
+frame damage across both boundaries, TRUNCATE, a new generation,
+stock point results and integrity. Existing range and bootstrap tests
+cover stale or truncated input, lock failures and generation changes.

@@ -39,9 +39,13 @@ var growth: i64 = 0;""")
     # checksum, including those from the guarded statement during open.
     sig = ("fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], "
            "region: const linux::Region&, mapped: i64, reader: S&) -> bool {")
+    args="w,mx,expected,region,mapped,reader"
+    if "reader: S&, full_index: bool" in s:
+        sig=sig.replace("reader: S&","reader: S&, full_index: bool")
+        args += ",full_index"
     s = one(s,sig,sig+"""
     let t = clock_ns();
-    let ok = timed_window(w,mx,expected,region,mapped,reader);
+    let ok = timed_window("""+args+""");
     prefix_ns += clock_ns()-t;
     scans += 1;
     if ok { growth = w.pages-w.size/4096; }
@@ -74,7 +78,9 @@ fn timed_sync<T>(file: const T&) -> i64 {
 }
 """)
     p = app/"sql_trace.goose"
-    s = one(p.read_text(),"import sqlite.sql_owner;","import sqlite.sql_owner;\nimport sqlite.window;")
+    s = p.read_text()
+    if "import sqlite.window;" not in s:
+        s = one(s,"import sqlite.sql_owner;","import sqlite.sql_owner;\nimport sqlite.window;")
     marker = "fn write_batch(path: const u8[:], mode: const u8[:]) {"
     s = one(s,marker,marker+"""
     let opening = clock_ns();""")

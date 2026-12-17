@@ -40,6 +40,9 @@ def instrument(app):
     if typed:
         args += ",reader"
         params += ", reader: S&"
+    if "reader: S&, full_index: bool" in window.read_text():
+        args += ",full_index"
+        params += ", full_index: bool"
     wrap(window,"scan_pages",params,args,"bool","scan_ns")
     owner=app/'sqlite/sql_owner.goose'
     wrap(owner,"read_window","c: Connection&","c","i64","page_ns")
@@ -64,7 +67,10 @@ var queries: i64 = 0;
     queries += 1;
     return ok;"""))
     trace=app/'sql_trace.goose'
-    trace.write_text("import sqlite.window;\n"+trace.read_text().replace('    if op == "raw-guard" {','''    if op == "phases" {
+    text=trace.read_text()
+    if "import sqlite.window;" not in text:
+        text="import sqlite.window;\n"+text
+    trace.write_text(text.replace('    if op == "raw-guard" {','''    if op == "phases" {
         let list = argv[3] == "list" || argv[3] == "scoped";
         if list { for i in STATE_SHARDS { assert(ensure_state_shard(g_storage,i)>0); } }
         let db = ensure_state_shard(g_storage,state_shard_index("w","M","73"));

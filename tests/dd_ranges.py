@@ -1,4 +1,5 @@
 """DD #83/#84 storage calls on a pinned stock WAL. No HTTP or JS timings."""
+from contextlib import closing
 import base64
 import json
 from pathlib import Path
@@ -336,6 +337,74 @@ class TestRanges(unittest.TestCase):
                 with shm.open("r+b",buffering=0) as f:
                     f.write(original)
             self.assertEqual(self.invoke(*self.point),self.stock_point(db))
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
+    def test_lookup(self):
+        db = self.seed()
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("BEGIN")
+        db.executemany("INSERT INTO worker_kv VALUES('w','b',?,zeroblob(151),'raw',0,1)",
+                       [(f"k{i:06d}",) for i in range(5200)])
+        db.commit()
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertGreater(self.path.stat().st_size,128*4096)
+        cmd=[*CMD,"disposable-storage","lookup",str(self.path.relative_to(self.root))]
+        def verify(count):
+            self.assertEqual(self.wal.stat().st_size,32+4120*count if count else 0)
+            latest={}
+            with self.wal.open("rb") as f:
+                for i in range(1,count+1):
+                    f.seek(32+4120*(i-1))
+                    page,pages=struct.unpack(">II",f.read(8))
+                    latest[page]=i
+            total=db.execute("PRAGMA page_count").fetchone()[0]
+            if count:
+                self.assertEqual(pages,total)
+            result=subprocess.run(cmd,cwd=self.root,env={},capture_output=True,timeout=30)
+            self.assertEqual((result.returncode,result.stderr),(0,b""))
+            expected=[count,total]+[v for pair in sorted(latest.items()) for v in pair]
+            self.assertEqual(list(map(int,result.stdout.split())),expected)
+            self.assertEqual(self.invoke(*self.point),self.stock_point(db))
+        verify(0)
+        rng=random.Random(4062)
+        def fill(start,end):
+            for i in range(start+1,end+1):
+                # Consecutive duplicates cross each boundary. Elsewhere,
+                # revisit leaves in both directions with gaps between hits.
+                k=1 if i<=33 or i in (4062,4063,8158,8159) else rng.randrange(1,5201)
+                db.execute("UPDATE worker_kv SET value=? WHERE rowid=?",(i.to_bytes(151,'big'),k))
+        last=0
+        with closing(sqlite3.connect(self.path,isolation_level=None)) as old:
+            for n in (1,33,4062,4063,8158,8159,12254):
+                fill(last,n)
+                last=n
+                if n==1:
+                    old.execute("BEGIN")
+                    old_value=old.execute("SELECT value FROM worker_kv WHERE rowid=1").fetchone()
+                verify(n)
+                self.assertEqual(old.execute("SELECT value FROM worker_kv WHERE rowid=1").fetchone(),old_value)
+            self.assertEqual(db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone(),(0,12254,1))
+            verify(last)
+            # Damage an obsolete frame in each of the first two
+            # regions. The following frame supersedes the same page.
+            for frame in (4062,8158):
+                offset=32+(frame-1)*4120+24+311
+                with self.wal.open("r+b",buffering=0) as f:
+                    f.seek(offset)
+                    original=f.read(1)
+                    def damage():
+                        f.seek(offset)
+                        f.write(bytes([original[0]^1]))
+                    try:
+                        self.interleave(db,damage,reject=True)
+                    finally:
+                        f.seek(offset)
+                        f.write(original)
+            old.commit()
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        verify(0)
+        self.edit(db)
+        verify(3)
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
     def test_checksum(self):
