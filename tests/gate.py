@@ -4,7 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-checkpoint": ("dd_checkpoint", {"TestCheckpoint": "truncate busy refusal dd faults interrupt"}),
+    "dd-checkpoint": ("dd_checkpoint", {"TestCheckpoint": "truncate busy refusal dd faults interrupt live_cuts mixed reset_sequence waiting_writer"}),
     "dd-observer": ("dd_observer", {"TestObserver": "persistent external local cancel isolation pinned busy schedule", "TestLane": "stock local capture payload failed_release", "TestMemory": "point notify transfer revision race counter"}),
     "dd-write": ("dd_write", {"TestBound": "worker mixed handoff abort invalid random growth bounds cold_write writer_busy", "TestInterruption": "kill fault"}),
     "dd-sql": ("dd_sql", {"TestOwner": "link relocate frames cold owners capacity pin busy reject bindings batch checkpoint unlock_fault"}),

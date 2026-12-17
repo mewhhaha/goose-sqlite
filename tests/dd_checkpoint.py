@@ -100,8 +100,9 @@ class TestCheckpoint(Observed):
                 self.assertEqual(state(reader),self.old)
                 self.assertEqual((raw(self.path),raw(self.wal)),(self.base,self.prefix))
                 reader.rollback()
-                # Even idle second owners exclude this bounded reset.
-                s("checkpoint",-2)
+                s("checkpoint")
+                self.assertEqual(raw(self.wal),b"")
+                self.assertEqual(state(reader),self.old)
             s("checkpoint")
             s("sample",3)
         self.reopen(self.old)
@@ -161,3 +162,127 @@ class TestCheckpoint(Observed):
             self.assertEqual((p.returncode,p.stdout),(-9,b"2\n"))
             self.assertIn("SIGKILL",trace.read_text())
             self.reopen(self.old)
+
+    def test_live_cuts(self):
+        # Keep a stock pager alive through the crash. No deletion of SHM,
+        # copying of files or cold-open recovery before it attempts a read.
+        for stop in ("page2","complete0","verified0","half48","copy48","counters0",
+                     "half0","copy0","restart0","truncated0","durable0"):
+            self.copy(stop)
+            with self.subTest(stop=stop), closing(sqlite3.connect(self.path,isolation_level=None,timeout=0)) as stock:
+                self.assertEqual(state(stock),self.old)
+                with subprocess.Popen([*CMD,"disposable-cut",self.path.name,stop],
+                        cwd=self.path.parent,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+                    try:
+                        self.ready(p)
+                        # Probe from a separate process. Closing an SHM
+                        # descriptor in this process would drop stock locks.
+                        verify = "import fcntl,sys; f=open(sys.argv[1],'r+b')\ntry: fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB,1,120)\nexcept BlockingIOError: sys.exit(0)\nsys.exit(1)"
+                        subprocess.run(["/usr/bin/python3","-c",verify,self.shm],check=True,timeout=3)
+                    finally:
+                        if p.poll() is None:
+                            p.kill()
+                        self.assertEqual(p.communicate(timeout=5),(b"",b""))
+                        self.assertEqual(p.returncode,-9)
+                self.assertEqual(state(stock),self.old)
+                stock.execute("UPDATE state_floor SET version=7")
+                expected = state(stock)
+                self.assertEqual(stock.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+                self.reopen(expected)
+
+    def test_mixed(self):
+        warm = self.ref.connect(self.path)
+        self.assertEqual(state(warm),self.old)
+        with self.owner() as (goose,_), self.owner() as (second,_), \
+                closing(sqlite3.connect(self.path,isolation_level=None,timeout=0)) as db:
+            goose("floor",6)
+            second("pin",6)
+            self.assertEqual(state(db),self.old)
+            db.execute("UPDATE state_floor SET version=7")
+            self.oracle.execute("UPDATE state_floor SET version=7")
+            goose("checkpoint",-2)
+            second("pinned",6)
+            second("unpin")
+            db.execute("BEGIN IMMEDIATE")
+            goose("checkpoint",-2)
+            db.rollback()
+            goose("checkpoint")
+            self.assertEqual(raw(self.wal),b"")
+            self.assertEqual(state(db),state(self.oracle))
+            second("worker",12)
+            apply(self.oracle)
+            self.assertEqual(state(db),state(self.oracle))
+            self.assertEqual(db.execute("PRAGMA wal_checkpoint(FULL)").fetchone()[0],0)
+            # A database-only snapshot survives reset, a Goose publication
+            # and the change of salts on the next stock writer.
+            db.execute("BEGIN")
+            pinned = state(db)
+            second("pin",12)
+            goose("worker",17)
+            apply(self.oracle)
+            self.assertEqual(state(db),pinned)
+            second("pinned",12)
+            goose("checkpoint",-2)
+            second("unpin")
+            db.rollback()
+            self.assertEqual(state(db),state(self.oracle))
+            goose("checkpoint")
+            db.execute("UPDATE state_floor SET version=18")
+            goose("floor",18)
+            second("floor",18)
+            next_state = state(db)
+        self.reopen(next_state)
+
+    def test_reset_sequence(self):
+        import random
+        rng = random.Random(8801)
+        with self.owner() as (goose,_), closing(sqlite3.connect(self.path,isolation_level=None,timeout=0)) as db:
+            self.assertEqual(state(db),self.old)
+            for _ in range(30):
+                action = rng.randrange(5)
+                if action == 0:
+                    goose("checkpoint")
+                    self.assertEqual(self.oracle.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+                    self.assertEqual(raw(self.wal),b"")
+                elif action in (1,2):
+                    kind = "TRUNCATE" if action == 1 else "FULL"
+                    for conn in (db,self.oracle):
+                        self.assertEqual(conn.execute(f"PRAGMA wal_checkpoint({kind})").fetchone()[0],0)
+                elif action == 3:
+                    for conn in (db,self.oracle):
+                        conn.execute("UPDATE state_floor SET version=version+1")
+                else:
+                    apply(self.oracle)
+                    goose("worker",state(self.oracle)["state_floor"][0][2])
+                expected = state(self.oracle)
+                self.assertEqual(state(db),expected)
+                goose("floor",expected["state_floor"][0][2])
+        self.reopen(expected)
+
+    def test_waiting_writer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        # Start the real stock writer during a stopped reset. Release it
+        # while SQLite is still retrying its read locks.
+        for point in ("page2","copy48","restart0"):
+            self.copy("wait"+point)
+            with closing(sqlite3.connect(self.path,isolation_level=None,timeout=1,
+                                         check_same_thread=False)) as db, ThreadPoolExecutor(1) as pool:
+                self.assertEqual(state(db),self.old)
+                begun = Event()
+                db.set_trace_callback(lambda sql: begun.set())
+                with subprocess.Popen([*CMD,"disposable-cut",self.path.name,point],cwd=self.path.parent,
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+                    try:
+                        self.ready(p)
+                        task = pool.submit(db.execute,"UPDATE state_floor SET version=8")
+                        self.assertTrue(begun.wait(2))
+                    finally:
+                        p.kill()
+                        p.communicate(timeout=5)
+                try:
+                    task.result(timeout=5)
+                except sqlite3.OperationalError as exc:
+                    self.assertEqual(exc.sqlite_errorcode & 255,sqlite3.SQLITE_BUSY)
+                    db.execute("UPDATE state_floor SET version=8")
+                self.assertEqual(state(db),{**self.old,"state_floor":[(1,1,8)]})

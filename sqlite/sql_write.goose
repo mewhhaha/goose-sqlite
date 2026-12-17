@@ -7,6 +7,7 @@ import binary;
 import linux.lock;
 import sqlite.live_write;
 import sqlite.sql_owner;
+import sqlite.sql_checkpoint;
 
 struct Item {
     start: i64 = 0,
@@ -72,8 +73,21 @@ fn begin(c: Connection&, tx: Pending&) -> i64 {
     var wait = pager_linux::BusyWait {};
     loop {
         let rc = acquire(c);
-        if rc == 0 { break; }
-        if rc != -2 || !pager_linux::busy_delay(wait) { return rc; }
+        if rc == 0 {
+            if c.reader.slot != 0 || binary::u32le(c.reader.header[..],16) == 0 { break; }
+            // FULL backfill left a nonempty generation. Never upgrade
+            // a loan in place. Restart only that exact fully copied end.
+            if !release_writer(c) { return -1; }
+            if !c.reader.may_backfill { return -1; }
+            var hook = CheckpointHook {};
+            let reset = attempt_reset(c,hook,true);
+            if reset == sqlite::Outcome.Committed { continue; }
+            if reset != sqlite::Outcome.Busy {
+                if reset != sqlite::Outcome.Rejected { close(c.db); }
+                return -1;
+            }
+        } else if rc != -2 { return rc; }
+        if !pager_linux::busy_delay(wait) { return -2; }
     }
     discard(tx);
     var image: u8[>..] = [];

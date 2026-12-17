@@ -1,5 +1,5 @@
-// Sole-owner TRUNCATE after complete backfill. Reconstruct all state
-// under exclusive DMS and never infer durability from stale SHM counters.
+// TRUNCATE after verified backfill. Rebuild a detached index only
+// under exclusive DMS. A live reset preserves all lookup entries.
 namespace pager_linux;
 import sqlite.live_recover;
 import sqlite.live_passive;
@@ -27,7 +27,21 @@ fn restart_header(region: u8[:]) -> bool {
     return true;
 }
 
-fn truncate_locked<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
+// Keep the copies unequal until all counters are safe for mxFrame=0.
+// A surviving stock reader that encounters a torn pair will serialize
+// recovery on WRITE. Slot-zero readers need only the already synced base.
+fn publish_restart<S>(r: WalReader&, region: const u8[:], observer: S&) -> bool {
+    if !publish_header(r,region[..48],48,observer) { return false; }
+    for offset in [96,104,108,112,116,128] {
+        if !publish_word(r,offset,binary::u32le(region,offset)) { return false; }
+    }
+    linux::shared_barrier();
+    observer.phase("counters",0);
+    return publish_header(r,region[..48],0,observer) && index_header(r.region,r.header[..])
+        && r.header[..] == region[..48] && consistent(r,0);
+}
+
+fn truncate_locked<S>(r: WalReader&, observer: S&, live: bool = false) -> sqlite::Outcome {
     var base: u8[>..] = [];
     var log: u8[>..] = [];
     var image: u8[>..] = [];
@@ -38,6 +52,12 @@ fn truncate_locked<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
         || base[..] != image[..] { return sqlite::Outcome.Rejected; }
     let mx: i64 = binary::u32le(region[..],16);
     if mx == 0 || log.len != 32+mx*sqlite::FRAME_SIZE { return sqlite::Outcome.Rejected; }
+    if live {
+        if !consistent(r,mx) || linux::load_acquire(r.region,96) != mx
+            || region[12..40] != r.header[12..40] { return sqlite::Outcome.Rejected; }
+        // Recovery starts iChange at zero. A live reset must retain it.
+        copy_from(region[..48],r.header[..]);
+    }
     observer.phase("verified",0);
     if !restart_header(region[..]) || !map_index(r,region.len,true,observer) || linux::sync(r.log) != 0 {
         return sqlite::Outcome.Failed;
@@ -45,9 +65,8 @@ fn truncate_locked<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
     observer.phase("logsync",0);
     if linux::sync(r.db) != 0 { return sqlite::Outcome.Failed; }
     observer.phase("dbsync",0);
-    // An interrupted paired-header publication cannot be consumed before
-    // the next first owner rebuilds. The database is already durable.
-    if !rebuild_region(r,region[..],observer) { return sqlite::Outcome.Failed; }
+    let ok = if live { publish_restart(r,region[..],observer) } else { rebuild_region(r,region[..],observer) };
+    if !ok { return sqlite::Outcome.Failed; }
     observer.phase("restart",0);
     if linux::truncate(r.log,0) != 0 { return sqlite::Outcome.Uncertain; }
     observer.phase("truncated",0);
@@ -81,8 +100,8 @@ fn reset_backfilled<S>(dir: const linux::Directory&, name: const u8[:], observer
     return result;
 }
 
-// Under sole DMS and all eight WAL locks, the same generation survives
-// both stages. Never reset on claimed backfill progress alone.
+// Caller owns WRITE, CKPT, RECOVER and every WAL-dependent reader
+// lock. Slot zero is excluded only if the database requires changes.
 fn backfill_and_reset<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
     if !r.may_backfill || r.pinned || r.slot >= 0 || !index_header(r.region,r.header[..]) {
         return sqlite::Outcome.Rejected;
@@ -114,5 +133,5 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
         if rc != Checkpoint.Complete { return sqlite::Outcome.Failed; }
     }
     // Re-read the persisted base and the entire log before publication.
-    return truncate_locked(r,observer);
+    return truncate_locked(r,observer,true);
 }

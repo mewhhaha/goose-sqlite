@@ -4,6 +4,7 @@ import os;
 // imports. The executable gates exercise relocated calls in both directions.
 import sqlite.sql_abi;
 import sqlite.sql_owner;
+import sqlite.sql_checkpoint;
 import linux.wakeup;
 import linux.poll;
 import sqlite.host;
@@ -113,6 +114,15 @@ fn capacity(path: const u8[:]) {
 
 fn main() {
     var argv = args();
+    if argv.len == 4 && argv[1] == "disposable-cut" {
+        ddsql::allow_checkpoints = true;
+        ddsql::allow_writes = true;
+        let db = dd_db_open(argv[2]);
+        if db <= 0 { abort("open cut"); }
+        var hook = ResetCut { stop: argv[3] };
+        let _ = ddsql::attempt_reset(ddsql::pool[ddsql::owner(db)],hook);
+        abort("missed reset cut");
+    }
     if argv.len == 4 && argv[1] == "disposable-write" {
         ddsql::allow_writes = true;
         write_batch(argv[2],argv[3]);
@@ -441,4 +451,15 @@ fn cached_read(cache: KvRows&, db: i64, shard: i64, key: const u8[:], op: const 
         print(-1);
     }
     flush_stdout();
+}
+
+struct ResetCut { stop: const u8[:] }
+fn accept(h: ResetCut&, image: const u8[:]) -> bool {
+    var validator = ddsql::CheckpointHook {};
+    return ddsql::accept(validator,image);
+}
+fn phase(h: ResetCut&, label: const u8[:], n: i64) {
+    var point: u8[>..] = [];
+    format(point,label,n);
+    if point[..] == h.stop { pause(); }
 }

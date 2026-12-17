@@ -1,4 +1,4 @@
-// Quiescent TRUNCATE for an explicitly checkpoint-enabled state shard.
+// Live TRUNCATE for an explicitly checkpoint-enabled state shard.
 // The original SHARED database lease spans both the copy and the reset.
 namespace ddsql;
 import sqlite.sql_owner;
@@ -7,6 +7,8 @@ import sqlite.live_reset;
 import linux.lock;
 import linux.file;
 import std;
+import linux.shared;
+import binary;
 
 struct CheckpointHook {}
 fn phase(h: CheckpointHook&, label: const u8[:], n: i64) {}
@@ -35,46 +37,42 @@ fn names_match(c: const Connection&) -> bool {
     return still_named(c.dir,path[..],c.reader.shm);
 }
 
-fn exclusive_checkpoint(c: Connection&) -> sqlite::Outcome {
-    var wait = pager_linux::BusyWait {};
-    loop {
-        let dms = linux::lock_exclusive(c.reader.shm,pager_linux::WAL_DMS,1);
-        if dms == 0 { break; }
-        if !linux::lock_busy(dms) { return sqlite::Outcome.Failed; }
-        if !pager_linux::busy_delay(wait) { return sqlite::Outcome.Busy; }
-    }
-    let lock = linux::lock_exclusive(c.reader.shm,pager_linux::WAL_WRITE,8);
+// Never wait for one lock while holding another. Take all WAL readers
+// before backfill. This intentionally forgoes partial progress on BUSY.
+fn attempt_reset<S>(c: Connection&, hook: S&, restart_only: bool = false) -> sqlite::Outcome {
+    let control = linux::lock_exclusive(c.reader.shm,pager_linux::WAL_WRITE,3);
+    if control != 0 { return pager_linux::lock_status(control); }
     var result = sqlite::Outcome.Rejected;
-    if lock == 0 {
-        if names_match(c) {
-            var hook = CheckpointHook {};
+    if names_match(c) && pager_linux::index_header(c.reader.region,c.reader.header[..]) {
+        let mx: i64 = binary::u32le(c.reader.header[..],16);
+        let first = if linux::load_acquire(c.reader.region,96) == mx { 1 } else { 0 };
+        let start = pager_linux::WAL_READ + first;
+        // A concurrent writer may have advanced the end between
+        // releasing BEGIN and this lock. Restart the acquisition then.
+        let lock = if restart_only && first == 0 { linux::AGAIN }
+            else { linux::lock_exclusive(c.reader.shm,start,5-first) };
+        if lock == 0 {
             result = pager_linux::backfill_and_reset(c.reader,hook);
-        }
-        if linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,8) != 0 { return sqlite::Outcome.Uncertain; }
-    } else { result = pager_linux::lock_status(lock); }
-    // A failed reset may have invalidated the index. Retire the entire
-    // owner without downgrading so a fresh opener recovers from disk.
-    if result == sqlite::Outcome.Uncertain || result == sqlite::Outcome.Failed { return result; }
-    if linux::lock_shared(c.reader.shm,pager_linux::WAL_DMS,1) != 0 { return sqlite::Outcome.Uncertain; }
+            if linux::unlock(c.reader.shm,start,5-first) != 0 { result = sqlite::Outcome.Uncertain; }
+        } else { result = pager_linux::lock_status(lock); }
+    }
+    if linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,3) != 0 { return sqlite::Outcome.Uncertain; }
     return result;
 }
 
 fn checkpoint_owner(c: Connection&) -> i64 {
     if !c.writable || !c.reader.may_backfill || c.memory < 0 || c.observer.failed { return -1; }
     if c.active || c.stmt != 0 || c.observer.sampling || c.observer.pending != 0 || c.memory != 0 { return -2; }
-    // Only this serialized owner's idle auxiliary lease may be parked.
-    // The primary DMS lock stays held throughout, including busy returns.
-    let observed = c.observer.reader.shm.handle != 0;
-    if observed && linux::unlock(c.observer.reader.shm,pager_linux::WAL_DMS,1) != 0 {
-        close(c.db);
+    var hook = CheckpointHook {};
+    var wait = pager_linux::BusyWait {};
+    loop {
+        let result = attempt_reset(c,hook);
+        if result == sqlite::Outcome.Committed { return 0; }
+        if result == sqlite::Outcome.Busy {
+            if !pager_linux::busy_delay(wait) { return -2; }
+            continue;
+        }
+        if result != sqlite::Outcome.Rejected { close(c.db); }
         return -1;
     }
-    let result = exclusive_checkpoint(c);
-    if result == sqlite::Outcome.Failed || result == sqlite::Outcome.Uncertain
-        || (observed && linux::lock_shared(c.observer.reader.shm,pager_linux::WAL_DMS,1) != 0) {
-        close(c.db);
-        return -1;
-    }
-    if result == sqlite::Outcome.Committed { return 0; }
-    return if result == sqlite::Outcome.Busy { -2 } else { -1 };
 }

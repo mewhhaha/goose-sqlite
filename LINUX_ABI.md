@@ -1,0 +1,16 @@
+# DD storage handoff v1
+
+Pin the exact goose-sqlite commit with this file. The [22-function inventory](vendor/dd-abi/sql_abi.tsv) and [goose-linux registration](https://github.com/mewhhaha/goose-linux/blob/a924f78a928d099e72ebe04a39282355494b4c83/integration/sql_registration.py) are the signature and build boundaries. Compile DD ca6dff2 and Scriptw cb96273 in a disposable tree. Stage the original sqlite/host.goose with scripts/dd_link.py, preserve all provider type checks and lower the three transient memory helpers before native linking. Reject a residual SQL or helper import. Changes to queue ownership, signatures or buffer lifetimes require a new contract version and a rerun in both profiles.
+
+## Ownership
+
+- One serialized Goose executor owns each handle, its auxiliary observer, transaction, counters, local pin and statement. A positive handle is local to the owning registry and never reused. Never dispatch a handle to a copied registry. Exchange owned request and reply bytes with generation-checked routing. Host addresses and Wasm pointers never cross instances.
+- Allow one outstanding statement per connection. Copy text and blobs during bind and copy results before next, finish, rollback or close. Keep a write loan on the same owner from BEGIN IMMEDIATE through COMMIT or ROLLBACK. Publish success only after synchronization, index publication and lock release. On an uncertain failure retire the handle and reconcile stored identity before retrying.
+- Register writes before making them visible. Register a Memory callback before testing the local bit or dropping a transferred pin. Only the scheduler may accept a transfer matching the entity and expected revision. The event loop handles a transfer directly. A local lane releasing a point pin must notify when sql_memory_unpin returns nonzero. A trap, cancellation or enqueue failure must have exactly one release owner.
+- Stop admission, join senders, drain queued work, registrations and pins, finish borrows, close observer then primary and retire IDs. Invalidate scheduler memo tables when rebinding shards. A checkpoint is independent of close.
+
+## Linux completion gate
+
+Linux owns env.dd_completion_fd() → i64 and env.dd_notify() → void. They must reference one live pollable object shared by all senders and the receiver. Initialize before dispatch, publish a completion before signaling and drain before polling the queue. Coalesced signals are normal. A wake count cannot substitute for consuming the queue. Prove no missed wake on enqueue during drain, release after cancellation, transfer, trap and shutdown. Close after joins only.
+
+Run the [owner](SPEC.md#opt-in-dd-memory64-owner), [Memory](SPEC.md#dd-memory-point-ownership) and [checkpoint](SPEC.md#dd-owner-checkpoint) commands before composing the native gate. Require a disposable full launch, transactional deployment publication, interrupted checkpoint, stock reopen and active-generation restore after native restart. Compare all typed rows, schema, indexes and integrity. A native link alone does not pass this gate. The current serialized test uses a local Linux eventfd. Native cross-worker registration, other non-SQL host services, broad SQL and device durability remain blocked.
