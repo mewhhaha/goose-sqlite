@@ -27,7 +27,10 @@ case ${DD_LIST_PHASES:-0} in
     identity) before=72a06836c68ebdfa9e72e37510ee2e126e6e0c62
               after=c2ad3d4fc3406059fb9c1bd581ce2a5dc93a582a
               probe=tests/dd_list_phases.py ;;
-    *) echo 'DD_LIST_PHASES must be 0, 1, controls, bootstrap, identity, arena or arena-controls' >&2; exit 2 ;;
+    open) before=4c7127135403798895d977941f8895771c30d966
+          after=8d62601d3f75c81b1bba1dbef679a79d9b0ea6ed
+          probe=tests/dd_list_phases.py ;;
+    *) echo 'DD_LIST_PHASES must be 0, 1, controls, bootstrap, identity, open, arena or arena-controls' >&2; exit 2 ;;
 esac
 if [[ ${DD_LIST_PHASES:-0} == 1 || ${DD_LIST_PHASES:-0} == arena ]]; then
     probe=tests/dd_list_phases.py

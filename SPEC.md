@@ -1564,3 +1564,14 @@ every row and fall back to individual UTF-8 fields on any high bit.
 Never reuse body values or a previous statement's maximum.
 `dd-window.test_revision_literals` compares changing widths against
 stock with an older reader pinned and rejects a damaged encoding.
+
+For the ordinary cold-open control run `DD_LIST_PHASES=open` with
+`scripts/dd-read-phases.sh` and the Linux checkout and pinned stock
+DD binary. The disposable direct release timer splits first open
+into connection allocation, attachment, preparation and residual
+time. Split revision MAX into page acquisition and remaining traversal.
+The 33-frame test asserts 426 first and 42 subsequent validations,
+170 first and 42 subsequent window queries, and exact list contents.
+The [recorded samples](benchmarks/dd-reads/8d62601-storage.dat) are
+elapsed nanoseconds without HTTP. Four alternating pairs compare
+`4c71271` and `8d62601`. Use the separate server runs for latency.
