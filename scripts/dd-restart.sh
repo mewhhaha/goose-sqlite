@@ -7,7 +7,7 @@ stock=${2:?a verified stock DD executable is required}
 echo "38ab9ebcaff9c8696d4026b0a59167ed4518f2dcd498faa689808e5cb3a86179  $stock" | sha256sum -c -
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-git -C "$linux" archive cf2ab243fb5e868f842b7fd3a2e5df9bac649342 | tar -xf - -C "$stage"
+git -C "$linux" archive 5a66fd24474949f6e892d2d2bd07352cfe92c3c8 | tar -xf - -C "$stage"
 cmp vendor/dd-abi/sql_abi.tsv "$stage/integration/sql_abi.tsv"
 (cd vendor/goose-linux && sha256sum --quiet -c SHA256SUMS)
 (cd vendor/dd-abi && sha256sum -c SHA256SUMS)

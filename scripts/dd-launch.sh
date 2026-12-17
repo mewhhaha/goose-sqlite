@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 linux=${1:?usage: scripts/dd-launch.sh /path/to/goose-linux}
-rev=cf2ab243fb5e868f842b7fd3a2e5df9bac649342
+rev=5a66fd24474949f6e892d2d2bd07352cfe92c3c8
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 git -C "$linux" archive "$rev" | tar -xf - -C "$stage"

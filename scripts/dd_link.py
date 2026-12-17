@@ -170,6 +170,7 @@ def guest(src, app):
     shutil.copy2(src/"sqlite/host.goose",app/"sqlite")
     shutil.copy2(src/"dd_common.goose",app)
     shutil.copy2(src/"dd_crypto.goose",app)
+    shutil.copy2(src/"dd_http.goose",app)
     (app/"platform").mkdir()
     shutil.copy2(src/"platform/ascii.goose",app/"platform")
     shutil.copy2(ROOT/"tests/dd/sql_trace.goose",app)

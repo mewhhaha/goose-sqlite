@@ -4,7 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision readers cancel bounds interrupted"}),
+    "dd-cache": ("dd_cache", {"TestCache": "bridge expiry race revision readers cancel bounds interrupted front admission suspended"}),
     "dd-storage": ("dd_storage", {"TestStorage": "routes prefixes maxima reject race creation migration_wal rebuild resize"}),
     "dd-provision": ("dd_provision", {"TestProvision": "new migration reject compete pinned creation_cuts torn wal_cuts stock_start first_generation resize"}),
     "dd-deploy": ("dd_deploy", {"TestDeployment": "settings publish restore failure contention interrupted checkpoint_cuts"}),

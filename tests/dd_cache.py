@@ -237,3 +237,64 @@ class TestCache(unittest.TestCase):
                         rows = db.execute(READ,("ns",key)).fetchall()
                         self.assertEqual([r[2] for r in rows],[body] if body else [])
                         self.assertEqual(run(root,"cache","raw","ns",key),result(rows,5))
+
+    @staticmethod
+    def request(method="GET",headers=""):
+        return f"{method} /v HTTP/1.1\r\nHost: worker.example.com\r\n{headers}\r\n"
+
+    def test_front(self):
+        key = ("front:v3:ns","k")
+        pairs = [["cache-control",'max-age=600, s-maxage="60"'],["Vary","X-Mode"]]
+        response = payload(b"x\x00y",headers=pairs)
+        js = "X-Mode: a\r\nx-mode: b\r\n"
+        def lookup(method="GET",headers=js,data="{}",dep="ns"):
+            return self.cache("front",data,self.request(method,headers),key=(dep,"k"))
+        start = time.time_ns()//1000000
+        self.assertEqual(lookup(data=response),b"miss")
+        row, = self.compare(key)
+        self.assertEqual((row[0],json.loads(row[1]),row[2],row[3]),(200,pairs,b"x\x00y",'X-Mode\n["a","b",]'))
+        self.assertTrue(start<=row[4]-60000<=time.time_ns()//1000000)
+        for method in ("HEAD","GET"):
+            headers,body = lookup(method).split(b"\r\n\r\n")
+            self.assertTrue(headers.startswith(b"HTTP/1.1 200 OK"))
+            self.assertIn(b"x-dd-cache: HIT",headers)
+            self.assertIn(b"content-length: 3",headers)
+            self.assertEqual(body,b"" if method=="HEAD" else b"x\x00y")
+        for method,extra in (("POST",""),("GET","Cookie: x\r\n"),("GET","Authorization: x\r\n")):
+            self.assertEqual(lookup(method,js+extra,payload(b"wrong",headers=pairs)),b"miss")
+        self.assertEqual(lookup(headers="X-Mode: b\r\nX-Mode: a\r\n"),b"miss")
+        self.assertEqual(lookup(dep="another"),b"miss")
+        self.assertEqual(self.compare(key),[row])
+        self.db.execute("UPDATE cache_entries SET expires_at_ms=1")
+        self.assertEqual(lookup(),b"miss")
+        self.assertEqual(self.compare(key),[])
+
+    def test_admission(self):
+        cc = ["cache-control","max-age=60"]
+        for directives in ("private","no-cache","no-store","max-age=1","s-maxage=0","s-maxage=-1"):
+            data = payload(b"private",headers=[cc,["Cache-Control",directives]])
+            self.assertEqual(self.cache("front",data,self.request()),b"miss")
+            self.assertEqual(self.db.execute("SELECT * FROM cache_entries").fetchall(),[])
+        for method,status,extra in (("HEAD",200,[]),("GET",201,[]),("GET",200,[["set-cookie","id=1"]]),
+                                    ("GET",200,[["vary","*"]])):
+            data = payload(b"private",status=status,headers=[cc,*extra])
+            self.assertEqual(self.cache("front",data,self.request(method)),b"miss")
+            self.assertEqual(self.db.execute("SELECT * FROM cache_entries").fetchall(),[])
+
+    def test_suspended(self):
+        args = payload(b"later",headers=[["cache-control","max-age=60"]]),self.request()
+        key = ("front:v3:ns","k")
+        with self.paused("cancel-http",*args) as p:
+            self.stock(b"active")
+            before = self.log.read_bytes()
+            self.resume(p,b"miss")
+        self.assertEqual(self.log.read_bytes(),before)
+        self.assertEqual(self.db.execute("SELECT body FROM cache_entries").fetchall(),[(b"active",)])
+        with self.paused("delay-http",*args) as p:
+            self.assertEqual(self.cache("put",payload(b"concurrent"),key=key),b"1\n")
+            self.db.execute("BEGIN")
+            self.assertEqual(self.compare(key)[0][2],b"concurrent")
+            self.resume(p,b"miss")
+            self.assertEqual(self.db.execute(READ,key).fetchone()[2],b"concurrent")
+            self.db.execute("COMMIT")
+        self.assertEqual(self.compare(key)[0][2],b"later")

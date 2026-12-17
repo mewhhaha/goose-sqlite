@@ -16,10 +16,6 @@ from dd_provision import SETTINGS
 from dd_restart import control, interrupt
 
 
-def select(ev,src):
-    return generation.install(test_routes.build(src,native=True,committed=True),committed=True)
-
-
 def source(key):
     marker = "export default {async fetch(req) {"
     original = live_dd.source(key)
@@ -35,7 +31,7 @@ def source(key):
       }""")
 
 
-def compose(server,oracle,root):
+def compose(server,oracle,root,core):
     data = root/"data"
     data.mkdir()
     path = data/"control.db"
@@ -57,6 +53,7 @@ def compose(server,oracle,root):
         with TemporaryDirectory() as empty, live_dd.server(server,Path(empty)) as host:
             active = publish(host,"one")
             host.activate(active)
+            live_dd.sample(host,active,1 if core else 2)
             assert live_dd.ev.read(host.port,"ok")==b"one"
             reader.execute("BEGIN")
             assert reader.execute(RESTORE).fetchone()[1]=="one"
@@ -65,6 +62,7 @@ def compose(server,oracle,root):
             pending = publish(host,"two")
             live_dd.exchange(host,b"one",b"two",pending)
             host.joined(pending)
+            live_dd.sample(host,pending,1 if core else 2)
             assert reader.execute(RESTORE).fetchone()[1]=="one"
             reader.rollback()
             assert not list(Path(empty).iterdir())
@@ -98,13 +96,18 @@ def compose(server,oracle,root):
         assert events.count(b"opened")==events.count(b"closed")==2, events
         assert lane[0]==b"opened" and lane[-1]==b"closed", lane
         assert lane.count(b"restored")==9 and lane.count(b"stale-result")==18, lane
-        print("L46 lane owner restored nine requests on the rolled-back deployment")
+        print("L47 shared core" if core else "L46 lane owner","restored nine requests on the rolled-back deployment")
     print("L43 native loop served initial, replaced, recovered and rolled-back Goose-created routes")
 
 
 if __name__=="__main__":
     if not __debug__:
         raise SystemExit("assertions required")
-    with TemporaryDirectory() as tmp, TemporaryDirectory() as data:
-        server = compile_and_audit(Path(tmp),event=True,event_stage=select)
-        compose(server,Path(sys.argv[1]).resolve(),Path(data))
+    for shared in (False,True):
+        def select(ev,src):
+            entry = test_routes.build(src,native=True,committed=True)
+            return generation.install(entry,committed=True,core=shared)
+
+        with TemporaryDirectory() as tmp, TemporaryDirectory() as data:
+            server = compile_and_audit(Path(tmp),event=True,event_stage=select)
+            compose(server,Path(sys.argv[1]).resolve(),Path(data),shared)

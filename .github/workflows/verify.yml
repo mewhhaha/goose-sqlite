@@ -37,10 +37,10 @@ jobs:
         run: ./scripts/check.sh "${{ matrix.profile }}"
       - name: Publish scope and timings
         run: |
-          echo "::notice::NOT RUN in default CI · private Linux launcher diagnostic, stock DD restart and cache rebuild, and composed native public loop require separate inputs."
-          echo "::warning::DD replacement is BLOCKED. The memory64 SQL owner covers synchronous reads, bounded KV and control transactions, live checkpoint and serialized observer checks only."
+          echo "::notice::NOT RUN in default CI · private Linux launcher diagnostic, stock DD restart and HTTP cache exchange, and composed native public loop require separate inputs."
+          echo "::warning::DD replacement is BLOCKED. The memory64 SQL owner covers synchronous reads, bounded KV, cache and control transactions, live checkpoint and serialized observer checks only."
           {
-            echo 'Gate A passed. The memory64 DD owner ran floor and Memory version reads plus control, cache and shard provisioning, KV and deployment publication, rollback, restart and observer invalidation through all 22 SQL imports. The full DD Wasm build has no SQL imports. Runtime integration is incomplete. Gate B remains **blocked**.'
+            echo 'Gate A passed. The memory64 DD owner ran floor and Memory version reads plus control, cache and shard provisioning, staged HTTP and JS cache paths, KV and deployment publication, rollback, restart and observer invalidation through all 22 SQL imports. The full DD Wasm build has no SQL imports. Runtime integration is incomplete. Gate B remains **blocked**.'
             echo 'DD rollback KV, Memory and cache ran against both engines. The WAL reader shared and allocated marks with stock SQLite. A bounded WAL append was checked against stock readers and recovery. Publication and first-owner recovery exercised up to three index regions. Quiescent and reader-limited PASSIVE checkpoints matched stock, including interrupted growth and pinned revisions across both region boundaries. Stock and Goose table and index splits matched stock checkpoints through interrupted resize and recovery. Sole-owner TRUNCATE and new generations from stock and Goose passed. Reader-aware TRUNCATE passed for bounded layouts. General WAL and reset remain blocked.'
             echo '```json'
             cat "out/metrics-${{ matrix.profile }}.json"

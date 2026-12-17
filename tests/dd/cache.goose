@@ -11,7 +11,12 @@ fn cache_trace(argv: u8[:][:]) {
     let op = argv[0];
     let ns = argv[1];
     let key = argv[2];
-    let payload = if argv.len == 4 { argv[3] } else { "" };
+    let payload = if argv.len >= 4 { argv[3] } else { "" };
+    if op == "front" || op == "cancel-http" || op == "delay-http" {
+        if argv.len != 5 { abort("front arguments"); }
+        front_trace(op,ns,key,payload,argv[4]);
+        return;
+    }
     let db = g_storage.cache_db;
     var out: u8[>..] = [];
     if op == "put" || op == "get" || op == "delete" {
