@@ -1547,3 +1547,20 @@ binder and the crash probe must use the live connection's arena.
 arenas in reverse order, reuses a middle slot and checks stale close,
 outstanding statements and cleanup. The DD write, storage, bootstrap
 and Memory suites exercise the corresponding real transaction paths.
+
+### Existing shard open and dense revision scans
+
+An existing state directory opens with O_DIRECTORY and O_NOFOLLOW.
+Only ENOENT on a creating open attempts mkdir. Keep parent sync even
+after observing a peer's newly created directory. For each attachment
+stat the three held descriptors once and compare all device/inode pairs.
+Name checks and later snapshot checks still run independently.
+`dd-bootstrap.test_scans` traces directory sync, locks and WAL reads.
+
+Within one revision scan, equal validated header bytes and record length
+determine offsets and literal integers 0/1. The fast path applies only
+when both deletion and version have zero body bytes. Check text for
+every row and fall back to individual UTF-8 fields on any high bit.
+Never reuse body values or a previous statement's maximum.
+`dd-window.test_revision_literals` compares changing widths against
+stock with an older reader pinned and rejects a damaged encoding.

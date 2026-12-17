@@ -204,10 +204,13 @@ class TestStartup(unittest.TestCase):
                 self.advance(count)
             for mode in ("plain","unit"):
                 trace=self.root/"log"
-                cmd=self.invoke(mode,["strace","-qq","-yy","-e","trace=pread64,mmap,fcntl,pwrite64","-o",trace])
+                cmd=self.invoke(mode,["strace","-qq","-yy","-e","trace=pread64,mmap,fcntl,pwrite64,mkdirat,fsync","-o",trace])
                 p=subprocess.run(cmd,cwd=self.root,capture_output=True,timeout=15,check=True)
                 self.assertEqual(int(p.stdout),self.writer.execute(READS[0]).fetchone()[0])
-                lines=[s for s in trace.read_text().splitlines() if str(self.path) in s]
+                calls=trace.read_text().splitlines()
+                self.assertFalse(any(s.startswith("mkdirat(") and '"state"' in s for s in calls))
+                self.assertTrue(any(s.startswith("fsync(") and f"<{self.root}>" in s for s in calls))
+                lines=[s for s in calls if str(self.path) in s]
                 self.assertFalse(any(s.startswith("pwrite64(") for s in lines))
                 locks=[s for s in lines if s.startswith("fcntl(") and "db-shm>" in s]
                 marks=[s for s in locks if "F_RDLCK" in s and re.search(r'l_start=12[3-7],',s)]

@@ -95,6 +95,18 @@ fn borrower(id: i64) -> i64 {
     return -1;
 }
 
+// These are the three descriptors just acquired by attach_files.
+// Check all pairs in the same attempt, without repeated metadata reads.
+fn distinct_files(r: const pager_linux::WalReader&) -> bool {
+    var db = linux::FileStat {};
+    var wal = linux::FileStat {};
+    var shm = linux::FileStat {};
+    return linux::stat(r.db,db) == 0 && linux::stat(r.log,wal) == 0 && linux::stat(r.shm,shm) == 0
+        && (db.device != wal.device || db.inode != wal.inode)
+        && (db.device != shm.device || db.inode != shm.inode)
+        && (wal.device != shm.device || wal.inode != shm.inode);
+}
+
 struct Recovery {}
 fn phase(h: Recovery&, label: const u8[:], n: i64) {}
 
@@ -104,8 +116,7 @@ fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const 
     loop {
         if pager_linux::attach_files(r, dir, path, true, writable, backfill) {
             r.may_backfill = backfill;
-            if !pager_linux::journal_absent(dir,path) || !pager_linux::separate_files(r.db,r.log)
-                || !pager_linux::separate_files(r.db,r.shm) || !pager_linux::separate_files(r.log,r.shm) { return false; }
+            if !pager_linux::journal_absent(dir,path) || !distinct_files(r) { return false; }
             if pager_linux::index_header(r.region,r.header[..]) { return true; }
             if backfill && (target == sqlite::Target.None || target == sqlite::Target.Shard) {
                 var repair = Recovery {};

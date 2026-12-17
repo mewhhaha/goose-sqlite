@@ -232,6 +232,28 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(run(self.root,"init","x").split()[-1],b"11")
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
+    def test_revision_literals(self):
+        db = self.seed(self.state,5200,151)
+        db.execute("UPDATE state_floor SET version=0")
+        db.execute("UPDATE worker_kv SET version=0")
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        with closing(sqlite3.connect(self.state)) as old:
+            old.execute("BEGIN")
+            query = "SELECT max(version) FROM worker_kv"
+            self.assertEqual(old.execute(query).fetchone(),(0,))
+            for n in (0,1,128,255,1,0):
+                db.execute("UPDATE worker_kv SET version=?,deleted=? WHERE rowid IN (324,325)",(n,n%2))
+                self.assertEqual(run(self.root,"init","x").split()[-1],str(db.execute(query).fetchone()[0]).encode())
+                self.assertEqual(old.execute(query).fetchone(),(0,))
+        db.execute("UPDATE worker_kv SET version=1")
+        db.execute("UPDATE worker_kv SET encoding=cast(x'ff6162' AS TEXT) WHERE rowid=325")
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        p = subprocess.run([*CMD,"disposable-write",self.state.name,"raw"],
+                           input=batch(99,1,[("k",b"new",0,0)]),cwd=self.state.parent,
+                           capture_output=True,timeout=15)
+        self.assertEqual((p.returncode,p.stderr),(7,b""))
+        self.assertEqual(self.state.with_suffix(".db-wal").stat().st_size,0)
+
     def test_revision_damage(self):
         db = self.seed(self.state,450,3072)
         db.execute("UPDATE worker_kv SET version=12 WHERE key<>'k'")

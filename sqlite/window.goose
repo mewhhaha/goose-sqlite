@@ -543,6 +543,10 @@ fn window_floor(w: Window&) -> i64 {
 root struct RevisionScan {
     layout: sqlite::Value[>..] = [],
     header: u8[81] = [0;81],
+    key_end: i64 = 0,
+    encoding: i64 = 0,
+    encoding_end: i64 = 0,
+    literal: i64 = -1,
     length: i64 = 0,
     size: i64 = 0,
 }
@@ -557,6 +561,19 @@ fn local_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i
             copy_from(s.header[..length],data[..length]);
             s.length = length;
             s.size = data.len;
+            let keys = sqlite::key_arity(root_page);
+            s.key_end = s.layout[keys-1].end;
+            s.literal = -1;
+            if root_page != 7 {
+                s.encoding = s.layout[keys+1].start;
+                s.encoding_end = s.layout[keys+1].end;
+                // Serial types 8 and 9 carry the entire integer in
+                // the header. Variable-width bodies must be read anew.
+                if s.layout[keys+2].start == s.layout[keys+2].end
+                    && s.layout[column].start == s.layout[column].end {
+                    s.literal = s.layout[column].integer;
+                }
+            }
         }
         return s.layout[column].integer;
     }
@@ -572,6 +589,8 @@ fn projected_integer(data: const u8[:], v: const sqlite::Value&) -> i64 {
 }
 
 fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i64) -> i64 {
+    if s.literal >= 0 && ascii_keys(data[s.length..s.key_end])
+        && ascii_keys(data[s.encoding..s.encoding_end]) { return s.literal; }
     let fields = s.layout[..];
     let keys = sqlite::key_arity(root_page);
     // A high byte requires independent UTF-8 checks at each field
@@ -590,6 +609,9 @@ fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i
 }
 
 fn ascii_keys(data: const u8[:]) -> bool {
+    if data.len >= 8 && data.len <= 16 {
+        return ((binary::u64le(data,0)|binary::u64le(data,data.len-8))&0x8080808080808080) == 0;
+    }
     var pos = 0;
     while data.len-pos >= 8 {
         if (binary::u64le(data,pos)&0x8080808080808080) != 0 { return false; }
