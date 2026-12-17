@@ -20,6 +20,49 @@ def change(path,old,new):
     path.write_text(text.replace(old,new))
 
 
+def identity_timers(app,owner,fields):
+    # Instrument the disposable provider copies only. Restrict host clocks
+    # to the locked recheck, excluding initial opens and unrelated I/O.
+    linux=app/"linux/file.goose"
+    text=linux.read_text().replace("namespace linux;","""namespace linux;
+import os;
+var tracing_identity: bool = false;
+""")
+    for name,params,args,cond in (
+        ("open_at","name: const u8[:], dir: i64, flags: i64","name,dir,flags",""),
+        ("read_at_op","dst: u8[:], fd: i64, offset: i64, op: i64","dst,fd,offset,op"," || op != 3"),
+        ("close","file: File&","file","")):
+        head=f"fn {name}({params}) -> i64"
+        assert text.count(head)==1
+        text=text.replace(head,head.replace(f"fn {name}",f"fn raw_{name}"))
+        text+=f"""
+var {name}_ns: i64 = 0;
+var {name}_calls: i64 = 0;
+{head} {{
+    if !tracing_identity{cond} {{ return raw_{name}({args}); }}
+    let tick = clock_ns();
+    let result = raw_{name}({args});
+    {name}_ns += clock_ns()-tick;
+    {name}_calls += 1;
+    return result;
+}}
+"""
+        fields.extend([f"linux::{name}_ns",f"linux::{name}_calls"])
+    linux.write_text(text)
+    change(owner,"fn read_window(c: Connection&) -> i64 {","""var checks_ns: i64 = 0;
+fn read_window(c: Connection&) -> i64 {""")
+    text=owner.read_text()
+    first="            let named,hit = guarded_restore(c,w);" if "fn guarded_restore(" in text else "            let named = names_match(c);"
+    change(owner,first,"""            linux::tracing_identity = true;
+            let check_started = clock_ns();
+"""+first)
+    last="            if linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,1) != 0 { close(c.db); return -1; }"
+    change(owner,last,"""            checks_ns += clock_ns()-check_started;
+            linux::tracing_identity = false;
+"""+last)
+    fields.append("ddsql::checks_ns")
+
+
 def shard_timers(app,owner,trace,w):
     # Record deltas at each actual ensure, emit after the measured call.
     if 'fn begin_shard_v1(' in owner.read_text():
@@ -29,15 +72,22 @@ fn statement_pin(c: Connection&) -> pager_linux::Pin {
     marks += 1;''')
     change(w,'    max_ns += clock_ns()-t;', '    max_ns += clock_ns()-t;\n    maxima += 1;')
     change(w,'var max_ns: i64 = 0;', 'var max_ns: i64 = 0;\nvar maxima: i64 = 0;')
-    wrap(app/"sqlite/sql_checkpoint.goose","names_match","c: const Connection&","c","bool","names_ns")
     prefix=app/"sqlite/read_prefix.goose"
-    wrap(prefix,"restore_prefix","p: const ReadPrefix&, w: Window&, r: const WalReader&","p,w,r","bool","restore_ns")
-    wrap(prefix,"same_pin","p: const PinProof&, r: const WalReader&, limit: i64","p,r,limit","bool","evidence_ns")
+    if "fn sample_names(" in owner.read_text():
+        wrap(owner,"sample_names","c: const Connection&, db: u8[:], wal: u8[:]","c,db,wal","bool","names_ns")
+        wrap(prefix,"restore_directory","p: const ReadPrefix&, w: Window&","p,w","bool","restore_ns")
+        wrap(prefix,"verified_pin","p: const PinProof&, r: const WalReader&, size: i64, stamp: const u8[:], guarded: bool","p,r,size,stamp,guarded","bool","evidence_ns")
+    else:
+        wrap(app/"sqlite/sql_checkpoint.goose","names_match","c: const Connection&","c","bool","names_ns")
+        wrap(prefix,"restore_prefix","p: const ReadPrefix&, w: Window&, r: const WalReader&","p,w,r","bool","restore_ns")
+        wrap(prefix,"same_pin","p: const PinProof&, r: const WalReader&, limit: i64","p,r,limit","bool","evidence_ns")
     wrap(app/"sqlite/live_wal.goose","confirm_slot","r: const WalReader&, guarded: bool = false","r,guarded","bool","confirm_ns")
     observer=app/"dd_observer.goose"
     fields=['ddsql::marks','pager_linux::scans','pager_linux::maxima','pager_linux::scan_ns','pager_linux::max_ns']
     fields.extend(["ddsql::names_ns","pager_linux::restore_ns","pager_linux::evidence_ns","pager_linux::confirm_ns"])
-    observer.write_text("import sqlite.sql_checkpoint;\nimport sqlite.live_wal;\nimport sqlite.read_prefix;\nimport sqlite.window;\nimport sqlite.sql_owner;\n"+
+    if os.getenv("DD_LIST_PHASES")=="identity":
+        identity_timers(app,owner,fields)
+    observer.write_text("import linux.file;\nimport sqlite.sql_checkpoint;\nimport sqlite.live_wal;\nimport sqlite.read_prefix;\nimport sqlite.window;\nimport sqlite.sql_owner;\n"+
                         ''.join(f"var delta{i}: i64[32] = [0;32];\n" for i in range(len(fields)))+
                         observer.read_text().replace('import sqlite.sql_owner;',''))
     start='    let db = dd_db_open(path[..]);'
@@ -83,22 +133,27 @@ def timers(app):
                 print(queries);''')
 
 
-    if os.getenv("DD_LIST_PHASES")=="bootstrap":
+    if os.getenv("DD_LIST_PHASES") in ("bootstrap","identity"):
         shard_timers(app,owner,trace,w)
 
 
 def sample(exe,folder,trial,unit):
     cmd=[exe,"--allow-files",".","--","disposable-storage","phases","list"]
     p=subprocess.run(cmd,cwd=folder,env={},capture_output=True,check=True,timeout=40)
-    detail = os.getenv("DD_LIST_PHASES")=="bootstrap"
-    *values,body=p.stdout.split(b'\n',32*(21 if detail else 12))
+    identity=os.getenv("DD_LIST_PHASES")=="identity"
+    detail=identity or os.getenv("DD_LIST_PHASES")=="bootstrap"
+    width=16 if identity else 9
+    *values,body=p.stdout.split(b'\n',32*(12+width if detail else 12))
     if detail:
         counts=values[32*12:]
         values=values[:32*12]
         for k in range(32):
-            fields=list(map(int,counts[9*k:9*k+9]))
+            fields=list(map(int,counts[width*k:width*(k+1)]))
             want=2 if unit else 12
             assert fields[:3]==[want,want,3] and min(fields[3:5])>0 and min(fields[5:])>=0,(k,fields)
+            if identity:
+                assert fields[10:15:2]==[40,60 if exe.stem.startswith("c2ad3d4") else 110,30],fields
+                assert fields[-1]>=sum(fields[9:15:2])>0
             print("SHARD",exe.stem,trial,k,*fields)
     assert len(values)==32*12
     assert json.loads(body)==[dict(key=f"k{i:06d}",val_b64=base64.b64encode(io.value(i%1000)).decode(),
@@ -124,7 +179,7 @@ def measure(stock,executables):
                     shutil.copytree(root/"data",data)
                     for file in files:
                         stack.enter_context(io.pinned(data/"state"/file,33))
-                    unit=os.getenv("DD_LIST_PHASES")=="bootstrap" and exe==executables[1]
+                    unit=os.getenv("DD_LIST_PHASES")=="identity" or (os.getenv("DD_LIST_PHASES")=="bootstrap" and exe==executables[1])
                     for values in sample(exe,data,trial,unit):
                         print(exe.stem,trial,*values,flush=True)
 

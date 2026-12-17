@@ -189,3 +189,28 @@ in this sample. This is a target for measurement. The one-frame case
 has less checksum work to save. Re-run both profiles and all three
 lengths before making a policy decision. Never merge the four reads
 into one SQL transaction or warm the shards ahead of the first request.
+
+## First-open metadata comparison
+
+Reproduce the opt-in trial with `DD_MATCHED_READS=identity` and the
+[ordinary server pins](#retained-list-first-response-and-tail).
+Use `DD_LIST_PHASES=identity` for the direct release timing split.
+The same physical DD schema, cursor and provider pins apply.
+The four binaries are stock DD, ordinary 7951dc8, the original
+72a0683 unit and the c2ad3d4 unit. The registered comparison uses
+the same disposable caller for both units. Keep list scope off.
+
+The [identity contract](SPEC.md#consolidated-first-open-identity-checks)
+uses the existing Linux x64 wt_open, wt_read operation 3 and close.
+The provider resolves relative single leaves with openat2 beneath the
+directory. The current descriptor and newly opened peer each contribute
+one 144-byte stat observation. A single check consumes the owned size
+and WAL stamp alongside the device/inode comparison. The file handles,
+WAL locks, barriers, headers, checksums and busy protocol are unchanged.
+Both WRITE and CKPT must remain held during bulk header confirmation.
+The ungated writer and first admission retain their original paths.
+
+No additional import is needed for this trial. An fstatat-only proposal
+would not establish the same read access or reproduce close failures.
+Any future Linux helper must retain fresh open and cleanup semantics
+for each peer, with errors distinguishable from a publication miss.

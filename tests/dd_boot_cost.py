@@ -1,6 +1,6 @@
 """Matched cold DD requests. CPU and memory run separately from primary wall samples."""
 from hashlib import sha256
-from itertools import permutations
+from dd_boot_report import orders
 from pathlib import Path
 import sqlite3
 import sys
@@ -27,12 +27,15 @@ def footprint(pid):
     return [len(group),*total]
 
 
-def compare(stock,baseline,candidate):
+def compare(stock,baseline,candidate,identity=None):
     if not __debug__ or sqlite3.sqlite_version!="3.46.1":
         raise SystemExit("Require assertions and SQLite 3.46.1")
     cases=[("stock",stock),("baseline",baseline),("unit",candidate)]
+    if identity:
+        cases.append(("identity",identity))
+    tags=tuple(dict(cases))
     hashes=[sha256(exe.read_bytes()).hexdigest() for _,exe in cases]
-    assert hashes[0]==io.STOCK and len(set(hashes))==3
+    assert hashes[0]==io.STOCK and len(set(hashes))==len(cases)
     for (tag,_),digest in zip(cases,hashes):
         print("BOOT binary",tag,digest,flush=True)
     pinned=io.pinned
@@ -44,9 +47,10 @@ def compare(stock,baseline,candidate):
         for phase in ("wall","cpu","io"):
             for frames in (33,1,0):
                 io.pinned=pinned if frames else matched.checkpointed
-                orders=permutations(cases) if phase!="io" else [cases]
-                for trial,order in enumerate(orders):
-                    for tag,exe in order:
+                runs=orders(tags,frames) if phase!="io" else [tags]
+                for trial,order in enumerate(runs):
+                    for tag in order:
+                        exe=dict(cases)[tag]
                         args=(root,exe,tag=="stock","list",100000,files,frames)
                         if phase=="wall":
                             _,_,raw=matched.measure(args,False)

@@ -32,7 +32,11 @@ case ${DD_MATCHED_READS:-0} in
     bootstrap) rev=72a06836c68ebdfa9e72e37510ee2e126e6e0c62
                baseline=7951dc83b8bf7b4ebf55a0f2392c7f5987250f7f
                DD_SHARD_UNIT=1 ;;
-    *) echo "DD_MATCHED_READS must be 0, 1, arena, bootstrap or tail" >&2; exit 2 ;;
+    identity) rev=c2ad3d4fc3406059fb9c1bd581ce2a5dc93a582a
+              prior=72a06836c68ebdfa9e72e37510ee2e126e6e0c62
+              baseline=7951dc83b8bf7b4ebf55a0f2392c7f5987250f7f
+              DD_SHARD_UNIT=1 ;;
+    *) echo "DD_MATCHED_READS must be 0, 1, arena, bootstrap, identity or tail" >&2; exit 2 ;;
 esac
 git cat-file -e "$rev^{commit}"
 host=1d0d203a643abe5cec465d19d623fd67ed24c137
@@ -79,11 +83,19 @@ if [[ ${DD_MATCHED_READS:-0} != 0 ]]; then
     test -n "$stock" && test "${DD_COLD_PHASES:-0}" = 0 || exit 2
     git -C "$root" cat-file -e "$baseline^{commit}"
     echo "Comparing SQLite $baseline and $rev, experiment $DD_MATCHED_READS"
-    if [[ $DD_MATCHED_READS == bootstrap ]]; then
+    if [[ $DD_MATCHED_READS == identity ]]; then
+        git -C "$root" show "$prior:scripts/dd_shard_unit.py" | cmp - "$stage/integration/dd_shard_unit.py"
+        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$prior" "$codecs" "$https" ""
+    fi
+    if [[ $DD_MATCHED_READS == bootstrap || $DD_MATCHED_READS == identity ]]; then
         # Restore the pinned host verbatim before staging the ordinary control.
         git -C "$linux" show "$host:integration/full_guest.py" >"$runner"
     fi
     PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$baseline" "$codecs" "$https" ""
+    if [[ $DD_MATCHED_READS == identity ]]; then
+        PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$stock" "$stage/$baseline" "$stage/$prior" "$stage/$rev"
+        exit 0
+    fi
     if [[ $DD_MATCHED_READS == bootstrap ]]; then
         PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_boot_cost.py" "$stock" "$stage/$baseline" "$stage/$rev"
         exit 0
