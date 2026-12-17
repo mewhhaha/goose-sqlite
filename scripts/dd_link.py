@@ -199,7 +199,7 @@ fn run_job(job: BatchJob, rows: u8[>..]&) -> bool {
         "    if res.row_count != 1 { return -1; }\n    return floor_v;\n}\n")
 
 
-def build(src,opt):
+def build(src,opt,elf=ROOT/"out/dd-sql"):
     os.environ["BUILD_OUT"] = str(ROOT/"toolchain/linux")
     linux = load("linux_build",ROOT/"vendor/goose-linux/build.py")
     linux.OUT.mkdir(exist_ok=True,parents=True)
@@ -214,7 +214,6 @@ def build(src,opt):
         cache.mkdir(exist_ok=True)
         app = stage/"app"
         guest(src,app)
-        elf = ROOT/"out/dd-sql"
         raw, linked = elf.with_suffix(".unlinked.wasm"),elf.with_suffix(".wasm")
         flags = [goosew,app/"sql_trace.goose","--target","wasm-direct","--wasm-memory64",
                  "--wasm-max-pages","65536","--cache-dir",cache,opt,"-o"]

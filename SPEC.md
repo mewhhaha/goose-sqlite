@@ -112,7 +112,16 @@ Accept one reservation of 1–256 positions, ordered bound upserts ending at rem
 
 [TestInterruption](tests/dd_write.py) drives the same memory64 executable. Require the syscall trace to show eight frame writes, sync and a subsequent writer unlock on a four-page commit. Derive the unlock injection ordinal from the trace. `kill` interrupts on entry to each frame header or body write, sync and post-publication unlock. `fault` injects ENOSPC at the eight writes, a zero-length last write, and EIO at sync and unlock. Verify no success reply, expiry of the failed handle, release before process exit on reported errors, exact WAL prefix, a pinned stock reader, a new live reader and independent cold stock reopen. Check rowids, versions, index and integrity. A complete WAL commit can survive cold recovery while its unpublished revision remains invisible to live readers. The scheduler must treat loss of the owner as an uncertain outcome and reconcile before replay. A killed process and injected errors do not model volatile controller caches, actual power loss, torn sectors or directory durability.
 
-To reproduce the independent full-server control, run `./scripts/dd-launch.sh /path/to/goose-linux` with a checkout containing 70e3f7ca6e51b432f5c70eea2161cc67326dadae. This private dependency is separate from ordinary CI. The script archives only that revision into a temporary tree, compares the shared inventory, and runs the Linux L23/L27 checks with pinned DD and Scriptw in both direct profiles. A successful **negative control** means that the full unmodified server imports all 22 signatures and wtime-aot stops on env.sql_open without an ELF. The opt-in DD transaction build binds only 17 functions in its own temporary tree. It cannot launch the original server.
+Both CI profiles also run [the prepared full DD server check](scripts/dd_server.py) with pinned [Scriptw cb96273](https://github.com/mewhhaha/scriptw/tree/cb962733e4f40def15579b6a2e6d3d95ac45300f) and DD’s own prepare-scriptw script. Stage the same typed forwarders in a disposable copy. Require direct memory64 compilation, exact provider signatures and exactly the five residual SQL imports listed in [the observer contract](#dd-observer-and-invalidation). This check stops at Wasm. The executable owner and cache gates above use wtime-aot.
+
+Run `./scripts/dd-launch.sh /path/to/goose-linux` with a private checkout containing [273df6a](https://github.com/mewhhaha/goose-linux/tree/273df6a36e2825b56a779662c2440322003c4df0) for the separate native link diagnostics. Archive only this revision, compare both L27 inventory files byte for byte, then use Linux’s large-host linker with pinned DD and Scriptw in both profiles.
+
+| Full server diagnostic | Required failure, no ELF |
+|---|---|
+| L23 original source | All 22 signatures. First unresolved native import env.sql_open(i64,i64) → i64. |
+| [L37](https://github.com/mewhhaha/goose-linux/blob/273df6a36e2825b56a779662c2440322003c4df0/SQL_ABI.md#l37--remaining-full-server-imports) with this owner | Replace the earlier 14-function plan set with the current 17 bindings. First unresolved native import env.dd_db_checkpoint(i64) → i64. Confirm all five residual SQL signatures. |
+
+A changed failure or a linked executable requires reassessment. These controls give no runtime credit for full-server launch, addressing and copy lowering in the larger module, non-SQL host services or concurrent use of the serialized registry.
 
 ### DD reference harness
 

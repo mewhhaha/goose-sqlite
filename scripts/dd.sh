@@ -9,7 +9,7 @@ archive=abc1b96ae7ce0fb84e089784c224b0df8a245bd7c0c85ed899104c989a560f67
 pin "https://codeload.github.com/mewhhaha/dd/tar.gz/$rev" "$archive"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-tar -xzf "toolchain/$archive" --strip-components=1 -C "$stage" "dd-$rev/src"
+tar -xzf "toolchain/$archive" --strip-components=1 -C "$stage" "dd-$rev/src" "dd-$rev/scripts/prepare-scriptw.py"
 src="$stage/src"
 # The same slice argument has different Wasm lowering by memory model.
 # The returned handle owns database state. Require the pinned link blocker
@@ -48,6 +48,12 @@ cp -R sqlite sqlite.goose vendor/goose-linux/src/linux "$src/dd_crypto.goose" te
 (cd vendor/goose-linux && sha256sum -c SHA256SUMS)
 (cd vendor/dd-abi && sha256sum -c SHA256SUMS)
 /usr/bin/python3 -B scripts/dd_link.py "$src" "${1:--O2}"
+scriptw=cb962733e4f40def15579b6a2e6d3d95ac45300f
+digest=836c4efae609a4bff5a58fbf4290801073ee5f4162d8fee6ea07c93d68f19892
+pin "https://codeload.github.com/mewhhaha/scriptw/tar.gz/$scriptw" "$digest"
+compiler="$PWD/toolchain/$digest"
+(cd "$stage" && /usr/bin/python3 -B scripts/prepare-scriptw.py "$compiler" "$scriptw")
+GOOSEW_DAEMON=0 /usr/bin/python3 -B scripts/dd_server.py "$stage/out/scriptw-$scriptw" "$goosew" "${1:--O2}"
 BUILD_OUT="$PWD/toolchain/linux" GOOSE_OPT="${1:--O2}" /usr/bin/python3 vendor/goose-linux/build.py "$kv/state_candidate.goose"
 cp toolchain/linux/state_candidate.elf out/state-candidate
 
