@@ -222,6 +222,14 @@ Run `./scripts/dd-launch.sh /path/to/goose-linux` with a private checkout contai
 
 A changed failure or a linked executable requires reassessment. These controls give no runtime credit for full-server launch, non-SQL host services or concurrent use of the serialized registry.
 
+### Registered native DD storage
+
+After the regular direct build, run `./scripts/dd-registered.sh /path/to/goose-linux --check-blocker` separately in a private checkout. [The selector](scripts/dd_registered.py) supplies the local SQLite worktree to [Linux L49](https://github.com/mewhhaha/goose-linux/tree/5e710baf615d9a952e5b0ee79dc5b69b424b8e49). Only the temporary archive is edited. Preserve the audited memory64 binder, stock SQLite source check, native compiler trace and ELF checks. Require both profiles. Without the diagnostic flag the command fails if the full DD server cannot link. Default CI has no Linux checkout and cannot award private integration coverage.
+
+Require 32 real Scriptw replies on two native lanes with a shared core and clean reset. The immutable generation rejects a late module. Check a real KV suspension, expiry, cancellation reply and lane reuse after an independent stock commit. A DB opened after fork must be observed only by the parent. Validate the typed SQL result, strict observer transition, stale observer refusal, child joins, TRUNCATE and stock integrity. The core receives neither an observer nor a database handle.
+
+This registered driver binds guest reset. The older dd-launch negative control above deliberately omits that registration. The newer direct server build still produces no server executable. Require the [precise 14 unresolved signatures](https://github.com/mewhhaha/goose-linux/blob/5e710baf615d9a952e5b0ee79dc5b69b424b8e49/integration/full_dd_native.py) for six HTTP operations, five cryptographic operations and three encoder operations. The separate probe ELF exercises a selected caller. Passing its tests gives no credit for unverified worker queues, arbitrary JS modules or full server cutover.
+
 ### Stock DD loopback restart
 
 Run `./scripts/dd-restart.sh /path/to/goose-linux /path/to/stock/dd_server` on Debian 13 x64 after the direct build. Use the same Linux checkout as the launch diagnostic. The [L26 stock build](https://github.com/mewhhaha/goose-linux/blob/5a66fd24474949f6e892d2d2bd07352cfe92c3c8/SPEC.md#l26--stock-dd-deployment-and-rollback-into-the-direct-restart-path) must match SHA256 `38ab9ebcaff9c8696d4026b0a59167ed4518f2dcd498faa689808e5cb3a86179`. Only the independent stock server uses its native dependencies. [The restart test](tests/dd_restart.py) uses temporary data, a fresh private token and Linux's stock loopback fixture. Both direct profiles must pass.
