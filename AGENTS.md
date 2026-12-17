@@ -10,3 +10,12 @@ This is a greenfield project. Re-architect freely, break internal APIs and remov
 Ship only pure Goose. Compile through goosew --target wasm-direct then wtime-aot --backend x64. No C backend fallback. Keep stock SQLite an independent test oracle. Use disposable fixtures only. Keep this repo private and do not deploy or change DD defaults.
 
 After every coherent increment (including a specification, harness or reproducible blocker), commit and push early to main in the private mewhhaha/goose-sqlite repository. Verify the remote SHA. Never force-push, overwrite others' work, publish private fixtures or secrets, or push to consumer or toolchain repositories. If blocked, preserve the commit locally and promptly report the exact blocker.
+
+## Runtime target
+
+Beat stock SQLite on comparable storage operations and stock native DD
+on the corresponding requests. Use the [runtime matrix](RUNTIME.md)
+for performance work. Report each stock win and treat inconclusive
+results as no win. Preserve the unmodified workload, exact results,
+independent statement visibility, validation, locking, syncs and
+recovery. Keep losing experiments out of ordinary builds.
