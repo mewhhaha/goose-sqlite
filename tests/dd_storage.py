@@ -143,6 +143,55 @@ class TestStorage(unittest.TestCase):
                         for pragma,n in (("user_version",73),("application_id",99),("schema_version",6)):
                             self.assertEqual(db.execute("PRAGMA "+pragma).fetchone(),(n,))
 
+    def test_memory_tail(self):
+        from wal_append import checksum, raw, STEP
+
+        # Use stock page images and remove the last commit word to model
+        # DD's write order, where page one carries the commit separately.
+        source = shard(self.root,"x")
+        source.parent.mkdir()
+        with closing(sqlite3.connect(source)) as db:
+            db.executescript("PRAGMA journal_mode=WAL;"+"".join(SHARD))
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            base = raw(source)
+            db.executescript("""BEGIN;
+                UPDATE state_floor SET version=1;
+                INSERT INTO memory_state VALUES ('w','b','e','i',x'01','bytes',0,1);
+                INSERT INTO memory_meta VALUES ('w','b','e',1,1);
+                INSERT INTO memory_commands VALUES ('w','b','e','once',x'02',1);
+                COMMIT;""")
+            log = bytearray(raw(source.with_suffix(".db-wal")))
+        self.assertEqual([int.from_bytes(log[i:i+4],"big") for i in range(32,len(log),STEP)],
+                         [2,5,6,7,8,9,10])
+        log[-STEP+4:-STEP+8] = bytes(4)
+        log = checksum(log)
+
+        def copy(name,tail):
+            data = self.folder(name)
+            path = shard(data,"x")
+            path.parent.mkdir()
+            path.write_bytes(base)
+            path.with_suffix(".db-wal").write_bytes(tail)
+            return data,path
+
+        for size in (32+STEP+4,32+2*STEP,32+4*STEP+21,len(log)-1,len(log)):
+            with self.subTest(size=size):
+                data,path = copy(str(size),log[:size])
+                self.assertEqual(list(map(int,run(data,"put","x").split())),[index("x"),0,1])
+                rows = verify(path,SHARD)
+                for table in ("memory_state","memory_meta","memory_commands"):
+                    self.assertEqual(rows[table],[])
+        for fault in ("checksum","mixed"):
+            bad = bytearray(log)
+            if fault=="mixed":
+                bad[32+2*STEP+3] = 3
+                bad = checksum(bad)
+            else:
+                bad[-1] ^= 1
+            data,path = copy(fault,bad)
+            run(data,"init","x",rc=4)
+            self.assertEqual(path.with_suffix(".db-wal").read_bytes(),bad)
+
     def test_maxima(self):
         path = shard(self.root,"x")
         path.parent.mkdir()

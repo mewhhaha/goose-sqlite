@@ -260,6 +260,7 @@ fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: s
     let budget = if target == sqlite::Target.Cache { sqlite::CACHE_DIRTY } else { sqlite::WINDOW_DIRTY };
     if count < 1 || count > sqlite::MAX_PAGER_PAGES || (window && count > budget) { return false; }
     var extent = pages;
+    var memory = false;
     for i in count {
         let pos = i*sqlite::FRAME_SIZE;
         let frame = tail[pos..min(pos+sqlite::FRAME_SIZE,tail.len)];
@@ -274,12 +275,16 @@ fn unfinished_cells(tail: const u8[:], salts: const u8[:], pages: i64, target: s
         if !sqlite::live_page(n) || n > limit || n > sqlite::next_page(extent) { return false; }
         for j in i { if binary::u32be(tail,j*sqlite::FRAME_SIZE) == n { return false; } }
         if target == sqlite::Target.Control && n >= 6 && n <= 8 { return false; }
-        // Mutable transactions start on the KV floor or cache table.
-        // A Memory transaction may share the floor, but never grant
-        // recovery over frames for unrelated state tables.
+        // A shard append starts with the shared floor. A cold Memory
+        // append continues with state or metadata, then its related roots.
+        // Never mix KV and Memory pages or widen live reset authority.
         if target != sqlite::Target.Control && i == 0 && n != 2
             && !(window && target == sqlite::Target.Cache && n > 3) { return false; }
-        if target == sqlite::Target.Shard && n >= 5 && n <= 12 { return false; }
+        if target == sqlite::Target.Shard {
+            if i == 1 && !allow_commit && (n == 5 || n == 7) { memory = true; }
+            if memory && (n == 3 || n == 4) { return false; }
+            if !memory && n >= 5 && n <= 12 { return false; }
+        }
         extent = max(extent,n);
         // A live TRUNCATE may see a complete but unpublished commit.
         // Cold recovery must never discard a complete page-one frame.
