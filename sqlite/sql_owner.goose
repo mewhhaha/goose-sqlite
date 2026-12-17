@@ -51,6 +51,10 @@ struct Connection {
     reader: pager_linux::WalReader = pager_linux::WalReader {},
     db: i64 = 0,
     stmt: i64 = 0,
+    // A statement's plan is immutable until finish. Its projected width
+    // is checked for every column transfer, including NULLs.
+    width: i64 = 0,
+    projection: i64 = -1,
     plan: Plan = Plan.Invalid,
     step: Step = Step.Ready,
     value: i64 = 0,
@@ -157,7 +161,6 @@ fn open(request: const u8[:]) -> i64 {
         if i == pool.len {
             pool.push(Connection {});
             writes.push(Pending {});
-            results.push(Projection {});
         }
         if pool[i].db != 0 { continue; }
         let provision = target != sqlite::Target.None;
@@ -352,9 +355,13 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     }
     let token = issue();
     if token < 0 { return -1; }
+    let projection = loan_result(token);
+    if projection < 0 { return -1; }
     recent = i;
+    pool[i].projection = projection;
     pool[i].stmt = token;
     pool[i].plan = p;
+    pool[i].width = projection_width(p);
     pool[i].step = Step.Ready;
     return token;
 }
@@ -363,7 +370,7 @@ fn finish_on(db: i64, stmt: i64) -> bool {
     let i = owner(db);
     if i < 0 || stmt <= 0 || pool[i].stmt != stmt { return false; }
     if scoped_reads >= 0 && pool[i].step == Step.Error { read_failed = true; }
-    release_result(i);
+    release_result(pool[i]);
     pool[i].stmt = 0;
     if pool[i].active && (memory_statement(pool[i].plan) || pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert
         || pool[i].plan == Plan.History || pool[i].plan == Plan.Activate)
@@ -378,6 +385,7 @@ fn finish_on(db: i64, stmt: i64) -> bool {
         pool[i].params[j].number = 0;
     }
     pool[i].plan = Plan.Invalid;
+    pool[i].width = 0;
     pool[i].value = 0;
     pool[i].blob_len = 0;
     if !pool[i].active && !done_read(pool[i]) { return false; }
@@ -388,7 +396,7 @@ fn close(db: i64) {
     let i = owner(db);
     if i < 0 { return; }
     if scoped_reads >= 0 { read_failed = true; }
-    release_result(i);
+    release_result(pool[i]);
     pool[i].stmt = 0;
     forget_writer(db);
     pool[i].db = 0;
@@ -431,7 +439,9 @@ fn parameter_slot(stmt: i64, index: i64) -> i64 {
 }
 
 fn project_saved(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
-    if !start_projection(out) { return -1; }
+    out.offset = 0;
+    out.used = 0;
+    out.count = 0;
     for i in 4 { if c.params[i].tag != 3 { return -1; } }
     let key = sqlite::Key { c.params[0].text[..c.params[0].length],
         c.params[1].text[..c.params[1].length], c.params[2].text[..c.params[2].length] };
@@ -637,7 +647,7 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
     }
     if !cache && (c.plan == Plan.KvList || c.plan == Plan.KvTuple || c.plan == Plan.MemoryVersion
         || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Prefix || c.plan == Plan.Snapshot || c.plan == Plan.Items) {
-        return indexed_read(c,w,results[c.slot]);
+        return indexed_read(c,w,results[c.projection]);
     }
     if c.plan != (if cache { Plan.CacheRead } else { Plan.KvValue }) { return -1; }
     let arity = if cache { 2 } else { 3 };
@@ -650,7 +660,7 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
     var loc = pager_linux::Location {};
     let hit = pager_linux::locate(w,bound_key(c,cache),loc,row);
     if hit != 1 { return hit; }
-    if cache { return cache_columns(results[c.slot],row); }
+    if cache { return cache_columns(results[c.projection],row); }
     if row.values[5].integer != 0 { return 0; }
     let blob = sqlite::bytes(row,row.values[3]);
     c.blob_len = blob.len;
@@ -726,13 +736,13 @@ fn read(c: Connection&) -> i64 {
     }
     if c.plan == Plan.Saved {
         if !sqlite::shard_layout(db) { return -1; }
-        return project_saved(c,db,results[c.slot]);
+        return project_saved(c,db,results[c.projection]);
     }
     if sqlite::control_layout(db) {
         if c.plan == Plan.Wal { return 1; }
         if c.plan == Plan.CheckCatalog { return 0; }
         if projection_width(c.plan) == 0 { return -1; }
-        return project_control(c,db,results[c.slot]);
+        return project_control(c,db,results[c.projection]);
     }
     if c.plan == Plan.CheckCatalog || projection_width(c.plan) != 0 { return -1; }
     if !sqlite::shard_layout(db) { return -1; }
@@ -751,10 +761,10 @@ fn read(c: Connection&) -> i64 {
 
 fn advance(c: Connection&) -> i64 {
     if c.step == Step.Row {
-        let width = projection_width(c.plan);
+        let width = c.width;
         if width != 0 {
-            results[c.slot].offset += width;
-            if results[c.slot].offset < results[c.slot].count { return 1; }
+            results[c.projection].offset += width;
+            if results[c.projection].offset < results[c.projection].count { return 1; }
         }
         c.value = 0;
         c.blob_len = 0;
@@ -805,7 +815,7 @@ fn advance(c: Connection&) -> i64 {
 fn row(stmt: i64, col: i64) -> i64 {
     let i = borrower(stmt);
     if i < 0 || pool[i].step != Step.Row { return -1; }
-    let width = projection_width(pool[i].plan);
+    let width = pool[i].width;
     if width != 0 { return if col >= 0 && col < width { i } else { -1 }; }
     if col != 0 && (col != 1 || (pool[i].plan != Plan.Point && pool[i].plan != Plan.Get)) { return -1; }
     return i;
@@ -887,7 +897,9 @@ fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
 }
 
 fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i64 {
-    if !start_projection(out) { return -1; }
+    out.offset = 0;
+    out.used = 0;
+    out.count = 0;
     c.blob_len = -1;
     c.value = 0;
     for i in 3 {
@@ -927,11 +939,14 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
     }
     key.arity = 4;
     if c.plan == Plan.Items || c.plan == Plan.Snapshot {
-        if !add_field(out,Field {}) || !add_field(out,Field { tag: 1, number: c.value, .. }) { return -1; }
+        out.fields[0] = Field {};
+        out.fields[1] = Field { tag: 1, number: c.value, .. };
         if c.plan == Plan.Snapshot {
-            if !add_field(out,Field {}) { return -1; }
+            out.fields[2] = Field {};
+            out.count = 3;
             return range_rows(w,out,key,false,MAX_SNAPSHOT_ITEMS+1,c.plan);
         }
+        out.count = 2;
         return range_rows(w,out,key,false,5,c.plan);
     }
     if c.params[3].length < 0 || c.params[3].tag == 4 { return if c.plan == Plan.Get { 0 } else { 1 }; }

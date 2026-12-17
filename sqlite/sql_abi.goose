@@ -152,7 +152,7 @@ export fn owned_sql_columns(stmt: i64) -> i64 {
     let i = borrower(stmt);
     if i < 0 { return -1; }
     let p = pool[i].plan;
-    if projection_width(p) != 0 { return projection_width(p); }
+    if pool[i].width != 0 { return pool[i].width; }
     if p == Plan.Point || p == Plan.Get { return 2; }
     return if maximum(p) || p == Plan.Increment || p == Plan.Floor || p == Plan.KvValue || p == Plan.MemoryVersion || p == Plan.Wal || p == Plan.Full || p == Plan.Foreign { 1 } else { 0 };
 }
@@ -166,8 +166,9 @@ export fn owned_sql_next(stmt: i64) -> i64 {
 export fn owned_sql_type(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
-    if projection_width(pool[i].plan) != 0 {
-        let field = result_fields[results[i].first+results[i].offset+col];
+    if pool[i].width != 0 {
+        let slot = pool[i].projection;
+        let field = results[slot].fields[results[slot].offset+col];
         return field.tag;
     }
     if col == 1 { return if pool[i].blob_len < 0 { 0 } else { 4 }; }
@@ -178,8 +179,9 @@ export fn owned_sql_type(stmt: i64, col: i64) -> i64 {
 export fn owned_sql_number(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
-    if projection_width(pool[i].plan) != 0 {
-        let field = result_fields[results[i].first+results[i].offset+col];
+    if pool[i].width != 0 {
+        let slot = pool[i].projection;
+        let field = results[slot].fields[results[slot].offset+col];
         return if field.tag == 1 { field.number } else { -1 };
     }
     if col == 1 || pool[i].plan == Plan.KvValue || pool[i].plan == Plan.Get { return -1; }
@@ -189,8 +191,9 @@ export fn owned_sql_number(stmt: i64, col: i64) -> i64 {
 export fn owned_sql_size(stmt: i64, col: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
-    if projection_width(pool[i].plan) != 0 {
-        let field = result_fields[results[i].first+results[i].offset+col];
+    if pool[i].width != 0 {
+        let slot = pool[i].projection;
+        let field = results[slot].fields[results[slot].offset+col];
         return field.length;
     }
     if col == 1 || pool[i].plan == Plan.KvValue { return pool[i].blob_len; }
@@ -202,10 +205,11 @@ export fn owned_sql_size(stmt: i64, col: i64) -> i64 {
 export fn owned_sql_copy(stmt: i64, col: i64, ptr: i64, n: i64) -> i64 {
     let i = row(stmt,col);
     if i < 0 { return -1; }
-    if projection_width(pool[i].plan) != 0 {
-        let field = result_fields[results[i].first+results[i].offset+col];
+    if pool[i].width != 0 {
+        let slot = pool[i].projection;
+        let field = results[slot].fields[results[slot].offset+col];
         if n < 0 || n != field.length { return -1; }
-        if n > 0 { copy_out(ptr,field_data(results[i],field)); }
+        if n > 0 { copy_out(ptr,field_data(results[slot],field)); }
         return 0;
     }
     if col == 1 || pool[i].plan == Plan.KvValue {

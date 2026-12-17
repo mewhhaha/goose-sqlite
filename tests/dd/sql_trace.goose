@@ -126,11 +126,20 @@ fn capacity(path: const u8[:]) {
     for i in ids.len {
         let id = sql_open(path);
         if id <= 0 { abort("early limit"); }
-        assert(ddsql::pool.len == i+1 && ddsql::writes.len == i+1 && ddsql::results.len == i+1);
+        assert(ddsql::pool.len == i+1 && ddsql::writes.len == i+1 && ddsql::results.len == 0);
         ids[i] = id;
     }
     if sql_open(path) != -1 { abort("missing limit"); }
-    for i in ids.len { dd_db_close(ids[i]); }
+    var holds: i64[34] = [0;34];
+    for i in ids.len {
+        holds[i] = sql_prepare(ids[i],FLOOR);
+        assert(holds[i] > 0 && ddsql::results.len == i+1 && ddsql::results[i].ticket == holds[i]);
+    }
+    for i in ids.len {
+        assert(sql_next(holds[i]) == 1 && sql_number(holds[i],0) == 4);
+        dd_db_close(ids[i]);
+        assert(ddsql::results[i].ticket == 0);
+    }
     for i in 128 {
         let id = dd_db_open(path);
         if id <= 0 || read_floor(id) < 0 { abort("reuse"); }

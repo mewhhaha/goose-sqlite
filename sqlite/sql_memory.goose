@@ -158,7 +158,7 @@ fn stage_memory(c: Connection&, tx: Pending&, child: sqlite::ChangeSet&) -> i64 
         if tx.raw.step != CommandStep.Start { return -1; }
         if c.plan == Plan.Saved {
             if c.params[3].length <= 0 { return -1; }
-            let found = project_saved(c,child.db,results[c.slot]);
+            let found = project_saved(c,child.db,results[c.projection]);
             if found == 1 { tx.raw.step = CommandStep.Replay; }
             return found;
         }

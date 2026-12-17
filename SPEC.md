@@ -1390,12 +1390,14 @@ includes merge and lookup. These diagnostics have no elapsed-time cutoff.
 
 For every independently acquired mark, validate all committed frames in order. The DD query validator uses a private 4 KiB little-endian word buffer for full native-order pages, including short WALs and pread fallback after mapping failure. A checked memory64 copy from the filled frame precedes the checksum. No pointers into the file mapping reach the decoder. Compare the rolling checksum after **each** frame, including obsolete pages. The byte path covers opposite byte order, shorter inputs and the general pager outside the DD query validator. Zero blocks still advance both checksum words. Within one append-only private index region, consecutive versions of the same page can resume probing after the last occupied slot. A new region or a different page restarts at the standard hash.
 
-Allocate field descriptors only for materialized results, using offsets into
-a serialized executor arena. Keep each statement’s field limit, including
-failed partial projections, independent of every other statement. Repair
-offsets on out-of-order release and drop all descriptors on finish or close.
-The live logical maximum remains 34 × 3075 fields. Check middle close,
-first finish and remaining column reads in `dd-cache.test_overlap`.
+Loan one result block per simultaneous prepared statement on a serialized
+executor. Retain its index across pool growth and check the unique statement
+ticket on release. Finish or close drops the loan, including partial results.
+Keep offsets into the separate result-byte arena and repair them on
+out-of-order release. The maximum remains 34 × 3075 fields.
+`dd-sql.test_capacity` prepares 34 simultaneous statements and checks
+their ownership. `dd-cache.test_overlap` closes the middle statement,
+reuses its block, submits a stale finish and verifies the other live columns.
 `dd-sql.test_frames` covers every two-byte varint, truncated continuation
 and the transition to longer encodings. All revision columns and page
 offsets remain checked under the same mark.
