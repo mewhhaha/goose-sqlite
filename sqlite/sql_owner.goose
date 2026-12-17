@@ -20,7 +20,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, ListAll, ListWorker, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -229,6 +229,8 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "SELECT a.worker_name, d.deployment_id, d.source, d.config_json, d.assets_json, d.server_modules_json, d.asset_headers, d.temporary, d.expires_at_ms FROM active_deployments a LEFT JOIN deployments d ON a.deployment_id = d.deployment_id AND a.worker_name = d.worker_name" { return Plan.Restore; }
     if sql == "DELETE FROM active_deployments WHERE worker_name = ?" { return Plan.Undeploy; }
     if sql == "DELETE FROM active_deployments WHERE EXISTS (SELECT 1 FROM deployments d WHERE d.deployment_id = active_deployments.deployment_id AND d.worker_name = active_deployments.worker_name AND d.temporary = 1 AND d.expires_at_ms <= ?)" { return Plan.Expire; }
+    if sql == "SELECT d.worker_name, d.deployment_id, d.created_at_ms, CASE WHEN a.deployment_id = d.deployment_id THEN 1 ELSE 0 END, d.temporary, d.expires_at_ms FROM deployments d LEFT JOIN active_deployments a ON a.worker_name = d.worker_name WHERE d.worker_name = ? ORDER BY d.created_at_ms DESC" { return Plan.ListWorker; }
+    if sql == "SELECT d.worker_name, d.deployment_id, d.created_at_ms, CASE WHEN a.deployment_id = d.deployment_id THEN 1 ELSE 0 END, d.temporary, d.expires_at_ms FROM deployments d LEFT JOIN active_deployments a ON a.worker_name = d.worker_name ORDER BY d.created_at_ms DESC" { return Plan.ListAll; }
     return Plan.Invalid;
 }
 
@@ -376,7 +378,7 @@ fn parameters(p: Plan) -> i64 {
     if p == Plan.History { return 10; }
     if p == Plan.Undeploy || p == Plan.Expire { return 1; }
     if p == Plan.Activate { return 3; }
-    if p == Plan.Detail || p == Plan.RollbackSource { return 1; }
+    if p == Plan.Detail || p == Plan.RollbackSource || p == Plan.ListWorker { return 1; }
     return if p == Plan.Items || p == Plan.Snapshot || p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
 }
 

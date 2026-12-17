@@ -15,7 +15,6 @@ GAPS = {
     "memory-transaction": {311,319,997,1006,1021,1034,1066,1367,1372,1376},
     "memory-prefix": {1196},
     "deploy-token": {522,553,570,584,591,599},
-    "deployment-list": {429,431},
 }
 
 

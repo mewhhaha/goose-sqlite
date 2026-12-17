@@ -98,6 +98,7 @@ fn projection_width(p: Plan) -> i64 {
     if p == Plan.Restore || p == Plan.RollbackSource { return 9; }
     if p == Plan.Match { return 1; }
     if p == Plan.Detail { return 11; }
+    if p == Plan.ListAll || p == Plan.ListWorker { return 6; }
     return 0;
 }
 
@@ -132,6 +133,17 @@ fn deployment_fields(out: Projection&, row: const sqlite::Row&, present: bool) -
     return true;
 }
 
+// Six fields per entry. Sort only small references and preserve rowid
+// scan order on equal timestamps, as in the pinned stock query plan.
+struct HistoryOrder { created: i64, offset: i64 }
+
+fn order_history(out: Projection&, entries: HistoryOrder[>..]&) {
+    sort(entries[..]) { a,b => a.created > b.created || (a.created == b.created && a.offset < b.offset) };
+    var fields: Field[>..] = [];
+    for entry in entries { fields.append(out.fields[entry.offset..entry.offset+6]); }
+    copy_from(out.fields[..out.count],fields[..]);
+}
+
 fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {
     out.used = 0;
     out.offset = 0;
@@ -139,7 +151,11 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
     let detail = c.plan == Plan.Detail || c.plan == Plan.Match || c.plan == Plan.RollbackSource;
     if c.plan == Plan.Match && c.params[1].tag != 3 { return -1; }
     if detail && c.params[0].tag != 3 { return -1; }
-    let root = if detail { 2 } else { 4 };
+    let listing = c.plan == Plan.ListWorker || c.plan == Plan.ListAll;
+    if c.plan == Plan.ListWorker && c.params[0].tag != 3 { return -1; }
+    if !listing && !detail && c.plan != Plan.Restore { return -1; }
+    var order: HistoryOrder[>..] = [];
+    let root = if detail || listing { 2 } else { 4 };
     var cur = sqlite::Cursor { db: db, .. };
     var row = sqlite::Row {};
     var other = sqlite::Row {};
@@ -147,9 +163,13 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
     loop {
         let more,err = sqlite::next(cur,row);
         if err.len != 0 { return -1; }
-        if !more { return if out.count > 0 { 1 } else { 0 }; }
+        if !more {
+            if order.len > 1 { order_history(out,order); }
+            return if out.count > 0 { 1 } else { 0 };
+        }
         if !sqlite::control_record(root,row.values[..]) { return -1; }
         if detail && sqlite::bytes(row,row.values[0]) != c.params[0].text[..c.params[0].length] { continue; }
+        if c.plan == Plan.ListWorker && sqlite::bytes(row,row.values[1]) != c.params[0].text[..c.params[0].length] { continue; }
         if projection_width(c.plan) > 2048-out.count { return -1; }
         if c.plan == Plan.Match {
             if sqlite::bytes(row,row.values[1]) == c.params[1].text[..c.params[1].length]
@@ -160,13 +180,16 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
             if !project(out,row,1) || !deployment_fields(out,row,true) { return -1; }
             continue;
         }
-        let hit = sqlite::deployment_join(db,row,other,detail);
+        let hit = sqlite::deployment_join(db,row,other,detail || listing);
         if hit < 0 { return -1; }
-        if detail {
+        if detail || listing {
+            if listing { order.push(HistoryOrder { row.values[7].integer, out.count }); }
             for col in [1,0,7] { if !project(out,row,col) { return -1; } }
             out.fields[out.count] = Field { tag: 1, number: hit, .. };
             out.count += 1;
-            for col in [8,9,2,3,4,5,6] { if !project(out,row,col) { return -1; } }
+            for col in [8,9] { if !project(out,row,col) { return -1; } }
+            if listing { continue; }
+            for col in [2,3,4,5,6] { if !project(out,row,col) { return -1; } }
         } else {
             if !project(out,row,0) || !deployment_fields(out,other,hit == 1) { return -1; }
         }

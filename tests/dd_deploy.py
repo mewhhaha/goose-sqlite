@@ -273,6 +273,59 @@ class TestDeployment(unittest.TestCase):
         self.assertEqual(self.invoke("rollback","one"),b"1\n")
         self.assertEqual(len(self.check()["deployments"]),2)
 
+    def test_listing(self):
+        queries = json.loads((ROOT/"out/dd-operations.json").read_text())
+        def compare(worker):
+            line = 429 if worker else 431
+            sql, = [r["sql"] for r in queries if f"dd_storage.goose:{line}" in r["sites"]]
+            rows = self.db.execute(sql,(worker,) if worker else ()).fetchall()
+            expected = [dict(worker=w,deployment_id=k,created_at_ms=t,active=bool(a),
+                             temporary=bool(tmp),expires_at_ms=e) for w,k,t,a,tmp,e in rows]
+            response = json.loads(self.invoke("list","",worker))
+            self.assertEqual(response,dict(ok=True,deployments=expected))
+            for item in response["deployments"]:
+                self.assertIs(type(item["active"]),bool)
+                self.assertIs(type(item["temporary"]),bool)
+        compare("")
+        for i,worker in enumerate(["a","b","a","é",'b"']):
+            # Insert the full timestamp up front. Rewriting overflow
+            # sources can leave a control freelist, outside this layout.
+            self.db.execute("INSERT INTO deployments VALUES (?,?,?,'{}','[]','[]',NULL,?,?,?)",
+                (str(i),worker,"s"*5610,2**53+1-i%2,i%2,100 if i%2 else None))
+            self.db.execute("INSERT INTO active_deployments VALUES (?,?,0) ON CONFLICT(worker_name) "
+                            "DO UPDATE SET deployment_id=excluded.deployment_id",(worker,str(i)))
+        self.db.execute("UPDATE active_deployments SET deployment_id='3' WHERE worker_name='b'")
+        before = raw(self.wal)
+        for worker in ("","a","b","A","é",'b"'):
+            compare(worker)
+        self.assertEqual(raw(self.wal),before)
+        self.assertEqual(self.invoke("undeploy","","a"),b"1\n")
+        compare("a")
+        self.assertEqual(self.invoke("rollback","0","a"),b"1\n")
+        self.assertEqual(self.invoke("checkpoint"),b"0\n")
+        compare("")
+        self.db.execute("UPDATE deployments SET source='' WHERE deployment_id='0'")
+        self.assertGreater(self.db.execute("PRAGMA freelist_count").fetchone()[0],0)
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        before = raw(self.wal)
+        self.invoke("list","","",rc=3)
+        self.invoke("undeploy","","a",rc=3)
+        self.assertEqual(raw(self.wal),before)
+
+    def test_list_limit(self):
+        # Six columns per summary. Refuse the entire over-limit result,
+        # but a selective WHERE must still succeed on the same snapshot.
+        insert = "INSERT INTO deployments VALUES (?,?,'','{}','[]','[]',NULL,?,0,NULL)"
+        self.db.execute("BEGIN")
+        self.db.executemany(insert,((str(i),"w",341-i) for i in range(341)))
+        self.db.commit()
+        self.assertEqual(len(json.loads(self.invoke("list","",""))["deployments"]),341)
+        self.db.execute(insert,("z","other",100))
+        self.assertEqual(self.invoke("list","","",rc=7),b"")
+        rows = json.loads(self.invoke("list","","other"))["deployments"]
+        self.assertEqual([r["deployment_id"] for r in rows],["z"])
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+
     def test_withdraw(self):
         # Include a current replacement for an older expired deployment,
         # a mismatched worker, NULL, permanent and exact-cutoff entries.

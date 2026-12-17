@@ -55,6 +55,7 @@ def stage_observer(src, app):
         definition(storage,"fn ctrl_rollback("),
         definition(storage,"fn now_unix_ms("),
         definition(storage,"fn ctrl_save_deployment("),
+        definition(storage,"fn ctrl_list_deployments_json("),
         definition(storage,"fn ctrl_get_deployment_json("),
         definition(storage,"fn ctrl_load_active_deployments("),
         definition(storage,"fn state_mem_load_snapshot_json("),

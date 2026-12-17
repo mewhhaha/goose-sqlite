@@ -16,10 +16,10 @@ coverage of the pinned spellings, not runtime frequency or arbitrary SQL.
 | Cache | Get, upsert and key delete | dd-cache. The original expiry lookup and delete can race refresh. Conditional expiry is opt-in. |
 | Memory reads | Version, snapshot, initial items, point, exact item and command receipt | dd-ranges, dd-observer. Prefix continuation at dd_storage:1196 missing. |
 | Memory writes | Typed grouped adapter for bounded state, meta, commands and outbox | Staged dispatcher and ordinary registered server. Raw SQL lacks both floor updates, five mutation statements and three savepoint statements. The adapter does not prove the original worker path. |
-| Deployment control | History and active publication, restore, detail, worker match, rollback lookup and reactivation, undeploy and expiry | dd-deploy. Both list queries missing. |
+| Deployment control | History and active publication, restore, detail, worker match, rollback lookup and reactivation, undeploy, expiry and both history lists | dd-deploy. At most 341 projected summaries. No control freelist. |
 | Deploy tokens | No token SQL | All six shapes missing, including lookup and conditional use increment. Private admin authentication does not exercise token SQL. |
 
-43 recognized shapes, 19 missing. On SQLite provider 432f802 the ordinary
+45 recognized shapes, 17 missing. On SQLite provider 432f802 the ordinary
 registered server returned 503 for authenticated deployment listing and
 undeploy on a stock-created control database. The active pointer remained
 on disk. Restoring an already expired temporary deployment entered DD's

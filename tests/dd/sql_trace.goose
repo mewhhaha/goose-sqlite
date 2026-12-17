@@ -147,6 +147,10 @@ fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u
         var out: u8[>..] = [];
         if ctrl_get_deployment_json(g_storage,id,out) < 0 { abort("detail"); }
         write_stdout(out[..]);
+    } else if op == "list" {
+        var out: u8[>..] = [];
+        if !ctrl_list_deployments_json(g_storage,name,out) { exit(7); return; }
+        write_stdout(out[..]);
     } else if op == "lookup" {
         var params = SqlParams {};
         var rows = SqlResult {};
