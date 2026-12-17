@@ -1,5 +1,7 @@
 # Runtime matrix at 21bf9ab
 
+Historical DD `ca6dff2` fixture. See [the integrated DD baseline](DD_INTEGRATED.md) for current startup and single-write measurements.
+
 See the [later isolated write comparison](WRITE_RUNTIME.md) for the
 ordinary writer change. The HTTP and rejected decoder results below
 belong to the original pins.

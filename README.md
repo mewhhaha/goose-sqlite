@@ -10,7 +10,20 @@ See [SPEC.md](SPEC.md) for the compatibility matrix and the pinned verification 
 
 A separate [opt-in memory64 DD owner](SPEC.md#opt-in-dd-memory64-owner) runs DD’s open pragmas, prepared version floor and Memory metadata lookup on disposable WAL shards. Its [bound KV write gate](SPEC.md#bound-dd-kv-writes) exercises the synchronous DD worker branch through stock-compatible WAL commit and rollback. The [persistent DD observer](SPEC.md#dd-observer-and-invalidation) invalidates Scriptw’s KV cache after local or external commits and suppresses hits during pending writes. The serialized executor covers all 22 host imports. Memory point pins and ordered wakeups run on one executor. An opt-in [reader-aware TRUNCATE](SPEC.md#dd-owner-checkpoint) uses the existing pager. Opt-in [first open](SPEC.md#dd-control-provisioning) creates the control catalog or finishes an exact stock schema prefix. The [storage gate](SPEC.md#dd-cache-and-shard-provisioning) runs DD’s initializer, provisions cache and opens all 32 shards lazily under one disposable data root. The [cache gate](SPEC.md#prepared-dd-cache-operations) runs DD’s cache lookup, expiry, put and delete on a bounded WAL cache. An expired lookup can delete a racing refresh under the pinned DD caller. The [control transaction](SPEC.md#dd-control-publication-and-restart) atomically publishes deployment history and active pointers in a DD control WAL with eight fixed roots and up to 128 total pages. The [stock DD restart gate](SPEC.md#stock-dd-loopback-restart) checks HTTP KV routing, cache rebuild and public responses across deployment and rollback. The same command activates committed frames in Linux’s isolated native DD event loop and checks guest reset and request isolation. The [registered Linux guest probe](SPEC.md#registered-native-dd-storage) exercises native reset and suspended KV reads. [Native KV write tests](SPEC.md#suspended-native-kv-writes) cover generation turnover, cancellation, teardown and lost acknowledgements on one serialized shard. The [four-worker dispatcher](SPEC.md#four-worker-sql-dispatcher) exercises ordered writes, Memory point cancellation, automatic worker-loss detection and [snapshot reconciliation](SPEC.md#reconciliation-on-restart) in disposable shards. The [grouped Memory gate](SPEC.md#grouped-memory-writes-on-native-workers) compares staged DD callbacks, command replay and atomic outbox rows with stock SQLite across worker loss. The [compiled Memory gate](SPEC.md#compiled-scriptw-memory-callbacks) runs two actual Scriptw atomic updates through the shared worker queue and checks HTTP resets, worker loss and saved results on cold reopen. The [L59 composed gate](SPEC.md#admitted-persistent-dd-executable) binds all providers and tests authenticated warm deployment and rollback, public KV and Memory requests, external stock writes, restart and signed callback admission in the same native executable. The [oversized deployment differential](SPEC.md#oversized-deployment-differential) checks the 5610-byte JS fixture, pinned stock readers, 17 interrupted publication and checkpoint schedules per profile, rollback and stock DD takeover. Deployment sources are capped at 12288 UTF-8 bytes with a 16384-byte encoded history limit. History growth is append-only. L55 remains a separate negative control. See [Linux handoff v1](LINUX_ABI.md). Production restart supervision, general WAL reset and full transactional SQL remain blocked.
 
-## Runtime versus stock
+## Integrated DD runtime
+
+[DD at `2ee9304`](DD_INTEGRATED.md) initializes a native shard in one
+durable transaction. In release, launch through the first KV reply
+took 383 ms at the native median and 632 ms on DD's standalone
+manifest. The request alone after readiness took 11.66 and 24.16 ms.
+A separate `cc7f68f` SQLite build improved later single writes
+from 3.33 to 2.20 ms. Native still led at 0.71 ms.
+
+[Replay the matched profiles](benchmarks/dd-2ee9304/README.md).
+The older comparisons below use a different DD build and schema
+startup sequence. They cannot establish current DD performance.
+
+## Historical DD results at ca6dff2
 
 The [runtime target](RUNTIME.md) is to beat stock SQLite on matched
 storage operations and stock native DD on real requests. The
@@ -27,9 +40,9 @@ single-write tails and TRUNCATE did not improve consistently.
 These storage timings include a durable commit and a separate
 revision read through the reply. HTTP timings are measured separately.
 
-## DD read measurements
+### Earlier DD read measurements
 
-**Stock DD still wins cold.** [Direct shard schema checks](SHARD_STARTUP.md)
+**Stock DD won cold in this comparison.** [Direct shard schema checks](SHARD_STARTUP.md)
 at `b1a7b82` cut release median startup schema work from 9.29 to
 4.71 ms on 32 closed stock shards. With no retained WAL the first
 HTTP list improved from 88.27 to **75.78 ms** against stock's
@@ -48,7 +61,7 @@ and did not improve latency consistently across both profiles.
 
 The [mapped WAL lookup](MAPPED_LOOKUP.md) at `a3d5210` reduced
 private lookup work from 3.12 to 1.86 ms on the first 33-frame list.
-**Stock DD still wins cold.** Release first p50 / p95 was
+**Stock DD won cold in this comparison.** Release first p50 / p95 was
 67.86 / 78.53 ms versus stock's 43.63 / 123.98 ms in 12 starts.
 Warm p50 / p95 was **6.85 / 9.42 ms** versus 8.93 / 10.94 ms.
 The fast build lost ground to the previous Goose build at 33 frames.

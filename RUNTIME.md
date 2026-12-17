@@ -1,5 +1,18 @@
 # Runtime acceptance
 
+Use the [integrated DD comparison](DD_INTEGRATED.md) for standalone
+and native service startup and one-at-a-time KV writes. Keep DD's
+manifest primary. Qualify an alternate provider in both profiles
+before presenting its timings. Compare identical transactions,
+acknowledgments, sync settings, row versions and reopened files.
+Score wall time against native and the manifest using the
+[two-block rule](#decision-rule). Keep CPU diagnostics separate.
+The older `ca6dff2` matrix below is historical. Its stock DD cold
+results expire at the change to transactional shard initialization.
+No integrated list, point or snapshot win is inferred.
+
+## Historical targets
+
 The long-term goal is to beat both references on the operations they
 actually provide. No aggregate score can hide a losing case. The
 [revision decoding experiment](RUNTIME_RESULTS.md) stayed outside

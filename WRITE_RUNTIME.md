@@ -1,5 +1,7 @@
 # DD KV commit cost at 89e67aa
 
+Historical DD `ca6dff2` fixture. See [the integrated DD baseline](DD_INTEGRATED.md) for current startup and single-write measurements.
+
 The release **isolated** write fell from **3.756 to 2.093 ms** at p50
 and from **4.312 to 2.421 ms** at p95. The repeat fell from 3.854 to
 1.995 ms at p50. Both builds also improved repeated single commits
