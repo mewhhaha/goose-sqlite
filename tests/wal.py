@@ -2,7 +2,6 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
-import struct
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -105,28 +104,30 @@ class TestWal(unittest.TestCase):
         view(self, base[:18]+b"\x01\x01"+base[20:], log, b"expected immutable")
 
     def test_opposite_endian(self):
-        # Encode the alternative checksum order independently. Require stock
-        # SQLite itself to admit this transformed log before comparing Goose.
-        self.fixture()
-        base = self.path.read_bytes()
-        log = bytearray(self.log.read_bytes())
-        log[3] ^= 1
-        order = ">" if log[3] == 0x83 else "<"
-        a = b = 0
-
-        def checksum(data, at):
-            nonlocal a,b
-            for x,y in struct.iter_unpack(order+"II", data):
-                a = (a+x+b) & 0xffffffff
-                b = (b+y+a) & 0xffffffff
-            struct.pack_into(">II",log,at,a,b)
-
-        checksum(log[:24],24)
-        for pos in range(32,len(log),4120):
-            checksum(log[pos:pos+8]+log[pos+24:pos+4120],pos+16)
-        self.assertEqual(stock_view(self, base, log, "SELECT * FROM t"), [(b"3D",)])
-        snapshot, _, _, _ = view(self, base, log)
-        self.assertEqual(stock_view(self, snapshot, None, "SELECT * FROM t"), [(b"3D",)])
+        # Exercise both orders with a long checksum chain containing
+        # high words, frequent carries and different bytes in each lane.
+        from wal_append import checksum
+        db = self.fixture()
+        payload = (bytes(range(256))+b"\xff"*255+b"\x80")*2048
+        db.execute("UPDATE t SET v=?",(payload,))
+        base, native = self.path.read_bytes(), self.log.read_bytes()
+        self.assertEqual(checksum(native),native)
+        self.assertGreater(len(native),256*4120)
+        sql = "SELECT * FROM t"
+        for order in (0x82,0x83):
+            with self.subTest(order=order):
+                log = checksum(native[:3]+bytes([order])+native[4:])
+                self.assertEqual(stock_view(self,base,log,sql),[(payload,)])
+                snapshot,frames,commit,tail = view(self,base,log)
+                self.assertEqual((frames,commit,tail),((len(log)-32)//4120,frames,0))
+                self.assertEqual(stock_view(self,snapshot,None,sql),[(payload,)])
+                short = log[:-1]
+                prior = view(self,base,short)[0]
+                self.assertEqual(stock_view(self,base,short,sql),[(b"3D",)])
+                self.assertEqual(stock_view(self,prior,None,sql),[(b"3D",)])
+                bad = bytearray(log)
+                bad[-1] ^= 0x80
+                view(self,base,bad,b"frame checksum")
 
     def test_dd_spill(self):
         reference = dd_oracle.StockContract()

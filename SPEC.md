@@ -551,7 +551,12 @@ The [WAL harness](tests/wal.py) runs in both profiles via `tests/gate.py wal-cop
 
 - **prefixes** uses stock databases at 512, 4096 and 65536 bytes per page. Compare last-commit and torn-frame prefixes against independent SQLite recovery.
 - **reuse** forces a stock RESTART checkpoint and checks the new salt and exclusion of the previous generation.
-- **opposite_endian** recalculates the alternative checksum order independently and requires both stock SQLite and Goose to read it.
+- **opposite_endian** independently recomputes both checksum orders over a
+  1 MiB stock BLOB containing every byte value and repeated all-one words.
+  Compare the stock and Goose snapshots for a complete transaction and
+  a missing final byte. Reject a changed high bit in the final frame.
+  The shared checksum loop chooses byte positions once per input span
+  and carries both sums locally modulo 2^32, without host word casts.
 - **damage** rejects header and frame checksum failures, bad geometry and non-WAL inputs without output.
 - **dd_spill** compares a populated DD database with one uncheckpointed page set and additional uncommitted frames forced by a stock writer. Require the same committed bytes before and during the spill and exact rows from the schema and six tables plus integrity after stock reopen.
 

@@ -19,14 +19,25 @@ struct WalBoundary {
     tail: i64 = 0,
 }
 
+// SQLite §4.2 consumes pairs of 32-bit words. Choose the byte lanes once
+// per span, then carry both sums locally modulo 2^32. Decode bytes directly
+// so the result is independent of host alignment and byte order.
 fn accumulate(sum: WalSum&, data: const u8[:]) {
+    let lo = if sum.big { 3 } else { 0 };
+    let mid = if sum.big { 2 } else { 1 };
+    var a: i64 = sum.a;
+    var b: i64 = sum.b;
     for i in (data.len / 8) {
-        let off = i * 8;
-        let x: i64 = if sum.big { binary::u32be(data, off) } else { binary::u32le(data, off) };
-        let y: i64 = if sum.big { binary::u32be(data, off+4) } else { binary::u32le(data, off+4) };
-        sum.a = (x + sum.a + sum.b) as! u32;
-        sum.b = (y + sum.b + sum.a) as! u32;
+        let p = i * 8;
+        let x = data[p+lo] | (data[p+mid] as i64 << 8)
+            | (data[p+3-mid] as i64 << 16) | (data[p+3-lo] as i64 << 24);
+        let y = data[p+4+lo] | (data[p+4+mid] as i64 << 8)
+            | (data[p+7-mid] as i64 << 16) | (data[p+7-lo] as i64 << 24);
+        a = (x+a+b) & 0xffffffff;
+        b = (y+b+a) & 0xffffffff;
     }
+    sum.a = a as u32;
+    sum.b = b as u32;
 }
 
 fn matches_sum(sum: WalSum, data: const u8[:], offset: i64) -> bool {
