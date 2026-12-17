@@ -1,5 +1,6 @@
 """Physical I/O and stock SQLite oracles for bounded DD statements."""
 from pathlib import Path
+import select
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
@@ -202,3 +203,51 @@ class TestWindow(unittest.TestCase):
             run(self.root,"checkpoint","x")
             self.assertEqual(path.stat().st_size,129*4096)
             db.close()
+
+    def pinned_rss(self,key,expected):
+        # Read this process's own post-exec high water mark while the DD
+        # statement still holds the materialized row and reader slot.
+        with subprocess.Popen([*CMD,"disposable-storage","cache","pin","ns",key],cwd=self.root,
+                              env={},stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+            try:
+                self.assertTrue(select.select([p.stderr],[],[],5)[0])
+                self.assertEqual(p.stderr.readline(),b"ready\n")
+                status = Path(f"/proc/{p.pid}/status").read_text()
+                peak, = [int(s.split()[1]) for s in status.splitlines() if s.startswith("VmHWM:")]
+                self.assertEqual(p.communicate(b"go\n",timeout=10),(expected,b""))
+                self.assertEqual(p.returncode,0)
+                print("window base bytes",self.cache.stat().st_size,"pinned peak KiB",peak,flush=True)
+                return peak
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+
+    def test_extent(self):
+        db = self.seed(self.cache,1024,900)
+        key = "k000012"
+        first = self.pinned_rss(key,bytes(900))
+        # Fill to exactly 128 MiB with an independently generated stock
+        # tree. Close the producer to retire its oversized, idle SHM file.
+        db.execute("BEGIN")
+        db.executemany("INSERT INTO cache_entries VALUES('ns',?,201,'{}',zeroblob(2400),'',NULL,42)",
+                       ((f"z{i:06d}",) for i in range(32265)))
+        db.commit()
+        db.close()
+        self.assertEqual(self.cache.stat().st_size,128*1024*1024)
+        with closing(sqlite3.connect(self.cache,isolation_level=None)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            peak = self.pinned_rss(key,bytes(900))
+            self.assertLess(peak-first,8*1024)
+            wal = self.cache.with_suffix(".db-wal")
+            before = wal.read_bytes()
+            args = ("disposable-storage","cache","put","ns",key)
+            self.assertEqual(self.trace(self.cache,*args,payload(b"r"*3200)),b"0\n")
+            self.assertEqual(wal.read_bytes(),before)
+            self.assertEqual(db.execute(READ,("ns",key)).fetchone()[2],bytes(900))
+            self.assertEqual(self.trace(self.cache,*args,payload(b"r"*200)),b"1\n")
+            self.assertEqual(db.execute(READ,("ns",key)).fetchone()[2],b"r"*200)
+            run(self.root,"checkpoint")
+            self.assertEqual(wal.stat().st_size,0)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        self.assertLess(self.pinned_rss(key,b"r"*200),first+8*1024)
