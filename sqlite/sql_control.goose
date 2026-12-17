@@ -51,11 +51,14 @@ struct Field {
     length: i64 = -1,
 }
 
+const MAX_SNAPSHOT_ITEMS: i64 = 1024;
+const SNAPSHOT_FIELDS: i64 = 3*(MAX_SNAPSHOT_ITEMS+1);
+
 struct Projection {
     offset: i64 = 0,
     count: i64 = 0,
     used: i64 = 0,
-    fields: Field[2048] = [Field {};2048],
+    fields: Field[SNAPSHOT_FIELDS] = [Field {};SNAPSHOT_FIELDS],
     base: i64 = 0,
 }
 
@@ -87,6 +90,7 @@ fn field_data(out: const Projection&, f: Field) -> const u8[:] {
 
 fn projection_width(p: Plan) -> i64 {
     if p == Plan.KvList { return 1; }
+    if p == Plan.Snapshot { return 3; }
     if p == Plan.KvTuple { return 3; }
     if p == Plan.Items { return 2; }
     if p == Plan.Saved { return 1; }
@@ -98,6 +102,7 @@ fn projection_width(p: Plan) -> i64 {
 }
 
 fn project(out: Projection&, row: const sqlite::Row&, col: i64) -> bool {
+    if out.count >= out.fields.len { return false; }
     let pos = out.count;
     out.count += 1;
     out.fields[pos] = Field {};
@@ -161,7 +166,7 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
         if !more { return if out.count > 0 { 1 } else { 0 }; }
         if !sqlite::control_record(root,row.values[..]) { return -1; }
         if detail && sqlite::bytes(row,row.values[0]) != c.params[0].text[..c.params[0].length] { continue; }
-        if projection_width(c.plan) > out.fields.len-out.count { return -1; }
+        if projection_width(c.plan) > 2048-out.count { return -1; }
         if c.plan == Plan.Match {
             if sqlite::bytes(row,row.values[1]) == c.params[1].text[..c.params[1].length]
                 && !project(out,row,0) { return -1; }

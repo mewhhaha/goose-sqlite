@@ -266,7 +266,13 @@ fn startup(argv: u8[:][:]) {
     ddsql::allow_storage_init = true;
     if !storage_init(g_storage,"",false) || !g_storage.ready { exit(3); return; }
     let op = argv[2];
-    if op == "list" || op == "entity" { read_trace(argv); }
+    if op == "snapshot" {
+        assert(argv.len == 6);
+        var reply: u8[>..] = [];
+        if !state_mem_load_snapshot_json(g_storage,argv[3],argv[4],argv[5],reply) { exit(8); return; }
+        write_stdout(reply[..]);
+    }
+    else if op == "list" || op == "entity" { read_trace(argv); }
     else if op == "cache" { cache_trace(argv[3..]); }
     else if op == "reject" {
         if argv.len != 4 || dd_db_open(argv[3]) >= 0 { abort("invalid path"); }

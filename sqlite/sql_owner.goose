@@ -20,7 +20,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -170,6 +170,7 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "PRAGMA foreign_keys" { return Plan.Foreign; }
     if sql == "SELECT version FROM state_floor WHERE singleton = 1" { return Plan.Floor; }
     if sql == "SELECT result_blob FROM memory_commands WHERE worker = ? AND binding = ? AND entity_key = ? AND idempotency_key = ?" { return Plan.Saved; }
+    if sql == "SELECT NULL AS item_key,COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0),NULL UNION ALL SELECT item_key,value,encoding FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND deleted=0 ORDER BY item_key" { return Plan.Snapshot; }
     if sql == "SELECT NULL AS item_key,COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0) UNION ALL SELECT item_key,CASE WHEN length(value)<=4096 THEN value END FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND deleted=0 ORDER BY item_key LIMIT 6" { return Plan.Items; }
     if sql == "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?" {
         return Plan.MemoryVersion;
@@ -337,7 +338,7 @@ fn parameters(p: Plan) -> i64 {
     if p == Plan.History { return 10; }
     if p == Plan.Activate { return 3; }
     if p == Plan.Detail || p == Plan.RollbackSource { return 1; }
-    return if p == Plan.Items || p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
+    return if p == Plan.Items || p == Plan.Snapshot || p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
 }
 
 fn parameter_slot(stmt: i64, index: i64) -> i64 {
@@ -556,7 +557,7 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
         return if c.value < 0 { -1 } else { 1 };
     }
     if !cache && (c.plan == Plan.KvList || c.plan == Plan.KvTuple || c.plan == Plan.MemoryVersion
-        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Items) {
+        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Snapshot || c.plan == Plan.Items) {
         return indexed_read(c,w,results[c.slot]);
     }
     if c.plan != (if cache { Plan.CacheRead } else { Plan.KvValue }) { return -1; }
@@ -622,7 +623,7 @@ fn read_window(c: Connection&) -> i64 {
 fn read(c: Connection&) -> i64 {
     var hint: u8[48] = [0;48];
     if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || c.plan == Plan.KvList || c.plan == Plan.KvTuple
-        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Items || c.plan == Plan.MemoryVersion
+        || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Snapshot || c.plan == Plan.Items || c.plan == Plan.MemoryVersion
         || pager_linux::large_base(c.reader.db)
         || (pager_linux::index_header(c.reader.region,hint[..]) && binary::u32le(hint[..],20) > sqlite::MAX_PAGER_PAGES) {
         return read_window(c);
@@ -750,7 +751,7 @@ fn bytes(i: i64, out: u8[:]) -> i64 {
 // The DD list statement treats the empty cursor as absent. Keep its
 // exact semantics. Prefix termination and the cross-shard merge are DD's.
 fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
-              exclusive: bool, limit: i64) -> i64 {
+              exclusive: bool, limit: i64, snapshot: bool = false) -> i64 {
     let memory = key.arity == 4;
     let root = if memory { 5 } else { 3 };
     var loc = pager_linux::Location { table: root, .. };
@@ -780,7 +781,11 @@ fn range_rows(w: pager_linux::Window&, out: Projection&, key: sqlite::IndexKey,
         }
         if row.values[key.arity+2].integer != 0 { continue; }
         if !project(out,row,key.arity-1) { return -1; }
-        if memory && !project(out,row,if sqlite::bytes(row,row.values[4]).len <= 4096 { 4 } else { -1 }) { return -1; }
+        if snapshot {
+            // The default JS bridge consumes the complete Map in one
+            // statement. Never return a partial page on arena exhaustion.
+            if !project(out,row,4) || !project(out,row,5) { return -1; }
+        } else if memory && !project(out,row,if sqlite::bytes(row,row.values[4]).len <= 4096 { 4 } else { -1 }) { return -1; }
         emitted += 1;
     }
     return if out.count > 0 { 1 } else { 0 };
@@ -794,7 +799,7 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
     c.value = 0;
     for i in 3 {
         if c.params[i].length < 0 || c.params[i].tag == 4 {
-            return if c.plan == Plan.Point { 1 } else { 0 };
+            return if c.plan == Plan.Point { 1 } else if c.plan == Plan.Snapshot { -1 } else { 0 };
         }
     }
     var key = bound_key(c,false);
@@ -822,9 +827,14 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
         if c.plan == Plan.MemoryVersion { return rc; }
     }
     key.arity = 4;
-    if c.plan == Plan.Items {
+    if c.plan == Plan.Items || c.plan == Plan.Snapshot {
         out.fields[0] = Field {};
         out.fields[1] = Field { tag: 1, number: c.value, .. };
+        if c.plan == Plan.Snapshot {
+            out.fields[2] = Field {};
+            out.count = 3;
+            return range_rows(w,out,key,false,MAX_SNAPSHOT_ITEMS+1,true);
+        }
         out.count = 2;
         return range_rows(w,out,key,false,5);
     }

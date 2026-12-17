@@ -55,6 +55,7 @@ def stage_observer(src, app):
         definition(storage,"fn ctrl_save_deployment("),
         definition(storage,"fn ctrl_get_deployment_json("),
         definition(storage,"fn ctrl_load_active_deployments("),
+        definition(storage,"fn state_mem_load_snapshot_json("),
         definition(storage,"fn memory_point("),
         definition(storage,"fn memory_items("),
         definition(storage,"fn state_kv_get("),

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-split": ("dd_split", {"TestSplit": "compact window bad_compact bad_window"}),
+    "dd-split": ("dd_split", {"TestSplit": "compact window bad_compact bad_window snapshot snapshot_limit"}),
     "dd-tree": ("dd_tree", {"TestTree": "rowid index limit kv over promoted split_cuts merge_cuts floor_cuts growth_io"}),
     "dd-ranges": ("dd_ranges", {"TestRanges": "reads generation damage bounds busy"}),
     "dd-window": ("dd_window", {"TestWindow": "cache_read kv_read ceiling siblings floor transition extent interrupt"}),
