@@ -2,6 +2,8 @@
 from pathlib import Path
 import select
 import struct
+import shutil
+import time
 from itertools import chain, islice
 import sqlite3
 import subprocess
@@ -176,6 +178,42 @@ class TestWindow(unittest.TestCase):
         self.addCleanup(db.close)
         compare()
         self.assertEqual(run(self.root,"init","x").split()[-1],b"10")
+
+    def test_large_kv(self):
+        # Keep a fully populated copy at the same size for the stock
+        # reservation and upsert. Closing the producer retires large SHM.
+        self.seed(self.state,34000,3072).close()
+        size = self.state.stat().st_size
+        self.assertGreater(size,128*1024*1024)
+        oracle = self.root/"reference.db"
+        shutil.copyfile(self.state,oracle)
+        op = [("k033999",b"x"*3072,0,0)]
+        key = "SELECT value,version FROM worker_kv WHERE key='k033999'"
+        with closing(sqlite3.connect(oracle)) as stock, closing(sqlite3.connect(self.state)) as old:
+            expected = apply(stock,2,1,op)
+            old.execute("BEGIN")
+            self.assertEqual(old.execute(key).fetchone(),(bytes(3072),1))
+            start = time.monotonic_ns()
+            p = subprocess.run([*CMD,"disposable-write",self.state.name,"raw"],
+                               input=batch(2,1,op),cwd=self.state.parent,capture_output=True,timeout=30)
+            elapsed = time.monotonic_ns()-start
+            self.assertEqual((p.returncode,p.stdout,p.stderr),(0,expected,b""))
+            self.assertEqual(old.execute(key).fetchone(),(bytes(3072),1))
+            wal = self.state.with_suffix(".db-wal").stat().st_size
+            self.assertTrue(32+3*4120<=wal<=32+12*4120)
+            old.rollback()
+            self.assertEqual(old.execute(key).fetchone(),stock.execute(key).fetchone())
+            self.assertEqual(old.execute("SELECT * FROM state_floor").fetchall(),[(1,3)])
+            run(self.root,"checkpoint","x")
+            self.assertEqual(self.state.with_suffix(".db-wal").stat().st_size,0)
+            print("populated KV",size,"write process ns",elapsed,"WAL bytes",wal,flush=True)
+        with closing(sqlite3.connect(self.state)) as db, closing(sqlite3.connect(oracle)) as stock:
+            for conn in (db,stock):
+                self.assertEqual(conn.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            query = "SELECT rowid,* FROM worker_kv ORDER BY rowid"
+            for actual,expected in zip(db.execute(query),stock.execute(query),strict=True):
+                self.assertEqual(actual,expected)
+        self.assertEqual(run(self.root,"init","x").split()[-1],b"3")
 
     def test_transition(self):
         # Stock packs 4 values per leaf. Fill the adapter to its exact end

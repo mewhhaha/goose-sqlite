@@ -859,6 +859,14 @@ Both direct profiles require the following cases in `dd-window`.
   closes the producer, splits a leaf, checkpoints beyond 128 MiB, refreshes
   again and checks stock integrity and cold DD bytes. Require less than 8 MiB
   VmHWM growth against 264 pages. RSS includes runtime and initialization.
+* `large_kv` uses two copies of a 34,001-row stock shard with 3 KiB
+  background values. Compare the actual bound floor reservation and upsert
+  response against stock SQL, preserve the prior stock reader, bound the WAL
+  and checkpoint. Stream every row and rowid against the oracle on reopen,
+  require both integrity checks, then recheck the DD startup floor.
+* The direct `writer_limits.goose` probe checks logical change sets right at
+  the pending byte and at 0xfffffffe, including a hole and an out-of-range
+  page. Physical growth to those exact boundaries is unverified.
 * `high_offset` relocates a stock leaf to page 1,048,593, builds a sparse
   stock freelist, and requires stock integrity before and after mixed writes.
   Check exact high-offset pread and checkpoint pwrite, page and freelist
