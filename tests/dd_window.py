@@ -302,6 +302,12 @@ class TestWindow(unittest.TestCase):
             self.assertEqual(check.execute("SELECT max(version) FROM worker_kv").fetchone(),(6,))
 
     def test_writer_prefix(self):
+        self.writer_prefix(False)
+
+    def test_writer_growth(self):
+        self.writer_prefix(True)
+
+    def writer_prefix(self,grow):
         import os
         from dd_observer import Observed
         from wal_append import raw, STEP
@@ -327,6 +333,19 @@ class TestWindow(unittest.TestCase):
                 db.execute("UPDATE state_floor SET version=version+1")
             db.execute("PRAGMA synchronous=FULL")
             self.assertEqual(wal.stat().st_size,32+4080*STEP)
+            base = self.state.stat().st_size
+            extra = 0
+            if grow:
+                db.execute("BEGIN IMMEDIATE")
+                db.executemany("INSERT INTO worker_kv VALUES('w','b',?,zeroblob(3072),'raw',0,1)",
+                               [(f"z{i:06d}",) for i in range(300)])
+                db.commit()
+                self.assertEqual(self.state.stat().st_size,base)
+                extra = db.execute("PRAGMA page_count").fetchone()[0]*4096-base
+                self.assertGreaterEqual(extra,299*4096)
+                leaf = db.execute("SELECT pageno FROM dbstat WHERE name='worker_kv' AND pagetype='leaf' "
+                                  "ORDER BY path DESC LIMIT 1").fetchone()[0]
+                self.assertGreater(leaf,base//4096)
             with Observed.actor(self,"strace","-qq","-yy","-s","0","-o",trace,"-e","trace=pread64",
                                 mode="disposable-checkpoint") as (step,_):
                 step("floor",4082)
@@ -372,18 +391,48 @@ class TestWindow(unittest.TestCase):
                     step("commit")
                     delta = reads()-after
                     if action=="commit":
-                        self.assertLess(delta,65536)
+                        # The revision scan still reads the new WAL leaves.
+                        self.assertLess(delta,extra+65536)
+                        if grow:
+                            self.assertGreaterEqual(delta,299*4096)
                     else:
                         self.assertGreaterEqual(delta,length)
-                    print("writer prefix",action,"extent",length,"begin reads",after-start,
+                    print("writer growth" if grow else "writer prefix",action,"extent",length,"begin reads",after-start,
                           "commit reads",delta,flush=True)
                     self.assertEqual(db.execute(query).fetchone(),(before+5,))
                     self.assertEqual(old.execute(query).fetchone(),(2,))
+                if grow:
+                    # A stock-only revision on a WAL-only leaf must defeat
+                    # a new reservation while the original reader stays pinned.
+                    update = "UPDATE worker_kv SET version=? WHERE key='z000299'"
+                    db.execute(update,(2**53+11,))
+                    prior = raw(wal)
+                    step("refuse-one",4097)
+                    self.assertEqual(raw(wal),prior)
+                    db.execute(update,(1,))
+                    step("one",4098)
+                    self.assertEqual(old.execute(query).fetchone(),(2,))
+                    self.assertEqual(old.execute("SELECT count(*) FROM worker_kv").fetchone(),(801,))
+                    self.assertEqual(db.execute("SELECT value,version FROM worker_kv WHERE key='k'").fetchone(),
+                                     (b"single",4098))
+                    self.assertEqual(self.state.stat().st_size,base)
         self.assertEqual(other.execute(query).fetchone(),(40,))
-        self.assertEqual(db.execute(query).fetchone(),(4097,))
+        final = 4098 if grow else 4097
+        self.assertEqual(db.execute(query).fetchone(),(final,))
         self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
-        self.assertEqual(run(self.root,"init","x").split()[-1],b"4097")
+        self.assertEqual(run(self.root,"init","x").split()[-1],str(final).encode())
+        if grow:
+            self.assertGreaterEqual(self.state.stat().st_size,base+extra)
+            with Observed.actor(self,mode="disposable-checkpoint") as (step,_):
+                db.execute(update,(2**53+13,))
+                step("refuse-one",final)
+                db.execute(update,(1,))
+                step("one",final+1)
+            db.close()
+            with closing(sqlite3.connect(self.state)) as check:
+                self.assertEqual(check.execute(query).fetchone(),(final+1,))
+                self.assertEqual(check.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
     def test_revisions(self):
         from dd_observer import Observed

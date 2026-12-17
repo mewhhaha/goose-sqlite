@@ -991,7 +991,7 @@ separate from the ordinary composed public-read workload.
 
 ### Single-write latency with retained revisions
 
-Use clean release builds of 9201369 and the candidate. In the candidate
+Use clean release builds of 5702ca8 and the candidate. In the candidate
 checkout source `scripts/reference.sh`, then run
 `/usr/bin/python3 -B tests/dd_writer_perf.py /previous/out/dd-sql out/dd-sql`.
 This optional timing comparison requires both binaries. The two modes
@@ -1207,6 +1207,15 @@ obsolete frame and require refusal without publication. Also exercise
 rollback, close, reopen, TRUNCATE and stock integrity. The corruption
 case tests an additional rejection signal. Unlocked modification of live
 files is outside the SQLite locking contract.
+
+Repeat as `writer_growth` with 300 more stock rows in WAL-only pages.
+Require the first scan, allow the actual revision leaf reads plus 64 KiB
+of overhead at COMMIT and check both fallbacks against the larger prefix.
+A stock-only revision above 2^53 in the new suffix must prevent a
+reservation without changing a WAL byte. Restore that row, write through
+DD, retain the old stock snapshot, TRUNCATE, restart, repeat with a new
+stock generation and verify the reopened floor and integrity. No map
+may cross the unlock. Neither 64 dirty slots nor the WAL limit increases.
 
 In the ordinary traced clone count DB mmap calls, sum of requested mapping
 lengths and largest mapping separately. These potentially overlapping

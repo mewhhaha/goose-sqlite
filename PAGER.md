@@ -367,8 +367,16 @@ correctness. The displaced transaction scans again.
 A large KV BEGIN validates the complete prefix under exclusive WRITE,
 shared CKPT and a nonzero reader mark. That same loan protects the base
 and WAL continuously through COMMIT. Accept evidence only for an exact
-physical end, equal database and visible extents, partial or zero backfill,
-and unchanged WAL identity, size and timestamps before and after the scan.
+physical WAL end, page-aligned base, partial or zero backfill and unchanged
+WAL identity, size and timestamps before and after the scan. Keep the
+physical database length separate from the committed page count in the
+verified index header. The scanner and writer both require the sorted
+latest-frame map to cover page one and the whole WAL-only suffix on
+growth, except the reserved pending-byte page. This check walks backward
+over just that suffix and allocates nothing. Shrink remains unsupported.
+An incomplete last base page may be recoverable from the WAL but never
+qualifies for reuse. The read-only prefix still requires equal extents.
+
 On the first commit attempt consume it once. Match the live connection,
 mark, base size, timestamp evidence, WAL header, both index headers and
 checkpoint counters. Use the validated checksum seed and index only on

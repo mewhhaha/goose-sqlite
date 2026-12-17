@@ -69,9 +69,13 @@ fn remember_writer(c: const Connection&, w: const pager_linux::Window&, before: 
 // Reread schema, floor, rows and the live publication directory as usual.
 fn commit_window(c: Connection&, w: pager_linux::Window&) -> bool {
     if c.active && c.db > 0 && writer_id == c.db {
-        if pager_linux::same_pin(writer_pin,c.reader,sqlite::LIVE_FRAMES) {
+        // Keep the verified logical extent separate from the physical
+        // base until checkpoint. Never infer missing pages from file size.
+        let pages: i64 = binary::u32le(writer_pin.header[..],20);
+        if pager_linux::same_pin(writer_pin,c.reader,sqlite::LIVE_FRAMES)
+            && pager_linux::covers_extent(writer_pin.base,pages,writer_latest[..]) {
             w.size = writer_pin.base;
-            w.pages = w.size/4096;
+            w.pages = pages;
             w.mx = binary::u32le(writer_pin.header[..],16);
             w.a = binary::u32le(writer_pin.header[..],24);
             w.b = binary::u32le(writer_pin.header[..],28);

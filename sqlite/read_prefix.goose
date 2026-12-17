@@ -44,7 +44,8 @@ fn wal_stamp(r: const WalReader&, out: u8[:], limit: i64 = PREFIX_FRAMES) -> boo
 // uninterrupted reader loan and matching checkpoint and writer guards.
 fn remember_pin(p: PinProof&, w: const Window&, r: const WalReader&, before: const u8[:], limit: i64) -> bool {
     p.slot = 0;
-    if w.mx < 1 || w.mx > limit || w.size != w.pages*4096
+    if w.mx < 1 || w.mx > limit || w.size%4096 != 0
+        || w.pages != binary::u32le(r.header[..],20)
         || !wal_stamp(r,p.stamp[..],limit) || before != p.stamp[..] || !confirm_slot(r) { return false; }
     p.backfill = linux::load_acquire(r.region,96);
     p.attempted = linux::load_acquire(r.region,128);
@@ -70,7 +71,9 @@ fn same_pin(p: const PinProof&, r: const WalReader&, limit: i64) -> bool {
 }
 
 fn remember_prefix(p: ReadPrefix&, w: const Window&, r: const WalReader&, before: const u8[:]) {
-    if !remember_pin(p.proof,w,r,before,PREFIX_FRAMES) { return; }
+    // The read-only directory reconstructs pages from base length alone.
+    p.proof.slot = 0;
+    if w.size != w.pages*4096 || !remember_pin(p.proof,w,r,before,PREFIX_FRAMES) { return; }
     for j in w.mx {
         p.directory[j] = binary::u32le(w.region[..],sqlite::directory_offset(j+1));
     }

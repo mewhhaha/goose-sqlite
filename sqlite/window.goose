@@ -81,6 +81,26 @@ fn finish_map(w: Window&) {
     w.latest.resize(size,0);
 }
 
+// The committed page count can exceed the physical base. In the sorted,
+// unique latest-frame map, page one must describe that growth and every
+// missing page (including a torn last base page) must be in the suffix.
+// The SQLite pending-byte page is reserved and has no frame.
+fn covers_extent(size: i64, pages: i64, latest: const i64[:]) -> bool {
+    if size < 4096 || !sqlite::live_page(pages) || pages*4096 < size { return false; }
+    if pages*4096 == size { return true; }
+    if latest.len == 0 || latest[0]/FRAME_UNIT != 1 { return false; }
+    var n = pages;
+    var i = latest.len;
+    while n > size/4096 {
+        if n != sqlite::LOCK_PAGE {
+            if i == 0 || latest[i-1]/FRAME_UNIT != n { return false; }
+            i -= 1;
+        }
+        n -= 1;
+    }
+    return true;
+}
+
 fn latest_frame(w: const Window&, page: i64) -> i64 {
     var left = 0;
     var right = w.latest.len;
@@ -174,10 +194,9 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
                 }
             }
         }
-        if end.commit != mx || end.pages*4096 < w.size { return false; }
+        if end.commit != mx { return false; }
         finish_map(w);
-        for i in w.pages..end.pages { if i+1 != sqlite::LOCK_PAGE && latest_frame(w,i+1) == 0 { return false; } }
-        if w.size != 4096*end.pages && latest_frame(w,1) == 0 { return false; }
+        if !covers_extent(w.size,end.pages,w.latest[..]) { return false; }
         w.pages = end.pages;
         w.a = sum.a;
         w.b = sum.b;
