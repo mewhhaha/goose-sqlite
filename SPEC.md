@@ -305,6 +305,7 @@ Both direct profiles run `tests/gate.py wal-recover`. [The recovery scanner](sql
 [The oracle](tests/wal_recover.py) opens a second copy without SHM in pinned SQLite 3.46.1. Each successful scan requires byte equality across the whole 32 KiB reconstructed region, typed rows and rowids from all DD tables, schema, indexed lookup and integrity. The scan executable only emits bytes.
 
 - **test_boundaries** truncates each header and payload in both checksum orders, including complete but uncommitted frames.
+- **test_first_prefixes** truncates a copy of a real Goose first commit at 214 lengths. Test all 0–32 header lengths, 180 additional partial lengths from seed 16512 and the complete commit. Compare recovered index control bytes, defined lookup entries, all typed rows and integrity against independent stock first open.
 - **test_malformed** damages a stock WAL followed by another commit, including checksum-correct zero page numbers. No later transaction may become visible.
 - **test_reject** requires no result for a damaged WAL header, a header alone or partial header paired with an incomplete base, or physical region overflow.
 

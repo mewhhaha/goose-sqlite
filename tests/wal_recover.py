@@ -2,6 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 import fcntl
+import random
 import select
 import time
 import sys
@@ -43,11 +44,27 @@ class TestScan(Fixture):
             rows,index = oracle(self.base,log)
             self.assertEqual(rows,expected)
             self.assertEqual(len(index),32768)
-            self.assertEqual(p.stdout[:32768],index)
+            # With no complete frame, stock need not initialize lookup bytes.
+            end = 136 if len(log)<32+STEP else 32768
+            self.assertEqual(p.stdout[:end],index[:end])
             path = root/"recovered.db"
             path.write_bytes(p.stdout[32768:])
             with closing(sqlite3.connect(path)) as db:
                 self.assertEqual(state(db),expected)
+
+    def test_first_prefixes(self):
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.base = raw(self.path)
+        p = subprocess.run([*CMD,"disposable",self.path.name,"4","-"],cwd=self.path.parent,
+                           capture_output=True,timeout=5)
+        self.assertEqual((p.returncode,p.stdout,p.stderr),(0,b"committed\n",b""))
+        log = raw(self.wal)
+        self.assertEqual(len(log),32+4*STEP)
+        cuts = set(range(33)) | {len(log)}
+        cuts.update(random.Random(16512).sample(range(33,len(log)),180))
+        for size in sorted(cuts):
+            with self.subTest(size=size):
+                self.scan(log[:size],self.new if size==len(log) else self.old)
 
     def test_boundaries(self):
         for order in (0x82,0x83):
