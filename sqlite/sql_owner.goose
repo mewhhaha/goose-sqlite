@@ -128,7 +128,7 @@ fn open(request: const u8[:]) -> i64 {
     let path = if existing || target == sqlite::Target.Shard { request[6..] } else { request };
     if path.len > 247 || !linux::leaf(path) { return -1; }
     // Start workers before the first open. Keep empty executors small,
-    // then allocate the connection, write arena and projection together.
+    // then allocate slots lazily. Materialized rows pay for their bytes.
     for i in LIMIT {
         if i == pool.len {
             pool.push(Connection {});
@@ -241,6 +241,7 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
 fn finish_on(db: i64, stmt: i64) -> bool {
     let i = owner(db);
     if i < 0 || stmt <= 0 || pool[i].stmt != stmt { return false; }
+    release_result(i);
     pool[i].stmt = 0;
     if pool[i].active && (pool[i].plan == Plan.Reserve || pool[i].plan == Plan.Upsert
         || pool[i].plan == Plan.History || pool[i].plan == Plan.Activate)
@@ -259,6 +260,7 @@ fn finish_on(db: i64, stmt: i64) -> bool {
 fn close(db: i64) {
     let i = owner(db);
     if i < 0 { return; }
+    release_result(i);
     pool[i].stmt = 0;
     pool[i].db = 0;
     // Close also cancels an active loan. No WAL bytes precede COMMIT.
@@ -349,7 +351,7 @@ fn project_memory(c: Connection&, db: sqlite::Database, out: Projection&) -> i64
         var pos = 2;
         while pos < out.count {
             let f = out.fields[pos];
-            let prior = out.data[f.start..f.start+f.length];
+            let prior = field_data(out,f);
             if item == prior { return -1; }
             if sqlite::byte_less(item,prior) { break; }
             pos += 2;

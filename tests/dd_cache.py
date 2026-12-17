@@ -160,6 +160,12 @@ class TestCache(unittest.TestCase):
             self.assertEqual(version(),base+1)
             self.resume(p,b"3\ntwo\n")
 
+    def test_overlap(self):
+        body = bytes(range(256))*48
+        for key,value in (("k",b"first"),("middle",b"abc"*103),("last",body)):
+            self.db.execute("INSERT INTO cache_entries VALUES('ns',?,200,'{}',?,'',NULL,1)",(key,value))
+        self.assertEqual(self.cache("overlap"),body)
+
     def test_readers(self):
         self.stock(b"one")
         ref = self.connect()

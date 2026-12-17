@@ -58,6 +58,31 @@ fn cache_trace(argv: u8[:][:]) {
         }
         return;
     }
+    if op == "overlap" {
+        let other = dd_db_open("cache.db");
+        let last = dd_db_open("cache.db");
+        if other <= 0 || last <= 0 { abort("overlap open"); }
+        var pins: i64[3] = [0;3];
+        for owner,i in [db,other,last] {
+            var args = SqlParams {};
+            sqlp_text(args,ns);
+            sqlp_text(args,if i == 0 { key } else if i == 1 { "middle" } else { "last" });
+            let stmt = sql_prepare(owner,CACHE_SELECT);
+            if stmt <= 0 || !db_bind(stmt,sqlp_finish(args)) || sql_next(stmt) != 1 { abort("overlap pin"); }
+            pins[i] = stmt;
+        }
+        dd_db_close(other);
+        sql_finish(pins[0]);
+        if sql_size(pins[1],2) >= 0 || sql_size(pins[0],2) >= 0 { abort("stale projection"); }
+        let n = sql_size(pins[2],2);
+        if n < 0 || n > sqlite::MAX_BLOB { abort("overlap length"); }
+        out.resize(n,0);
+        if sql_copy(pins[2],2,out[..]) != 0 { abort("overlap copy"); }
+        sql_finish(pins[2]);
+        dd_db_close(last);
+        write_stdout(out[..]);
+        return;
+    }
     if op == "pin" {
         let stmt = sql_prepare(db,CACHE_SELECT);
         if stmt <= 0 || !db_bind(stmt,sqlp_finish(p)) || sql_next(stmt) != 1 { abort("pin cache"); }

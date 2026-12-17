@@ -147,7 +147,7 @@ export fn owned_sql_copy(stmt: i64, col: i64, ptr: i64, n: i64) -> i64 {
     if projection_width(pool[i].plan) != 0 {
         let field = results[i].fields[results[i].offset+col];
         if n < 0 || n != field.length { return -1; }
-        if n > 0 { copy_out(ptr,results[i].data[field.start..field.start+n]); }
+        if n > 0 { copy_out(ptr,field_data(results[i],field)); }
         return 0;
     }
     if col == 1 || pool[i].plan == Plan.KvValue {

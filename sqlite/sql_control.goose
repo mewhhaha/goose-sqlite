@@ -56,10 +56,34 @@ struct Projection {
     count: i64 = 0,
     used: i64 = 0,
     fields: Field[2048] = [Field {};2048],
-    data: u8[sqlite::MAX_SHARD_PAGES * sqlite::PAGE_SIZE] = [0;sqlite::MAX_SHARD_PAGES * sqlite::PAGE_SIZE],
+    base: i64 = 0,
 }
 
 var results: Projection[>..] = [];
+
+// The serialized owner materializes one statement at a time. Keep offsets
+// across arena growth and out-of-order finish, never borrowed byte slices.
+// Connections without a projected row consume no result bytes.
+const MAX_RESULT_BYTES: i64 = 512*1024;
+var result_bytes: u8[>..] = [];
+
+fn release_result(slot: i64) {
+    let used = results[slot].used;
+    if used == 0 { return; }
+    let first = results[slot].base;
+    let end = result_bytes.len-used;
+    for i in first..end { result_bytes[i] = result_bytes[i+used]; }
+    result_bytes.resize(end,0);
+    results[slot].used = 0;
+    for i in results.len {
+        if results[i].used != 0 && results[i].base > first { results[i].base -= used; }
+    }
+}
+
+fn field_data(out: const Projection&, f: Field) -> const u8[:] {
+    let start = out.base+f.start;
+    return result_bytes[start..start+f.length];
+}
 
 fn projection_width(p: Plan) -> i64 {
     if p == Plan.Items { return 2; }
@@ -83,9 +107,11 @@ fn project(out: Projection&, row: const sqlite::Row&, col: i64) -> bool {
         return true;
     }
     let text = sqlite::bytes(row,v);
-    if (v.kind != sqlite::Kind.Text && v.kind != sqlite::Kind.Blob) || text.len > out.data.len-out.used { return false; }
+    if (v.kind != sqlite::Kind.Text && v.kind != sqlite::Kind.Blob) || text.len > MAX_RESULT_BYTES-out.used { return false; }
     out.fields[pos] = Field { tag: if v.kind == sqlite::Kind.Blob { 4 } else { 3 }, start: out.used, length: text.len, .. };
-    copy_from(out.data[out.used..out.used+text.len],text);
+    if out.used == 0 { out.base = result_bytes.len; }
+    if out.base+out.used != result_bytes.len { return false; }
+    result_bytes.append(text);
     out.used += text.len;
     return true;
 }
