@@ -306,7 +306,7 @@ fn control_record(number: i64, v: const Value[:]) -> bool {
 }
 
 fn valid_edit(control: bool, number: i64, v: const Value[:], ceiling: i64, remove: bool) -> bool {
-    if control { return !remove && control_record(number,v); }
+    if control { return (!remove || number == 4) && control_record(number,v); }
     return valid_record(number,v,ceiling,remove);
 }
 

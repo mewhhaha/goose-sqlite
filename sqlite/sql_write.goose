@@ -352,6 +352,32 @@ fn publish<S>(c: Connection&, tx: const Pending&, hook: S&) -> sqlite::Outcome {
     return result;
 }
 
+// Both active-pointer DELETEs are standalone statements. A miss must
+// return zero changes without opening a new WAL generation.
+fn withdraw(c: Connection&) -> i64 {
+    let sweep = c.plan == Plan.Expire;
+    if c.active || !c.writable || c.params[0].tag != (if sweep { 1 } else { 3 }) { return -1; }
+    var image: u8[>..] = [];
+    let rc = writer_image(c,image);
+    if rc != 0 { return rc; }
+    let db,err = sqlite::parse_header(image[..],true);
+    var tx = sqlite::ChangeSet { db: db, .. };
+    var status = sqlite::Outcome.Rejected;
+    var changes: i64 = 0;
+    if err.len == 0 && names_match(c) {
+        let worker = if sweep { "" } else { c.params[0].text[..c.params[0].length] };
+        changes = sqlite::withdraw_active(tx,worker,sweep,c.params[0].number);
+        if changes == 0 { status = sqlite::Outcome.Committed; }
+        if changes > 0 {
+            var hook = Recovery {};
+            status = pager_linux::append_locked(c.reader,c.dir,tx,hook);
+        }
+    }
+    let result = finish_implicit(c,status);
+    if result == 0 { c.changes = changes; }
+    return result;
+}
+
 // DD rollback checks the worker first. The standalone active-pointer
 // UPSERT rechecks that history inside the writer loan before publishing.
 fn activate(c: Connection&, tx: Pending&) -> i64 {

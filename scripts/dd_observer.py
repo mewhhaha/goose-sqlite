@@ -50,6 +50,8 @@ def stage_observer(src, app):
         definition(storage,"fn init_control_schema("),
         definition(storage,"fn storage_init("),
         definition(storage,"fn init_cache_schema("),
+        definition(storage,"fn ctrl_undeploy("),
+        definition(storage,"fn ctrl_expire_deployments("),
         definition(storage,"fn ctrl_rollback("),
         definition(storage,"fn now_unix_ms("),
         definition(storage,"fn ctrl_save_deployment("),

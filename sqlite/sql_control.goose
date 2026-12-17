@@ -123,22 +123,6 @@ fn project(out: Projection&, row: const sqlite::Row&, col: i64) -> bool {
     return true;
 }
 
-// Both LEFT JOINs use BINARY comparison. An active pointer with no matching
-// (worker, deployment) projects NULLs, including when the ID alone matches.
-fn joined(db: sqlite::Database, row: const sqlite::Row&, other: sqlite::Row&, detail: bool) -> i64 {
-    let root = if detail { 4 } else { 2 };
-    var cur = sqlite::Cursor { db: db, .. };
-    if sqlite::start(cur,root).len != 0 { return -1; }
-    loop {
-        let more,err = sqlite::next(cur,other);
-        if err.len != 0 { return -1; }
-        if !more { return 0; }
-        if !sqlite::control_record(root,other.values[..]) { return -1; }
-        if sqlite::bytes(row,row.values[0]) == sqlite::bytes(other,other.values[1])
-            && sqlite::bytes(row,row.values[1]) == sqlite::bytes(other,other.values[0]) { return 1; }
-    }
-}
-
 // The restore join and rt_rollback use the same eight columns after
 // worker_name. Only restore projects a dangling active pointer as NULL.
 fn deployment_fields(out: Projection&, row: const sqlite::Row&, present: bool) -> bool {
@@ -176,7 +160,7 @@ fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i6
             if !project(out,row,1) || !deployment_fields(out,row,true) { return -1; }
             continue;
         }
-        let hit = joined(db,row,other,detail);
+        let hit = sqlite::deployment_join(db,row,other,detail);
         if hit < 0 { return -1; }
         if detail {
             for col in [1,0,7] { if !project(out,row,col) { return -1; } }

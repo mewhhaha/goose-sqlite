@@ -15,16 +15,16 @@ coverage of the pinned spellings, not runtime frequency or arbitrary SQL.
 | KV | Value, tuple, prefix and cursor list. IMMEDIATE, reserve, floor, upsert, commit and rollback | dd-write, dd-grouped-kv, dd-scatter. Includes tombstones and ordered coalescing. |
 | Cache | Get, upsert and key delete | dd-cache. The original expiry lookup and delete can race refresh. Conditional expiry is opt-in. |
 | Memory reads | Version, snapshot, initial items, point, exact item and command receipt | dd-ranges, dd-observer. Prefix continuation at dd_storage:1196 missing. |
-| Memory writes | Typed grouped adapter for bounded state, meta, commands and outbox | dd-batch and ordinary registered server. Raw SQL lacks both floor updates, five mutation statements and three savepoint statements. The adapter does not prove the original worker path. |
-| Deployment control | History and active publication, restore, detail, worker match, rollback lookup and reactivation | dd-deploy. Both list queries, undeploy and expiry missing. |
+| Memory writes | Typed grouped adapter for bounded state, meta, commands and outbox | Staged dispatcher and ordinary registered server. Raw SQL lacks both floor updates, five mutation statements and three savepoint statements. The adapter does not prove the original worker path. |
+| Deployment control | History and active publication, restore, detail, worker match, rollback lookup and reactivation, undeploy and expiry | dd-deploy. Both list queries missing. |
 | Deploy tokens | No token SQL | All six shapes missing, including lookup and conditional use increment. Private admin authentication does not exercise token SQL. |
 
-41 recognized shapes, 21 missing. On SQLite provider 432f802 the ordinary
+43 recognized shapes, 19 missing. On SQLite provider 432f802 the ordinary
 registered server returned 503 for authenticated deployment listing and
 undeploy on a stock-created control database. The active pointer remained
 on disk. Restoring an already expired temporary deployment entered DD's
 one-second cleanup retry. Stock DD returned 200 and removed both pointers.
-This makes active-pointer cleanup and visibility the next release slice.
+The shared pager now covers cleanup under the writer lock. Next verify admin visibility and restart on the registered host.
 
 ## Release boundaries
 

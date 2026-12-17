@@ -20,7 +20,7 @@ import sqlite.sql_control;
 import sqlite.sql_cache;
 import sqlite.sql_observer;
 
-enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
+enum Plan { Invalid, KvList, KvTuple, Wal, SetFull, SetForeign, Full, Foreign, Floor, MemoryVersion, Saved, Snapshot, Items, Point, Get, KvValue, Begin, Reserve, Upsert, Commit, Rollback, History, Activate, Undeploy, Expire, Detail, RollbackSource, Restore, CheckCatalog, CheckCache, CheckShard, Seed, MaxKv, MaxMemory, MaxMeta, Match, CacheRead, CachePut, CacheDelete, CacheExpire }
 enum Step { Ready, Row, Done, Error }
 
 // Arguments are copied before returning through the ABI. A negative length
@@ -227,6 +227,8 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "SELECT worker_name, deployment_id, source, config_json, assets_json, server_modules_json, asset_headers, temporary, expires_at_ms FROM deployments WHERE deployment_id = ?" { return Plan.RollbackSource; }
     if sql == "SELECT deployment_id FROM deployments WHERE deployment_id = ? AND worker_name = ?" { return Plan.Match; }
     if sql == "SELECT a.worker_name, d.deployment_id, d.source, d.config_json, d.assets_json, d.server_modules_json, d.asset_headers, d.temporary, d.expires_at_ms FROM active_deployments a LEFT JOIN deployments d ON a.deployment_id = d.deployment_id AND a.worker_name = d.worker_name" { return Plan.Restore; }
+    if sql == "DELETE FROM active_deployments WHERE worker_name = ?" { return Plan.Undeploy; }
+    if sql == "DELETE FROM active_deployments WHERE EXISTS (SELECT 1 FROM deployments d WHERE d.deployment_id = active_deployments.deployment_id AND d.worker_name = active_deployments.worker_name AND d.temporary = 1 AND d.expires_at_ms <= ?)" { return Plan.Expire; }
     return Plan.Invalid;
 }
 
@@ -308,6 +310,8 @@ fn prepare(id: i64, sql: const u8[:]) -> i64 {
     if target == sqlite::Target.Cache && p != Plan.Wal && p != Plan.SetFull && p != Plan.SetForeign
         && p != Plan.Full && p != Plan.Foreign && p != Plan.CheckCache && p != Plan.CacheRead && !cache_write(p) { return -1; }
     if p == Plan.CheckCatalog && target != sqlite::Target.None && target != sqlite::Target.Control { return -1; }
+    if (p == Plan.Undeploy || p == Plan.Expire) && (!pool[i].writable
+        || (target != sqlite::Target.None && target != sqlite::Target.Control)) { return -1; }
     if pool[i].active {
         if p != Plan.Commit && p != Plan.Rollback {
             if writes[i].control {
@@ -370,6 +374,7 @@ fn parameters(p: Plan) -> i64 {
     if p == Plan.CacheExpire { return 3; }
     if p == Plan.Upsert { return 7; }
     if p == Plan.History { return 10; }
+    if p == Plan.Undeploy || p == Plan.Expire { return 1; }
     if p == Plan.Activate { return 3; }
     if p == Plan.Detail || p == Plan.RollbackSource { return 1; }
     return if p == Plan.Items || p == Plan.Snapshot || p == Plan.MemoryVersion || p == Plan.KvValue { 3 } else { 0 };
@@ -717,6 +722,11 @@ fn advance(c: Connection&) -> i64 {
     }
     if c.step != Step.Ready { return -1; }
     c.step = Step.Error;
+    if c.plan == Plan.Undeploy || c.plan == Plan.Expire {
+        let rc = withdraw(c);
+        if rc == 0 { c.step = Step.Done; }
+        return rc;
+    }
     if cache_write(c.plan) {
         let rc = cache_mutation(c);
         if rc == 0 { c.step = Step.Done; }

@@ -273,6 +273,60 @@ class TestDeployment(unittest.TestCase):
         self.assertEqual(self.invoke("rollback","one"),b"1\n")
         self.assertEqual(len(self.check()["deployments"]),2)
 
+    def test_withdraw(self):
+        # Include a current replacement for an older expired deployment,
+        # a mismatched worker, NULL, permanent and exact-cutoff entries.
+        for i,name in enumerate(("past","equal","future","null","permanent","replacement","wrong")):
+            self.assertEqual(self.invoke("temporary",str(i),name,"雪"*1870 if i==0 else "body"),b"1\n")
+        db = self.db
+        cutoff = 4102444800000
+        db.executemany("UPDATE deployments SET expires_at_ms=? WHERE deployment_id=?",
+                       [(cutoff-1,"0"),(cutoff+1,"2"),(None,"3")])
+        db.execute("UPDATE deployments SET temporary=0 WHERE deployment_id='4'")
+        db.execute("UPDATE active_deployments SET deployment_id='0' WHERE worker_name='wrong'")
+        db.execute("BEGIN IMMEDIATE")
+        self.assertEqual(self.invoke("expire"),b"-1\n")
+        self.assertEqual(self.invoke("undeploy","","equal"),b"-2\n")
+        db.execute("INSERT INTO deployments VALUES ('new','replacement','src','{}','[]','[]',NULL,1,0,NULL)")
+        db.execute("UPDATE active_deployments SET deployment_id='new' WHERE worker_name='replacement'")
+        db.commit()
+        queries = json.loads((ROOT/"out/dd-operations.json").read_text())
+        def sql(line):
+            q, = [r["sql"] for r in queries if f"dd_storage.goose:{line}" in r["sites"]]
+            return q
+        with closing(sqlite3.connect(":memory:",isolation_level=None)) as ref:
+            db.backup(ref)
+            original = snapshot(ref)
+            def change(op,value):
+                before = raw(self.wal)
+                count = ref.execute(sql(391 if op=="expire" else 398),(value,)).rowcount
+                self.assertEqual(self.invoke(op,"",str(value)),f"{count}\n".encode())
+                if not count:
+                    self.assertEqual(raw(self.wal),before)
+                self.assertEqual(self.check(),snapshot(ref))
+                return count
+            db.execute("BEGIN")
+            self.assertEqual(snapshot(db),original)
+            self.assertEqual(change("expire",cutoff),2)
+            self.assertEqual(change("expire",cutoff),0)
+            self.assertEqual(change("undeploy","wrong"),1)
+            self.assertEqual(change("undeploy","wrong"),0)
+            self.assertEqual(snapshot(db),original)
+            db.rollback()
+            self.assertEqual(snapshot(db),snapshot(ref))
+            self.assertEqual(self.invoke("checkpoint"),b"0\n")
+            self.assertEqual(change("undeploy","replacement"),1)
+            self.assertEqual(snapshot(db)["deployments"],original["deployments"])
+        self.assertEqual(self.invoke("rollback","new","replacement"),b"1\n")
+        self.assertEqual(self.invoke("expire"),b"0\n")
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(self.check()["deployments"],original["deployments"])
+
+    def test_withdraw_cuts(self):
+        self.assertEqual(self.invoke("temporary","old"),b"1\n")
+        self.assertEqual(self.invoke("temporary","other","second"),b"1\n")
+        self.interrupt(None,3)
+
     def test_interrupted(self):
         self.interrupt("body",5)
 
@@ -281,21 +335,23 @@ class TestDeployment(unittest.TestCase):
         self.interrupt("x"*10500,7)
 
     def interrupt(self,body,frames):
-        # Stock holds the initial WAL open. The new worker touches both
-        # primary indexes, both table leaves and page one in a single commit.
+        # Expiry touches the active table, its PK and page one. A new
+        # deployment also changes history, its PK and any overflow.
+        sweep = body is None
         self.db.execute("UPDATE deploy_tokens SET uses=1")
         base,prefix = raw(self.path),raw(self.wal)
         trace = self.root/"trace"
         def write(path,inject=None):
+            cmd = arguments(path,"expire") if sweep else arguments(path,"save","new","fixture",body)
             flags = ["-e","inject="+inject] if inject else []
             return subprocess.run(["strace","-qq","-o",trace,"-e","trace=fcntl,fsync,pwrite64",
-                *flags,*arguments(path,"save","new","fixture",body)],cwd=self.root,capture_output=True,timeout=8)
+                *flags,*cmd],cwd=self.root,capture_output=True,timeout=8)
         # First-owner recovery adds fcntl calls. Calibrate on the same
         # cold file pair used for each fault, with no live stock opener.
         baseline_path = self.root/"baseline.db"
         pair(baseline_path,base,prefix)
         baseline = write(baseline_path)
-        self.assertEqual((baseline.returncode,baseline.stdout),(0,b"1\n"))
+        self.assertEqual((baseline.returncode,baseline.stdout),(0,b"2\n" if sweep else b"1\n"))
         lines = trace.read_text().splitlines()
         loan, = [i for i,s in enumerate(lines) if "l_start=120," in s and "F_WRLCK" in s and "l_len=1}" in s]
         pre = sum(s.startswith("pwrite64(") for s in lines[:loan])
@@ -311,7 +367,7 @@ class TestDeployment(unittest.TestCase):
                 path = self.root/f"cut{i}.db"
                 pair(path,base,prefix)
                 p = write(path,fault)
-                self.assertEqual((p.returncode,p.stdout),(-9,b"") if "SIGKILL" in fault else (0,b"0\n"))
+                self.assertEqual((p.returncode,p.stdout),(-9,b"") if "SIGKILL" in fault else (0,b"-1\n" if sweep else b"0\n"))
                 self.assertIn("SIGKILL" if "SIGKILL" in fault else "INJECTED",trace.read_text())
                 cold = self.root/f"cold{i}.db"
                 pair(cold,raw(path),raw(path.with_suffix(".db-wal")))
@@ -319,8 +375,14 @@ class TestDeployment(unittest.TestCase):
                 with closing(sqlite3.connect(cold)) as stock:
                     self.assertEqual(candidate,result(stock.execute(RESTORE).fetchall(),9))
                     rows = snapshot(stock)
-                    self.assertEqual([len(rows[t]) for t in TABLES[1:3]],[visible,visible])
-                    if visible:
+                    if sweep:
+                        expected = snapshot(self.db)
+                        if visible:
+                            expected["active_deployments"] = []
+                        self.assertEqual(rows,expected)
+                    else:
+                        self.assertEqual([len(rows[t]) for t in TABLES[1:3]],[visible,visible])
+                    if visible and not sweep:
                         self.assertEqual(rows["deployments"][0][3],body)
                         self.assertEqual(rows["active_deployments"][0][1:],("fixture","new",rows["deployments"][0][8]))
                     self.assertEqual(stock.execute("PRAGMA integrity_check").fetchall(),[("ok",)])

@@ -155,6 +155,13 @@ fn deployment(path: const u8[:], op: const u8[:], id: const u8[:], name: const u
         if !sql_query(db,"SELECT worker_name, deployment_id, source, config_json, assets_json, server_modules_json, asset_headers, temporary, expires_at_ms FROM deployments WHERE deployment_id = ?",params,rows) { abort("rollback source"); }
         write_stdout(rows.raw[..]);
     } else if op == "rollback" { print(ctrl_rollback(g_storage,name,id)); }
+    else if op == "undeploy" { print(ctrl_undeploy(g_storage,name)); }
+    else if op == "expire" {
+        if ctrl_expire_deployments(g_storage,4102444800000) {
+            let slot = ddsql::owner(db);
+            print(ddsql::pool[slot].changes);
+        } else { print(-1); }
+    }
     else if op == "checkpoint" { print(dd_db_checkpoint(db)); }
     else { abort("unknown deployment command"); }
     dd_db_close(db);

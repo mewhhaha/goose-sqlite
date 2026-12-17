@@ -10,17 +10,51 @@ struct Deployment {
     active: const u8[:],
 }
 
-fn retained(db: Database, active: const Row&) -> bool {
+// Both LEFT JOINs use BINARY comparison. An active pointer with no matching
+// (worker, deployment) projects NULLs, including when the ID alone matches.
+fn deployment_join(db: Database, row: const Row&, other: Row&, detail: bool) -> i64 {
+    let root = if detail { 4 } else { 2 };
     var cur = Cursor { db: db, .. };
-    var d = Row {};
-    if start(cur,2).len != 0 { return false; }
+    if start(cur,root).len != 0 { return -1; }
     loop {
-        let more,err = next(cur,d);
-        if err.len != 0 || !more || !control_record(2,d.values[..]) { return false; }
-        if bytes(d,d.values[0]) == bytes(active,active.values[1]) {
-            return bytes(d,d.values[1]) == bytes(active,active.values[0]);
-        }
+        let more,err = next(cur,other);
+        if err.len != 0 { return -1; }
+        if !more { return 0; }
+        if !control_record(root,other.values[..]) { return -1; }
+        if bytes(row,row.values[0]) == bytes(other,other.values[1])
+            && bytes(row,row.values[1]) == bytes(other,other.values[0]) { return 1; }
     }
+}
+
+// Evaluate the predicate under WRITE against the same view that supplies
+// the delete keys. A deployment with the same worker but a different ID
+// can never qualify its replacement. Keep history and its overflow intact.
+fn withdraw_active(tx: ChangeSet&, worker: const u8[:], sweep: bool, now: i64) -> i64 {
+    let db = tx.db;
+    if !control_layout(db) { return -1; }
+    var cur = Cursor { db: db, .. };
+    if start(cur,4).len != 0 { return -1; }
+    var active = Row {};
+    var history = Row {};
+    var removals = Revisions {};
+    loop {
+        let more,err = next(cur,active);
+        if err.len != 0 { return -1; }
+        if !more { break; }
+        if !control_record(4,active.values[..]) { return -1; }
+        if sweep {
+            let match_count = deployment_join(db,active,history,false);
+            if match_count < 0 { return -1; }
+            if match_count == 0 || history.values[8].integer != 1
+                || history.values[9].kind == Kind.Null || history.values[9].integer > now { continue; }
+        } else if bytes(active,active.values[0]) != worker { continue; }
+        if !append_change(removals,active.payload[..],Action.Remove) { return -1; }
+    }
+    if removals.entries.len == 0 { return 0; }
+    if stage_rows(tx,4,removals,0).len != 0 || !control_layout(local_view(tx)) { return -1; }
+    bump_generation(tx);
+    tx.ready = true;
+    return removals.entries.len;
 }
 
 fn encode_frames(op: Deployment, image: const u8[:], prefix: WalSeed,
@@ -35,7 +69,8 @@ fn encode_frames(op: Deployment, image: const u8[:], prefix: WalSeed,
         return "invalid active pointer";
     }
     if op.history.len == 0 {
-        if !retained(db,a) { return "deployment not retained"; }
+        var history = Row {};
+        if deployment_join(db,a,history,false) != 1 { return "deployment not retained"; }
     } else {
         var d = Row {};
         d.payload.append(op.history);
