@@ -11,6 +11,7 @@ from dd_cache import payload
 from dd_sql import CMD
 from dd_storage import run, shard
 from dd_write import apply, batch
+from wal_append import raw
 
 
 def key(i,width):
@@ -153,3 +154,125 @@ class TestTree(unittest.TestCase):
         for i in range(24):
             self.assertEqual(run(self.root,"cache","put","ns",key(i,960),payload(b"a"*2400)),b"1\n")
         self.assertEqual(self.verify(db)[2],self.path.stat().st_size//4096)
+
+    def interrupted(self,count,frames,kv=False,remove=False):
+        db = self.seed(count,960,kv)
+        k = key(count,960)
+        if remove:
+            self.assertEqual(run(self.root,"cache","put","ns",k,payload(b"x"*2400)),b"1\n")
+            run(self.root,"checkpoint")
+        # A stock commit supplies an independently validated prior prefix.
+        db.execute("UPDATE state_floor SET version=2" if kv else
+                   "UPDATE cache_entries SET status=203 WHERE rowid=1")
+        # Capture an unbackfilled pair without closing an owner-process fd.
+        base = raw(self.path)
+        prefix = raw(self.wal)
+        self.assertGreater(len(prefix),32)
+        before = self.verify(db)
+        db.close()
+        op = ("delete","ns",k) if remove else ("put","ns",k,payload(b"x"*2400))
+        cmd = ("disposable-write",self.path.name,"raw") if kv else ("disposable-storage","cache",*op)
+        stdin = batch(2,1,[(k,b"x"*2400,0,0)]) if kv else b""
+
+        def launch(folder,fault=None):
+            dest = folder/self.path.relative_to(self.root)
+            dest.parent.mkdir(exist_ok=True)
+            dest.write_bytes(base)
+            dest.with_suffix(".db-wal").write_bytes(prefix)
+            (folder/"control.db").write_bytes((self.root/"control.db").read_bytes())
+            opts = ["-e","inject="+fault] if fault else []
+            p = subprocess.run(["strace","-qq","-yy","-o",folder/"trace","-e","trace=pwrite64,fsync",*opts,
+                                *CMD,*cmd],input=stdin,cwd=dest.parent,env={},capture_output=True,timeout=10)
+            trace = (folder/"trace").read_text()
+            if fault:
+                self.assertIn("SIGKILL",trace)
+                self.assertEqual(p.returncode,-9)
+            else:
+                self.assertEqual((p.returncode,p.stderr),(0,b""))
+            self.assertTrue(dest.with_suffix(".db-wal").read_bytes().startswith(prefix))
+            return dest,trace.splitlines()
+
+        def outcome(file,committed):
+            with closing(sqlite3.connect(file)) as ref:
+                shape = self.verify(ref)
+                if not committed:
+                    self.assertEqual(shape,before)
+                if kv:
+                    self.assertEqual(ref.execute("SELECT version FROM state_floor").fetchone(),(3 if committed else 2,))
+                    rows = ref.execute("SELECT value FROM worker_kv WHERE key=?",(k,)).fetchall()
+                else:
+                    rows = ref.execute("SELECT body FROM cache_entries WHERE cache_key=?",(k,)).fetchall()
+                self.assertEqual(rows,[(b"x"*2400,)] if committed!=remove else [])
+                return shape
+
+        with TemporaryDirectory(dir=self.root) as tmp:
+            dest,lines = launch(Path(tmp))
+            self.assertEqual(dest.with_suffix(".db-wal").stat().st_size-len(prefix),frames*4120)
+            after = outcome(dest,True)
+            self.assertEqual(after[1],before[1]+(-1 if remove else 1))
+        for call,expected in (("pwrite64",2*frames),("fsync",1)):
+            calls = [s for s in lines if s.startswith(call+"(")]
+            events = [i+1 for i,s in enumerate(calls) if f"/{self.wal.name}>" in s]
+            self.assertEqual(len(events),expected)
+            for i in events:
+                with self.subTest(call=call,cut=i), TemporaryDirectory(dir=self.root) as tmp:
+                    folder = Path(tmp)
+                    dest,_ = launch(folder,f"{call}:signal=SIGKILL:when={i}")
+                    twin = folder/"stock.db"
+                    twin.write_bytes(dest.read_bytes())
+                    twin.with_suffix(".db-wal").write_bytes(dest.with_suffix(".db-wal").read_bytes())
+                    committed = call=="fsync"
+                    expected_shape = outcome(twin,committed)
+                    self.assertEqual(expected_shape,after if committed else before)
+                    run(folder,"checkpoint",*(["x"] if kv else []))
+                    self.assertEqual(outcome(dest,committed),expected_shape)
+
+    def test_split_cuts(self):
+        self.interrupted(624,12)
+
+    def test_merge_cuts(self):
+        self.interrupted(624,7,remove=True)
+
+    def test_floor_cuts(self):
+        self.interrupted(124,11,kv=True)
+
+    def test_growth_io(self):
+        db = self.seed(124,960)
+        db.execute("UPDATE cache_entries SET status=202 WHERE rowid=1")
+        pin = sqlite3.connect(self.path,isolation_level=None)
+        self.addCleanup(pin.close)
+        pin.execute("BEGIN")
+        self.assertEqual(pin.execute("SELECT count(*) FROM cache_entries").fetchone(),(124,))
+        trace = self.root/"io"
+        reads = []
+        wall = []
+        for i in range(124,188):
+            previous = self.wal.stat().st_size
+            args = ("cache","put","ns",key(i,960),payload(b"x"*2400))
+            command = ["strace","-qq","-yy","-o",trace,"-e","trace=pread64,pwrite64"]
+            self.assertEqual(run(self.root,*args,trace=command),b"1\n")
+            lines = trace.read_text().splitlines()
+            def total(op,path):
+                return sum(int(s.rsplit(" = ",1)[1]) for s in lines if s.startswith(op+"(") and f"<{path}>" in s)
+            base = total("pread64",self.path)
+            log = total("pread64",self.wal)
+            written = total("pwrite64",self.wal)
+            self.assertEqual(total("pwrite64",self.path),0)
+            self.assertEqual(written,self.wal.stat().st_size-previous)
+            self.assertTrue(0 < written <= 12*4120)
+            self.assertLessEqual(base,32*4096)
+            self.assertGreaterEqual(log,previous)
+            reads.append(log)
+            wall.append(written)
+            if i in (124,139,155,171,187):
+                shape = self.verify(db)
+                print("growth rows",i+1,"pages",shape[2],"prior WAL",previous,
+                      "base read",base,"WAL read",log,"WAL write",written,flush=True)
+        self.assertGreater(reads[-1],20*reads[0])
+        self.assertEqual(pin.execute("SELECT count(*) FROM cache_entries").fetchone(),(124,))
+        pin.rollback()
+        self.assertEqual(db.execute("SELECT count(*) FROM cache_entries").fetchone(),(188,))
+        print("growth WAL bytes per value byte",round(sum(wall)/(64*2400),3),
+              "frame range",min(wall)//4120,max(wall)//4120,flush=True)
+        run(self.root,"checkpoint")
+        self.verify(db)
