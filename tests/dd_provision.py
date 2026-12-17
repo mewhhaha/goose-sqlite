@@ -220,6 +220,15 @@ class TestProvision(unittest.TestCase):
             self.run_owner(path,rc=3)
             self.assertEqual((raw(path),raw(journal)),(image,damaged))
 
+    def cold_stock(self,path,count):
+        twin = path.parent/"stock.db"
+        twin.write_bytes(raw(path))
+        Path(str(twin)+"-wal").write_bytes(raw(Path(str(path)+"-wal")))
+        with closing(sqlite3.connect(twin)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            tables = db.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()
+            self.assertEqual(tables,[(t,) for t in TABLES[:count]])
+
     def test_wal_cuts(self):
         for count in (0,1):
             seed = self.child(f"wal{count}")
@@ -235,6 +244,7 @@ class TestProvision(unittest.TestCase):
                     cut = self.child(f"tail{count}-{size}")
                     cut.write_bytes(base)
                     Path(str(cut)+"-wal").write_bytes(log[:size])
+                    self.cold_stock(cut,3 if size==len(log) else count)
                     self.run_owner(cut)
                     self.assertEqual(self.run_owner(cut,"checkpoint"),b"0\n")
                     self.assertEqual(len(self.oracle(cut)["deployments"]),count)
@@ -253,7 +263,7 @@ class TestProvision(unittest.TestCase):
                 cmd = ["strace","-qq","-o",trace,"-e","trace=fcntl",*arguments(path,"start-save","goose")]
                 with subprocess.Popen(cmd,cwd=path.parent,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
                     try:
-                        target = "l_start=120," if mode=="wal" else "l_start=1073741824, l_len=512"
+                        target = "l_start=120, l_len=2" if mode=="wal" else "l_start=1073741824, l_len=512"
                         deadline = time.monotonic()+5
                         while time.monotonic()<deadline and p.poll() is None:
                             if trace.exists() and any(target in line and "EAGAIN" in line
@@ -283,6 +293,7 @@ class TestProvision(unittest.TestCase):
                 path = self.child(str(size))
                 path.write_bytes(base)
                 Path(str(path)+"-wal").write_bytes(log[:size])
+                self.cold_stock(path,3 if size==len(log) else 0)
                 self.run_owner(path)
                 self.assertEqual(self.run_owner(path,"checkpoint"),b"0\n")
                 self.assertEqual(self.oracle(path)["deployments"],[])
@@ -296,3 +307,26 @@ class TestProvision(unittest.TestCase):
         wal.write_bytes(wrong)
         self.run_owner(path,rc=3)
         self.assertEqual((raw(path),raw(wal)),(base,wrong))
+
+    def test_resize(self):
+        # Start from a one-page WAL database, then commit the missing
+        # seven pages and data without a checkpoint. Simulate the pager's
+        # ascending body writes before the final page-one update.
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+        base = raw(self.path)
+        self.assertEqual(self.run_owner(self.path,"start-save","fresh"),b"1\n")
+        log = raw(Path(str(self.path)+"-wal"))
+        self.assertEqual(self.run_owner(self.path,"checkpoint"),b"0\n")
+        final = raw(self.path)
+        self.assertEqual((len(base),len(final)),(4096,32768))
+        for size in (4097,8191,8192,16391,28672,32767,32768):
+            with self.subTest(size=size):
+                path = self.child(f"resize{size}")
+                path.write_bytes(base+final[4096:size])
+                Path(str(path)+"-wal").write_bytes(log)
+                self.cold_stock(path,3)
+                self.run_owner(path)
+                self.assertEqual(self.run_owner(path,"checkpoint"),b"0\n")
+                self.assertEqual(raw(path),final)
+                self.assertEqual(self.oracle(path)["active_deployments"][0][2],"fresh")

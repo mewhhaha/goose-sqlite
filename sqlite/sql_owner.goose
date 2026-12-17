@@ -8,6 +8,7 @@ import sqlite.linux_store;
 import sqlite.memory;
 import sqlite.leaf;
 import linux.file;
+import linux.lock;
 import sqlite.sql_write;
 import sqlite.sql_control;
 import sqlite.sql_observer;
@@ -298,13 +299,31 @@ fn kv_value(c: Connection&, db: sqlite::Database) -> i64 {
     return 1;
 }
 
+// During first open a peer can publish a new schema between sampling
+// the two header copies and taking a reader slot. Stabilize that handoff
+// only for the startup statements. Never wait or promote while holding it.
+fn statement_pin(c: Connection&) -> pager_linux::Pin {
+    let startup = c.provision && (c.plan == Plan.Wal || c.plan == Plan.CheckCatalog);
+    if startup {
+        let rc = linux::lock_shared(c.reader.shm,pager_linux::WAL_WRITE,2);
+        if rc != 0 { return if linux::lock_busy(rc) { pager_linux::Pin.Busy } else { pager_linux::Pin.Refused }; }
+    }
+    let pin = if pager_linux::index_header(c.reader.region,c.reader.header[..]) {
+        pager_linux::pin_slot(c.reader,true)
+    } else { pager_linux::Pin.Refused };
+    if startup && linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,2) != 0 {
+        close(c.db);
+        return pager_linux::Pin.Refused;
+    }
+    return pin;
+}
+
 fn read(c: Connection&) -> i64 {
     var wait = pager_linux::BusyWait {};
     var image: u8[>..] = [];
     var log: u8[>..] = [];
     loop {
-        if !pager_linux::index_header(c.reader.region,c.reader.header[..]) { return -1; }
-        let pin = pager_linux::pin_slot(c.reader,true);
+        let pin = statement_pin(c);
         if pin == pager_linux::Pin.Pinned {
             c.reader.pinned = true;
             let status = pager_linux::copy_pinned(c.reader,image,log,false);

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 REQUIRED = {
-    "dd-provision": ("dd_provision", {"TestProvision": "new migration reject compete pinned creation_cuts torn wal_cuts stock_start first_generation"}),
+    "dd-provision": ("dd_provision", {"TestProvision": "new migration reject compete pinned creation_cuts torn wal_cuts stock_start first_generation resize"}),
     "dd-deploy": ("dd_deploy", {"TestDeployment": "settings publish restore failure contention interrupted checkpoint_cuts"}),
     "dd-checkpoint": ("dd_checkpoint", {"TestCheckpoint": "truncate busy refusal dd faults interrupt live_cuts mixed reset_sequence waiting_writer"}),
     "dd-observer": ("dd_observer", {"TestObserver": "persistent external local cancel isolation pinned busy schedule", "TestLane": "stock local capture payload failed_release", "TestMemory": "point notify transfer revision race counter"}),

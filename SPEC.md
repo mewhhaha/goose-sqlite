@@ -91,11 +91,12 @@ Pinned [DD storage](https://github.com/mewhhaha/dd/blob/ca6dff2f2a5a09cafd2ce8e2
 | new | Missing file, zero bytes, stock VACUUM and uninitialized WAL. Compare typed settings, exact sqlite_schema, empty result, save, checkpoint, stable inode and independent CLI integrity. Handle stock last-close WAL removal. |
 | migration | Stock DELETE, cold WAL and live WAL with zero to three DD definitions. Preserve metadata, rowids, existing rows and token history. Advance the schema cookie once per missing table. Repeat initialization. |
 | reject | Fail closed for mismatched columns, wrong order, extra indexes, unsupported page sizes, symlinks, orphan sidecars and truncated databases without matching recovery evidence. |
-| compete, stock_start | Race six Goose processes on missing and blank WAL controls. Require every distinct deployment. Trace a real lock conflict against stock's first uncommitted DDL in both journal modes and retain both writers. |
+| compete, stock_start | Race six Goose processes on missing and blank WAL controls. Require every distinct deployment. Trace a real lock conflict on the database range or the shared WRITE and CKPT guard against stock's first uncommitted DDL in both journal modes and retain both writers. |
 | pinned | Keep stock's old catalog visible until its read transaction ends. Refuse TRUNCATE until release. Commit through stock and compare restored rows. |
 | creation_cuts | Kill at each journal and database write, seven syncs and unlink on creation and DELETE migration. Inject ENOSPC and EIO. Independent stock first open must see the original or final catalog at the journal decision point. Goose must restart from the same interrupted bytes. |
 | torn | Simulate short database writes with an armed journal. Reject a damaged journal without modifying either file. |
-| wal_cuts, first_generation | Restart interrupted catalog appends, including a partial generation header, old committed prefix, partial frame and full commit. Refuse a mismatched WAL tail. Checkpoint and compare with stock. |
+| wal_cuts, first_generation | Restart interrupted catalog appends, including a partial generation header, old committed prefix, partial frame and full commit. Refuse a mismatched WAL tail. Independently reopen each interrupted pair with stock before retrying with Goose. |
+| resize | Compare stock and Goose over partially backfilled catalog growth, including cuts within a page. Require byte-exact completion and the same deployment. |
 
 Keep the database, journal, WAL and SHM in a private directory without aliases or external replacement. The [pager contract](PAGER.md#control-first-open) assumes local SQLite-compatible file locks. Unsupported versions and non-prefix catalogs require explicit migration. These tests cannot establish real power-loss safety, concurrent service cutover, arbitrary SQL, or full native startup.
 
