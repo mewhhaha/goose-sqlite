@@ -50,7 +50,7 @@ class TestWindow(unittest.TestCase):
 
     def trace(self,path,*command,stdin=b""):
         trace = self.root/"trace"
-        proc = subprocess.run(["strace","-qq","-yy","-e","trace=pread64,pwrite64","-o",trace,
+        proc = subprocess.run(["strace","-qq","-yy","-e","trace=pread64,pwrite64,mmap","-o",trace,
                                *CMD,*command],cwd=path.parent,input=stdin,env={},capture_output=True,timeout=20)
         self.assertEqual((proc.returncode,proc.stderr),(0,b""))
         lines = trace.read_text().splitlines()
@@ -62,7 +62,9 @@ class TestWindow(unittest.TestCase):
             return sum(int(line.split(" = ")[-1]) for line in lines if line.startswith(op+"(")
                        and f"<{filename}>" in line and " = -" not in line)
         wal = path.with_suffix(".db-wal")
-        self.counts = (sum(base),total("pread64",wal),total("pwrite64",path),total("pwrite64",wal))
+        mapped = sum(int(s.split(", ")[1]) for s in lines if s.startswith("mmap(")
+                     and f"<{wal}>" in s and " = -" not in s)
+        self.counts = (sum(base),mapped+total("pread64",wal),total("pwrite64",path),total("pwrite64",wal))
         print("window",command[0],path.stat().st_size,"base/WAL bytes read then written",self.counts,flush=True)
         return proc.stdout
 

@@ -47,3 +47,11 @@ done
 if [[ ${DD_COLD_PHASES:-0} == 1 ]]; then /usr/bin/python3 -B tests/dd_cold.py "$stage"; fi
 cd "$stage"
 PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$rev" "$codecs" "$https" "$stock"
+if [[ ${DD_MATCHED_READS:-0} == 1 ]]; then
+    test -n "$stock" && test "${DD_COLD_PHASES:-0}" = 0 || exit 2
+    baseline=1ec79bb56eccd326f0fd57bc6206bdc3ad8aeb26
+    git -C "$root" cat-file -e "$baseline^{commit}"
+    echo "Comparing SQLite $baseline and $rev with the same scope policy"
+    PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_live_snapshot.py" "$root" "$baseline" "$codecs" "$https" ""
+    PYTHONPATH="$stage/integration" /usr/bin/python3 -uB "$root/tests/dd_matched.py" "$stock" "$stage/$baseline" "$stage/$rev"
+fi

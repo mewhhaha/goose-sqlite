@@ -21,7 +21,7 @@ class TestRanges(unittest.TestCase):
 
     def invoke(self,*args,trace=False,rc=0,mode="plain",full_bytes=None):
         log = self.root/"trace"
-        prefix = ["strace","-qq","-yy","-e","trace=pread64,pwrite64,write,writev","-o",log] if trace else []
+        prefix = ["strace","-qq","-yy","-e","trace=pread64,pwrite64,mmap,munmap,write,writev","-o",log] if trace else []
         p = subprocess.run([*prefix,*CMD,"disposable-storage",*args,mode],cwd=self.root,
                            env={},capture_output=True,timeout=45)
         self.assertEqual((p.returncode,p.stderr),(rc,b"measured\n"+(b"warm\n" if mode=="pair" else b"")))
@@ -39,6 +39,10 @@ class TestRanges(unittest.TestCase):
                 if "/state/shard-" not in line:
                     continue
                 self.assertFalse(line.startswith("pwrite64("))
+                if line.startswith("mmap(") and ".db-wal>" in line and " = -" not in line:
+                    self.assertIn("PROT_READ, MAP_SHARED",line)
+                    self.assertIn(", 0x1000)",line)
+                    wal += int(line.split(", ")[1])
                 if not line.startswith("pread64("):
                     continue
                 size = int(line.rsplit(" = ",1)[1])
@@ -309,6 +313,44 @@ class TestRanges(unittest.TestCase):
                     f.write(clean)
             self.assertEqual(self.invoke(*self.point,mode="pair"),self.stock_point(db))
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+
+    def test_transfer(self):
+        db = self.seed()
+        for _ in range(33):
+            db.execute("UPDATE state_floor SET version=version+1")
+        self.assertEqual(self.invoke(*self.point,mode="pair",trace=True)[0],self.stock_point(db))
+        log = self.root/"trace"
+        lines = log.read_text().splitlines()
+        start = next(i for i,s in enumerate(lines) if 'measured\\n' in s)
+        maps = [i for i,s in enumerate(lines) if i>start and s.startswith("mmap(") and ".db-wal>" in s]
+        self.assertEqual(len(maps),1)
+        call = lines[maps[0]]
+        self.assertIn(", 131072, PROT_READ, MAP_SHARED,",call)
+        self.assertIn(f"munmap({call.split(' = ')[1]}, 131072)",'\n'.join(lines[maps[0]+1:]))
+        n = sum(s.startswith("mmap(") for s in lines[:maps[0]+1])
+        p = subprocess.run(["strace","-qq","-yy","-o",log,"-e","trace=mmap,pread64,write",
+            "-e",f"inject=mmap:error=ENOMEM:when={n}",*CMD,"disposable-storage",*self.point,"pair"],
+            cwd=self.root,env={},timeout=20,capture_output=True)
+        self.assertEqual((p.returncode,p.stdout),(0,self.stock_point(db)))
+        failed, = [s for s in log.read_text().splitlines() if "INJECTED" in s]
+        self.assertIn(".db-wal>",failed)
+        events = log.read_text().split('measured\\n',1)[1].split('warm\\n',1)[0]
+        self.assertEqual(sum(int(s.split(" = ")[-1]) for s in events.splitlines()
+            if s.startswith("pread64(") and ".db-wal>" in s),32+33*4120)
+        # Even obsolete pages in the mapped middle are checksummed.
+        clean = self.wal.read_bytes()
+        for at in (4096,32+16*4120+24+123,33*4096-1):
+            def damage():
+                with self.wal.open("r+b",buffering=0) as f:
+                    f.seek(at)
+                    f.write(bytes([clean[at]^1]))
+            try:
+                self.interleave(db,damage,reject=True)
+            finally:
+                with self.wal.open("r+b") as f:
+                    f.write(clean)
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
 
     def test_bounds(self):
         db = self.seed()

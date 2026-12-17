@@ -149,6 +149,27 @@ fn pinned_page(w: Window&, n: i64) -> const u8[:] {
 // Validate the complete pinned WAL prefix in bounded batches. Keep only
 // frame numbers, the compact stock wal-index and final checksum state.
 fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
+    var region = linux::Region {};
+    return scan_pages(w,mx,expected,region,0);
+}
+
+// Only the immutable committed prefix under a held nonzero mark and
+// checkpoint guard qualifies. Never map the partial physical last page.
+fn read_query(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&) -> bool {
+    let mx: i64 = binary::u32le(r.header[..],16);
+    if !r.pinned || r.slot < 1 || r.slot > 4 || mx < 8 || mx > sqlite::LIVE_FRAMES {
+        return checked_window(w,r,kind,proof);
+    }
+    // Leave the first physical page (including the 32 byte header)
+    // on pread. Both paths together transfer the exact same bytes.
+    let size = min(1048576,((32+mx*sqlite::FRAME_SIZE)/4096-1)*4096);
+    var region = linux::Region {};
+    if linux::map_shared(w.wal,4096,size,false,region) != 0 { return checked_window(w,r,kind,proof); }
+    let ok = scan_pages(w,mx,r.header[..],region,size);
+    return linux::unmap(region) == 0 && ok && checked_catalog(w,kind,proof);
+}
+
+fn scan_pages(w: Window&, mx: i64, expected: const u8[:], region: const linux::Region&, mapped: i64) -> bool {
     if mx < 0 || mx > sqlite::LIVE_FRAMES || w.data.len != 0 { return false; }
     var info = linux::FileStat {};
     if linux::stat(w.db,info) != 0 || info.size < 4096 || info.size > WINDOW_LIMIT*4096 { return false; }
@@ -170,8 +191,21 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
         var highest = 0;
         var prior = 0;
         while end.frames < mx {
-            let count = min(16,mx-end.frames);
-            if !read_exact(w.wal,32+end.frames*sqlite::FRAME_SIZE,chunk[..count*sqlite::FRAME_SIZE]) { return false; }
+            let count = min(if mapped > 0 { 15 } else { 16 },mx-end.frames);
+            let start = 32+end.frames*sqlite::FRAME_SIZE;
+            let bytes = count*sqlite::FRAME_SIZE;
+            // A chunk may straddle either edge of the mapping. Refill
+            // failed or uncovered portions before validating any frames.
+            var filled = 0;
+            if mapped > 0 && start < 4096+mapped {
+                filled = min(bytes,max(0,4096-start));
+                if filled > 0 && !read_exact(w.wal,start,chunk[..filled]) { return false; }
+                let through = min(bytes,4096+mapped-start);
+                if through > filled && linux::read_region(region,start+filled-4096,chunk[filled..through]) == 0 {
+                    filled = through;
+                }
+            }
+            if filled < bytes && !read_exact(w.wal,start+filled,chunk[filled..bytes]) { return false; }
             for j in count {
                 let frame = chunk[j*sqlite::FRAME_SIZE..(j+1)*sqlite::FRAME_SIZE];
                 let n: i64 = binary::u32be(frame,0);

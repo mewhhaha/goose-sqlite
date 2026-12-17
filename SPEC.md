@@ -1064,7 +1064,7 @@ is uncontrolled. Timings are diagnostic, with no performance parity claim.
 
 Both profiles run `tests/gate.py dd-ranges` through the direct memory64 owner. Stage DD's pinned state_kv_list_json, state_kv_get, memory_items and memory_point in the isolated DD driver. The [#83](https://github.com/mewhhaha/dd/issues/83) workload uses 100000 keys across 32 file-backed stock shards, an exclusive nonempty cursor at 90%, ten results, tombstones, Unicode, missing prefixes and pages crossing promoted keys. Seek to the greater of prefix and cursor in each BINARY primary index. Preserve DD's prefix check, merge and value fetches. The pinned DD contract still treats an empty cursor as absent. An explicit cursor after the empty key requires a bridge change. The [#84](https://github.com/mewhhaha/dd/issues/84) workload uses 1000 fields of 151 bytes, the capped initial page, last-key and missing point reads and a stale revision check. The full JS snapshot has its own separate gate below. General Memory list and arbitrary SQL remain unsupported.
 
-`tests/dd_ranges.py` reports startup separately from measured storage operations using a marker after the shard handles are warm. Sum successful shard database and WAL preads separately, including all validation chunks. Stock readers retain the original snapshot while stock extends every WAL from one frame to 33. Only the floor page changes, so the queried values come from the base. Ordinary calls require a complete scan per statement. Compare with the explicit [synchronous read scope](PAGER.md#scoped-wal-prefix-reuse). Cold starts without prefix evidence and warm repeats the same DD operation before releasing the read marks. Both run with initialized handles. Warm includes teardown. The read scope does not span independent requests. No change to DD, default registration or the production launcher.
+`tests/dd_ranges.py` reports startup separately from measured storage operations using a marker after the shard handles are warm. Sum successful shard database and WAL reads separately. For committed prefix validation, include the successful read-only WAL mapping extent as well as preads. These are logical bytes, not physical disk I/O. Stock readers retain the original snapshot while stock extends every WAL from one frame to 33. Only the floor page changes, so the queried values come from the base. Ordinary calls require a complete scan per statement. Compare with the explicit [synchronous read scope](PAGER.md#scoped-wal-prefix-reuse). Cold starts without prefix evidence and warm repeats the same DD operation before releasing the read marks. Both run with initialized handles. Warm includes teardown. The read scope does not span independent requests. No change to DD, default registration or the production launcher.
 
 | Measured DD call | Base bytes each | Full WAL bytes, 1 / 33 frames | Cold scoped WAL bytes, 1 / 33 | Warm scoped WAL bytes, either |
 |---|---:|---:|---:|---:|
@@ -1074,6 +1074,18 @@ Both profiles run `tests/gate.py dd-ranges` through the direct memory64 owner. S
 
 The 32 independent shard prefixes must each be scanned once on a cold page. A warm hit reads the 32-byte WAL header and checks the publication again. A query whose data lives in WAL also reads the relevant pages. The gate checks reply bytes, validation traffic and unchanged warm base reads. It reports nearest-rank p50 and p95 nanoseconds over 31 interleaved rounds using clock_ns without strace. These are local storage-call measurements. Host contention and filesystem cache state influence timing. Startup scans, JS, network and the Linux standard gate are separate.
 
+* TestRanges.transfer checks the complete 33-frame prefix, including
+  obsolete-frame corruption in three mapped positions, exact unmap,
+  forced ENOMEM with complete pread fallback, stock TRUNCATE and reopen.
+  A held nonzero reader mark and shared checkpoint guard protect the
+  read-only range. At eight or more frames use up to 1 MiB of complete
+  pages starting at file offset 4096, copying at most 15 frames at once.
+  Read the ends, any uncovered suffix and failed transfers with pread.
+  Release before returning, including checksum failure. No mapping spans
+  statements. All frame checks, read mark rules and whole-prefix fallback
+  remain mandatory. Mapping assumes cooperating SQLite locks and a healthy
+  local filesystem. Truncation outside the locking protocol or a mapped
+  media error can fault the process. Device qualification remains open.
 * TestRanges.generation interleaves a stock append, full backfill with a blocked TRUNCATE, equal-length generation recycle between scopes and cold reopen. Check stock values, WAL-resident pages and integrity.
 * TestRanges.damage rejects five changes during a held mark, including same-length obsolete-frame corruption and a short committed tail. Restore only the disposable input after each injection.
 * TestRanges.bounds checks a hit at 256 frames and full validation on the same prefix with an incomplete unpublished tail or 257 committed frames.
@@ -1261,6 +1273,24 @@ TestSurvivor.invalid_base damages the checkpointed KV primary-index root after a
 The window's latest-frame map is bounded by the validated WAL prefix. Require
 `dd-survivor`, `dd-reuse` and `dd-ranges` for interrupted publication, scoped
 restoration and multi-page reads after compaction of repeated frame numbers.
+
+### Matched whole-server reads
+
+Set `DD_MATCHED_READS=1` with the ordinary gate and pinned stock DD.
+Use full history for the SQLite checkout. The script compiles the same
+server twice with the same profile, flags and siblings, changing only
+the SQLite revision from 1ec79bb to HEAD. Run Linux L80's unmodified
+list, default and point requests. Keep ordinary and opt-in scoped lists
+separate. The one-frame control and 33-frame case both hold a stock
+reader, with 32 more stock updates in the latter. Each MATCH line gives
+trial, fixture, frames per shard, provider, scope, first, p50 and p95 ms.
+Each trial has 31 warm samples. Reverse provider order for trial two.
+IO uses a separate clone with four traced warm calls and reports base
+pread, WAL pread and WAL mapping counts and bytes, then the first call.
+Count a mapping as its virtual extent. The mapped interior and read
+edges are disjoint on this successful path. One ordinary 33-frame list
+still validates 5,711,664 bytes, including 42 mappings of 131,072 bytes.
+No file timestamp, historical checksum or unlocked mark authorizes reuse.
 
 ### Matched DD startup and request costs
 

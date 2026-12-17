@@ -5,6 +5,7 @@ import json
 import os
 import dd_cold
 import dd_admin
+import dd_matched
 import dd_prefix_live
 import re
 from pathlib import Path
@@ -298,12 +299,14 @@ if __name__=="__main__":
                     reference=label=="stock"
                     scoped=label=="scoped"
                     exe=oracle if reference else server
-                    status,counts,first=io.run(data,exe,reference,"list",100000,files,frames,True,4,scoped)
+                    status,counts,first=dd_matched.trace_reads(data,exe,reference,"list",100000,files,frames,scoped=scoped)
                     assert status==200
                     if not reference:
                         assert counts[1]==4*224*4096
                         scans=32 if scoped else 42
-                        assert counts[3]==4*(scans*(32+4120*frames)+(42-scans)*32)
-                    print("PASS v1",label,"HTTP",status,frames,"frames, 4 reads, base and WAL calls/bytes",counts,"first",first)
+                        maps = 4*scans if frames==33 else 0
+                        assert counts[4:]==[maps,maps*131072],counts
+                        assert counts[3]+counts[5]==4*(scans*(32+4120*frames)+(42-scans)*32),counts
+                    print("PASS v1",label,"HTTP",status,frames,"frames, 4 reads, base pread, WAL pread and WAL mmap calls/bytes",counts,"first",first)
     else:
         print("NOT RUN admin lifecycle, Memory, scope and freshness contracts. Supply the pinned stock DD executable.")
