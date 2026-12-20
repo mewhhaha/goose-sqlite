@@ -322,13 +322,13 @@ fn mutate_window(w: Window&, key: sqlite::IndexKey, record: const u8[:],
 }
 
 fn publish_window<S>(w: Window&, r: WalReader&, dir: const linux::Directory&,
-                     observer: S&, coalesce: bool = false) -> sqlite::Outcome {
+                     observer: S&) -> sqlite::Outcome {
     var reader = ByteChecksum {};
-    return publish_window_reader(w,r,dir,observer,reader,coalesce);
+    return publish_window_reader(w,r,dir,observer,reader);
 }
 
 fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Directory&,
-                              observer: S&, reader: R&, coalesce: bool = false) -> sqlite::Outcome {
+                              observer: S&, reader: R&) -> sqlite::Outcome {
     if !seal_space(w) || w.numbers.len >= w.budget { return sqlite::Outcome.Rejected; }
     let db,err = sqlite::parse_geometry(fetch(w,1),w.pages*4096,true);
     if err.len != 0 { return sqlite::Outcome.Rejected; }
@@ -371,8 +371,8 @@ fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Direc
         sqlite::put32(frame,20,sum.b);
     }
     let old_mx = w.mx;
-    let outcome = if old_mx == 0 { publish_generation_reader(r,dir,w.head[..],w.frames[..],observer,w.region,reader,coalesce) }
-        else { publish_suffix_reader(r,old_mx,w.frames[..],w.region,observer,reader,coalesce,physical) };
+    let outcome = if old_mx == 0 { publish_generation_reader(r,dir,w.head[..],w.frames[..],observer,w.region,reader) }
+        else { publish_suffix_reader(r,old_mx,w.frames[..],w.region,observer,reader,physical) };
     if outcome == sqlite::Outcome.Committed {
         if r.slot >= 0 {
             // Reflect committed frames in w so caller can refresh connection WAL cache.

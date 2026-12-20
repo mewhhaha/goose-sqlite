@@ -421,6 +421,14 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_mov_rm(a, true, RSI, RSP, 40); // ptr
         x64_mov_rm(a, true, RDX, RSP, 32); // size
         host_range(a, RSI, RDX, fail);
+        // Preserve wtime's 4096-byte per-call write chunk contract (L8 partial I/O
+        // and rollback-journal fault boundaries) while still avoiding the 64 KiB
+        // support_enter bounce copy.
+        let write_ok = x64_new_label(a);
+        x64_cmp_ri(a, true, RDX, 4096);
+        x64_jcc(a, CC_BE, write_ok);
+        x64_mov_ri32(a, RDX, 4096);
+        x64_bind(a, write_ok);
         x64_add_rr(a, true, RSI, R12);     // guest buffer
         x64_mov_rm(a, true, RDI, RSP, 24); // fd
         x64_mov_rm(a, true, R10, RSP, 16); // offset
@@ -898,6 +906,16 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
     }
 }
 
+// Local copy of x64_vreg's float popper so support/fast_x64.goose builds cleanly
+// against both wtime v0.18.4 and the older pinned native_build.py wtime revision.
+fn gl_vs_pop_float(a: X64Asm&, vs: X64VState&, offsets: const i32[:], x: u8, wide: bool) {
+    let v = vs_pop_raw(a, vs, offsets);
+    let r, owned = vs_vval_to_readonly(a, vs, offsets, v, wide);
+    if wide { x64_movq_xmm_gpr(a, x, r); }
+    else { x64_movd_xmm_gpr(a, x, r); }
+    if owned { vs_free_reg(vs, r); }
+}
+
 // Inline CPUID-gated FMA3 directly inside x64_vreg for env::gs_mul_add / gs_mul_addf.
 // Preserves exact IEEE-754 canonical quiet NaN and portable fallback when FMA3 is absent.
 fn gl_vreg_fma(
@@ -927,10 +945,10 @@ fn gl_vreg_fma(
     }
     if !matched_fma { return false; }
     let is_f64 = idx == a.gl_fma64_idx;
-    // Pop z, y, x directly into XMM2, XMM1, XMM0 using x64_vreg's float popper.
-    vs_pop_float(a, vs, offsets, 2, is_f64);
-    vs_pop_float(a, vs, offsets, 1, is_f64);
-    vs_pop_float(a, vs, offsets, 0, is_f64);
+    // Pop z, y, x directly into XMM2, XMM1, XMM0 using the float popper.
+    gl_vs_pop_float(a, vs, offsets, 2, is_f64);
+    gl_vs_pop_float(a, vs, offsets, 1, is_f64);
+    gl_vs_pop_float(a, vs, offsets, 0, is_f64);
 
     let dst = vs_alloc_reg(a, vs, offsets, 0);
     let slow = x64_new_label(a);
@@ -1022,8 +1040,8 @@ fn gl_vreg_fcmp(
         return false;
     }
     let swap = k == 2 || k == 4; // lt / le swap operands so unordered -> false under A / AE
-    vs_pop_float(a, vs, offsets, if swap { 0 } else { 1 }, wide);
-    vs_pop_float(a, vs, offsets, if swap { 1 } else { 0 }, wide);
+    gl_vs_pop_float(a, vs, offsets, if swap { 0 } else { 1 }, wide);
+    gl_vs_pop_float(a, vs, offsets, if swap { 1 } else { 0 }, wide);
     let dst = vs_alloc_reg(a, vs, offsets, 0);
     if k == 0 {
         // eq: ZF=1 && PF=0

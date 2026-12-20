@@ -848,7 +848,7 @@ fn read_window(c: Connection&) -> i64 {
                 var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
                 var before: u8[56] = [0;56];
                 let candidate = scoped_reads >= 0 && guarded && pager_linux::wal_stamp(c.reader,before[..]);
-                let ready = pager_linux::read_query(w,c.reader,c.target,c.catalog,word_reader,candidate,true);
+                let ready = pager_linux::read_query(w,c.reader,c.target,c.catalog,word_reader,candidate);
                 let status = if ready { window_query(c,w) } else { -1 };
                 if status >= 0 && candidate { pager_linux::remember_prefix(c.prefix,w,c.reader,before[..]); }
                 if guarded && linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }

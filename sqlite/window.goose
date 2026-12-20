@@ -25,8 +25,8 @@ const ZERO_BLOCK: u8[65536] = [0;65536];
 var scratch_page: u8[4096] = [0;4096];
 var scan_branch: u8[4096] = [0;4096];
 // Single shared scratch buffer for mutually exclusive batched I/O paths
-// (scan_pages <= 34 frames = 140080B, revision_page <= 32 pages = 131072B,
-// read_kv_direct = 16384B, read_floor_direct = 8192B). Keeps RSS < 16 MiB.
+// (scan_pages <= 34 frames = 140080B, revision_page <= 16 pages = 65536B,
+// read_kv_direct = 12288B, read_floor_direct = 8192B). Keeps RSS < 16 MiB.
 var batch_buf: u8[140080] = [0;140080];
 
 fn zero_buffer(buf: u8[>..]&, length: i64) {
@@ -215,19 +215,18 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
 
 // Only the immutable committed prefix under a held nonzero mark and
 // checkpoint guard qualifies. Never map the partial physical last page.
-fn read_query<S>(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&, reader: S&, retain_directory: bool, direct_read: bool = false) -> bool {
+fn read_query<S>(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&, reader: S&, retain_directory: bool) -> bool {
     if !r.pinned || r.slot < 0 || r.slot > 4 { return false; }
     let mx: i64 = if r.slot == 0 { 0 } else { binary::u32le(r.header[..],16) };
     var region = linux::Region {};
     var mapped = 0;
-    if !direct_read && mx >= 8 && mx <= sqlite::LIVE_FRAMES {
+    if mx >= 8 && mx <= sqlite::LIVE_FRAMES {
         // Leave the header and both incomplete edges on pread. A failed
         // map uses exactly the same validator with a full pread transfer.
         let size = min(1048576,((32+mx*sqlite::FRAME_SIZE)/4096-1)*4096);
         if linux::map_shared(w.wal,4096,size,false,region) == 0 { mapped = size; }
     }
-    let full_index = if direct_read { retain_directory } else { retain_directory || mapped == 0 };
-    let ok = scan_pages(w,mx,r.header[..],region,mapped,reader,full_index);
+    let ok = scan_pages(w,mx,r.header[..],region,mapped,reader,retain_directory || mapped == 0);
     if mapped != 0 && linux::unmap(region) != 0 { return false; }
     return ok && verify_catalog(w,kind,proof,reader);
 }
@@ -721,18 +720,19 @@ fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&
     if !r.pinned || r.slot != 0 || binary::u32le(r.header[..],16) != 0
         || proof.kind != sqlite::Target.Shard || pages < roots
         || !sqlite::live_page(pages) || pages > WINDOW_LIMIT || key.arity != 3 { return -2; }
-    if !read_exact(r.db,0,batch_buf[..16384]) { return -2; }
+    if !read_exact(r.db,0,batch_buf[..4096]) { return -2; }
     let head = batch_buf[..4096];
     let parsed,err = sqlite::parse_geometry(head,pages*4096,true);
     if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
         || binary::u32be(head,52) != 0 || binary::u32be(head,64) != 0
         || !reader.equal_leaf(head[100..],proof.leaf[..]) { return -2; }
+    if !read_exact(r.db,3*4096,batch_buf[4096..8192]) { return -2; }
     // Descend worker_kv index starting at root page 4.
     var n: i64 = 4;
     var rowid: i64 = 0;
     var vals: sqlite::Value[4] = [sqlite::Value {}; 4];
     for depth in 32 {
-        let data = if n == 4 { batch_buf[12288..16384] } else { scratch_page[..] };
+        let data = if n == 4 { batch_buf[4096..8192] } else { scratch_page[..] };
         if n != 4 {
             if !sqlite::live_page(n) || n > pages || !read_exact(r.db,(n-1)*4096,scratch_page[..]) { return -2; }
         }
@@ -772,6 +772,7 @@ fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&
         if n <= roots { return -2; }
     }
     if rowid < 1 { return -2; }
+    if !read_exact(r.db,2*4096,batch_buf[8192..12288]) { return -2; }
     // Descend worker_kv table starting at root page 3.
     n = 3;
     for depth in 32 {
@@ -942,9 +943,10 @@ inline fn ascii_keys(data: const u8[:]) -> bool {
     return true;
 }
 
-// Batched direct pread for consecutive immutable base pages in a revision
-// scan, avoiding mmap/munmap page faults and TLB shootdowns.
-const SCAN_BATCH: i64 = 32;
+// Bounded 1 MiB read-only MAP_SHARED window for immutable base pages in a
+// revision scan, copying consecutive siblings into static batch_buf via
+// linux::read_region with pread fallback on ENOMEM.
+const SCAN_PAGES: i64 = 256;
 root struct RevisionMap {
     region: linux::Region = linux::Region {},
     first: i64 = 0,
@@ -962,19 +964,32 @@ fn revision_page(w: Window&, m: RevisionMap&, n: i64, parent: const u8[:], slot:
         let offset = (n - m.start) * 4096;
         return batch_buf[offset..offset + 4096];
     }
-    // Read an aligned 128 KiB window of immutable base pages so interleaved
-    // table/index leaves still hit the batch in one pread64. Any WAL-overridden
-    // page was already routed to fetch(w, n) above.
-    let start = ((n - 1) & ~(SCAN_BATCH - 1)) + 1;
-    let run = min(SCAN_BATCH, base_pages - start + 1);
-    if !read_exact(w.db, (start - 1) * 4096, batch_buf[..run * 4096]) {
-        m.disabled = true;
-        return fetch(w,n);
+    if n < m.first || n - m.first >= m.count {
+        if m.region.token != 0 && linux::unmap(m.region) != 0 { return ""; }
+        m.first = n;
+        m.count = min(SCAN_PAGES, base_pages - n + 1);
+        if linux::map_shared(w.db, (n - 1) * 4096, m.count * 4096, false, m.region) != 0 {
+            m.disabled = true;
+            return fetch(w, n);
+        }
     }
-    m.start = start;
-    m.stop = start + run;
-    let offset = (n - start) * 4096;
-    return batch_buf[offset..offset + 4096];
+    // Transfer only consecutive siblings seen in the current branch.
+    // Every page must be a base page in this immutable, pinned view.
+    var run = 1;
+    let limit = min(16, m.first + m.count - n);
+    while run < limit && slot + run <= count {
+        let ptr = if slot + run == count { 8 } else { cell_offset(parent, false, slot + run) };
+        if ptr < 0 || binary::u32be(parent, ptr) != n + run || !sqlite::live_page(n + run)
+            || latest_frame(w, n + run) != 0 { break; }
+        run += 1;
+    }
+    if linux::read_region(m.region, (n - m.first) * 4096, batch_buf[..run * 4096]) != 0 {
+        m.disabled = true;
+        return fetch(w, n);
+    }
+    m.start = n;
+    m.stop = n + run;
+    return batch_buf[..4096];
 }
 
 // DD's explicit MAX queries still require an ordered scan. Retain

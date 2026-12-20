@@ -371,7 +371,7 @@ fn put(c: Connection&, tx: Pending&) -> i64 {
     return 0;
 }
 
-fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqlite::Mutation[:], hook: S&, coalesce: bool = false) -> sqlite::Outcome {
+fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqlite::Mutation[:], hook: S&) -> sqlite::Outcome {
     var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
     w.budget = sqlite::WINDOW_DIRTY;
     if ops.len == 0 || ops.len != pending.size || pending.positions[ops.len-1] != pending.count {
@@ -415,7 +415,7 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
         let key = sqlite::IndexKey { parts: [k.worker,k.binding,k.key,""], arity: 3, rowid: 0, slot: 0 };
         if pager_linux::mutate_window(w,key,record[..],false,0) != 1 { return sqlite::Outcome.Rejected; }
     }
-    let outcome = pager_linux::publish_window_reader(w,c.reader,c.dir,hook,word_reader,coalesce);
+    let outcome = pager_linux::publish_window_reader(w,c.reader,c.dir,hook,word_reader);
     if outcome == sqlite::Outcome.Committed {
         var next_hdr: u8[48] = [0;48];
         if pager_linux::index_header(c.reader.region,next_hdr[..]) && w.numbers.len > 0 {
@@ -435,7 +435,7 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
     return outcome;
 }
 
-fn publish<S>(c: Connection&, tx: const Pending&, hook: S&, coalesce: bool = false) -> sqlite::Outcome {
+fn publish<S>(c: Connection&, tx: const Pending&, hook: S&) -> sqlite::Outcome {
     if tx.raw.slot >= 0 { return publish_memory(c,tx,hook); }
     if tx.control {
         var monitor = Recovery {};
@@ -451,13 +451,13 @@ fn publish<S>(c: Connection&, tx: const Pending&, hook: S&, coalesce: bool = fal
             encoding: tx.data[it.ends[3]..it.ends[4]], deleted: it.deleted });
     }
     if tx.window {
-        return publish_kv_window(c,tx,ops[..],hook,coalesce);
+        return publish_kv_window(c,tx,ops[..],hook);
     }
     let batch = sqlite::Batch { ops: ops[..], floor: tx.hint, positions: tx.positions[..tx.size], .. };
     let result = pager_linux::append_locked(c.reader,c.dir,batch,hook);
     // Rejected precedes all writes. Never retry an uncertain append.
     if result == sqlite::Outcome.Rejected && tx.at_limit {
-        return publish_kv_window(c,tx,ops[..],hook,coalesce);
+        return publish_kv_window(c,tx,ops[..],hook);
     }
     return result;
 }
@@ -533,7 +533,7 @@ fn execute(c: Connection&, tx: Pending&) -> i64 {
 
 fn commit(c: Connection&, tx: Pending&) -> i64 {
     var hook = Recovery {};
-    let result = publish(c,tx,hook,true);
+    let result = publish(c,tx,hook);
     if result == sqlite::Outcome.Committed {
         discard(tx);
         return if release_writer(c) { 0 } else { -1 };
