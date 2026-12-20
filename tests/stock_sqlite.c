@@ -47,6 +47,8 @@ static int64_t query_i64(sqlite3 *db, const char *sql) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    assert(strcmp(sqlite3_sourceid(),
+                  "2024-08-13 09:16:08 c9c2ab54ba1f5f46360f1b4f35d849cd3f080e6fc2b6c60e91b16c63f69aalt1") == 0);
     sqlite3 *db = NULL;
     assert(sqlite3_open(argv[1], &db) == SQLITE_OK);
     exec_simple(db, "PRAGMA journal_mode=WAL");

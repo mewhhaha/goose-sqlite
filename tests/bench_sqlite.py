@@ -29,8 +29,10 @@ def build_stock(work):
 
 
 def db_snapshot(db):
+    floor_rows = db.execute("SELECT singleton, version FROM state_floor ORDER BY singleton").fetchall()
+    assert len(floor_rows) == 1 and floor_rows[0][0] == 1, f"unexpected state_floor rows: {floor_rows}"
     return (
-        db.execute("SELECT version FROM state_floor WHERE singleton = 1").fetchall(),
+        floor_rows,
         db.execute("SELECT rowid, worker, binding, key, value, encoding, deleted, version FROM worker_kv ORDER BY rowid").fetchall(),
     )
 
@@ -187,6 +189,8 @@ def bench_checkpoint(trials, seed, stock_exe, goose_exe):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("assertions required (do not run with python -O)")
     ap = argparse.ArgumentParser()
     ap.add_argument("--trials", type=int, default=25)
     ap.add_argument("--write-trials", type=int, default=15)
