@@ -117,7 +117,7 @@ fn restore_directory(p: const ReadPrefix&, w: Window&) -> bool {
 // Connection-owned validated WAL prefix cache for independent statements.
 // Never retains a snapshot or lock; every statement takes a fresh pin and
 // revalidates header, backfill, db size, WAL fstat stamp and WAL header.
-root struct WalCache {
+struct WalCache {
     owner: i64 = 0,
     mx: i64 = 0,
     base: i64 = 0,
@@ -129,21 +129,19 @@ root struct WalCache {
     header: u8[48] = [0;48],
     wal: u8[32] = [0;32],
     stamp: u8[56] = [0;56],
-    latest: i64[>..] = [],
-    region: u8[>..] = [],
     has_region: bool = false,
 }
 
-fn clear_wal_cache(c: WalCache&) {
+fn clear_wal_cache(c: WalCache&, latest: i64[>..]&, region: u8[>..]&) {
     c.owner = 0;
     c.mx = 0;
     c.has_region = false;
-    c.latest.clear();
-    c.region.clear();
+    latest.clear();
+    region.clear();
 }
 
-fn save_wal_cache(c: WalCache&, owner: i64, w: const Window&, r: const WalReader&, before: const u8[:], keep_region: bool) {
-    clear_wal_cache(c);
+fn save_wal_cache(c: WalCache&, latest: i64[>..]&, region: u8[>..]&, owner: i64, w: const Window&, r: const WalReader&, before: const u8[:], keep_region: bool) {
+    clear_wal_cache(c,latest,region);
     if owner <= 0 || w.mx < 1 || w.mx > sqlite::LIVE_FRAMES || w.pages != binary::u32le(r.header[..],20)
         || !wal_stamp(r,c.stamp[..],sqlite::LIVE_FRAMES) || before != c.stamp[..]
         || !confirm_slot(r) { return; }
@@ -158,17 +156,17 @@ fn save_wal_cache(c: WalCache&, owner: i64, w: const Window&, r: const WalReader
     c.pages = w.pages;
     c.a = w.a;
     c.b = w.b;
-    c.latest.append(w.latest[..]);
+    latest.append(w.latest[..]);
     if keep_region && w.region.len == sqlite::index_bytes(w.mx) {
-        c.region.append(w.region[..]);
+        region.append(w.region[..]);
         c.has_region = true;
     }
     c.mx = w.mx;
     c.owner = owner;
 }
 
-fn save_committed_cache(c: WalCache&, owner: i64, w: const Window&, r: const WalReader&, new_header: const u8[:], new_mx: i64, new_pages: i64, new_a: i64, new_b: i64) {
-    clear_wal_cache(c);
+fn save_committed_cache(c: WalCache&, latest: i64[>..]&, region: u8[>..]&, owner: i64, w: const Window&, r: const WalReader&, new_header: const u8[:], new_mx: i64, new_pages: i64, new_a: i64, new_b: i64) {
+    clear_wal_cache(c,latest,region);
     if owner <= 0 || new_mx < 1 || new_mx > sqlite::LIVE_FRAMES || new_pages != binary::u32le(new_header,20) { return; }
     var raw: u8[144] = [0;144];
     if linux::read_at_op(raw[..],r.log.handle-1,0,3) != raw.len
@@ -186,18 +184,17 @@ fn save_committed_cache(c: WalCache&, owner: i64, w: const Window&, r: const Wal
     c.pages = new_pages;
     c.a = new_a;
     c.b = new_b;
-    c.latest.append(w.latest[..]);
+    latest.append(w.latest[..]);
     if w.region.len == sqlite::index_bytes(new_mx) {
-        c.region.append(w.region[..]);
+        region.append(w.region[..]);
         c.has_region = true;
     }
     c.mx = new_mx;
     c.owner = owner;
 }
 
-fn restore_wal_cache(c: const WalCache&, owner: i64, w: Window&, r: const WalReader&, need_region: bool) -> bool {
+fn validate_wal_cache(c: const WalCache&, latest: const i64[:], owner: i64, r: const WalReader&) -> bool {
     if owner <= 0 || c.owner != owner || c.mx < 1 || !r.pinned || r.slot < 1 || r.slot > 4 || r.header[..] != c.header[..] { return false; }
-    if need_region && (!c.has_region || c.region.len != sqlite::index_bytes(c.mx)) { return false; }
     if linux::load_acquire(r.region,96) != c.backfill
         || linux::load_acquire(r.region,128) != c.attempted { return false; }
     var info = linux::FileStat {};
@@ -207,15 +204,20 @@ fn restore_wal_cache(c: const WalCache&, owner: i64, w: Window&, r: const WalRea
         || !wal_stamp(r,stamp[..],sqlite::LIVE_FRAMES) || stamp[..] != c.stamp[..]
         || !read_exact(r.log,0,head[..]) || head[..] != c.wal[..]
         || !confirm_slot(r) { return false; }
-    if !covers_extent(c.base,c.pages,c.latest[..]) { return false; }
+    return covers_extent(c.base,c.pages,latest);
+}
+
+fn restore_wal_cache(c: const WalCache&, latest: const i64[:], region: const u8[:], owner: i64, w: Window&, r: const WalReader&, need_region: bool) -> bool {
+    if need_region && (!c.has_region || region.len != sqlite::index_bytes(c.mx)) { return false; }
+    if !validate_wal_cache(c,latest,owner,r) { return false; }
     w.size = c.base;
     w.pages = c.pages;
     w.mx = c.mx;
     w.a = c.a;
     w.b = c.b;
     w.head[..].move_from(c.wal[..]);
-    w.latest.append(c.latest[..]);
-    if need_region { w.region.append(c.region[..]); }
+    w.latest.append(latest);
+    if need_region { w.region.append(region); }
     else { zero_buffer(w.region,sqlite::DIRECTORY_START); w.region[..48].move_from(c.header[..]); }
     return true;
 }

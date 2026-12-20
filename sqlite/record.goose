@@ -130,3 +130,49 @@ fn decode_fields(data: const u8[:], fields: Value[>..]&) -> const u8[:] {
     if body != data.len { return "extra record bytes"; }
     return "";
 }
+
+// Stack-only record decoder for small fixed-arity lookups (e.g. index keys
+// and the single-row state_floor table). Returns decoded field count or -1.
+fn decode_fixed(data: const u8[:], fields: Value[:]) -> i64 {
+    var pos = 0;
+    let header, ok = read_varint(data, pos);
+    if !ok || header < pos || header > data.len { return -1; }
+    var body = header;
+    var count = 0;
+    while pos < header {
+        if count >= fields.len { return -1; }
+        var code: i64 = data[pos];
+        if code < 128 { pos += 1; }
+        else {
+            let wide,complete = read_varint(data[..header],pos);
+            if !complete || wide < 0 { return -1; }
+            code = wide;
+        }
+        if code == 10 || code == 11 { return -1; }
+        let size = if code >= 12 { (code-12)/2 } else if code <= 4 { code }
+            else if code == 5 { 6 } else if code <= 7 { 8 } else { 0 };
+        if size > data.len - body { return -1; }
+        var v = Value { start: body, end: body + size, .. };
+        if code >= 12 {
+            v.kind = if code % 2 == 0 { Kind.Blob } else { Kind.Text };
+            if v.kind == Kind.Text && !valid_utf8(data[body..v.end]) { return -1; }
+        } else if code == 7 {
+            v.kind = Kind.Real;
+            let bits = binary::u64be(data, body);
+            if ((bits >> 52) & 2047) == 2047 { return -1; }
+            v.real = binary::f64_of_bits(bits);
+        } else if code != 0 {
+            v.kind = Kind.Integer;
+            if code >= 8 {
+                v.integer = code - 8;
+            } else {
+                v.integer = signed_integer(data[body..v.end]);
+            }
+        }
+        fields[count] = v;
+        count += 1;
+        body += size;
+    }
+    if body != data.len { return -1; }
+    return count;
+}

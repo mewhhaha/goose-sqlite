@@ -22,6 +22,7 @@ const WINDOW_LIMIT: i64 = sqlite::LIVE_PAGE_LIMIT;
 const ZERO_BLOCK: u8[65536] = [0;65536];
 var scratch_page: u8[4096] = [0;4096];
 var scan_branch: u8[4096] = [0;4096];
+var floor_buf: u8[8192] = [0;8192];
 
 fn zero_buffer(buf: u8[>..]&, length: i64) {
     while buf.len < length {
@@ -141,17 +142,21 @@ fn covers_extent(size: i64, pages: i64, latest: const i64[:]) -> bool {
     return true;
 }
 
-fn latest_frame(w: const Window&, page: i64) -> i64 {
+fn latest_frame_in(latest: const i64[:], page: i64) -> i64 {
     var left = 0;
-    var right = w.latest.len;
+    var right = latest.len;
     while left < right {
         let mid = (left+right)/2;
-        let word = w.latest[mid];
+        let word = latest[mid];
         let n = word/FRAME_UNIT;
         if n == page { return word%FRAME_UNIT; }
         if n < page { left = mid+1; } else { right = mid; }
     }
     return 0;
+}
+
+fn latest_frame(w: const Window&, page: i64) -> i64 {
+    return latest_frame_in(w.latest[..],page);
 }
 
 fn fetch(w: Window&, n: i64) -> const u8[:] {
@@ -240,6 +245,14 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
     w.size = info.size;
     w.pages = info.size/4096;
     w.mx = mx;
+    if mx == 0 && !full_index {
+        if !sqlite::live_page(w.pages) || w.size%4096 != 0 { return false; }
+        if expected.len != 0 {
+            let pages: i64 = binary::u32le(expected,20);
+            if pages != 0 && pages != w.pages { return false; }
+        }
+        return true;
+    }
     zero_buffer(w.region,if full_index { sqlite::index_bytes(mx) } else { sqlite::DIRECTORY_START });
     var end = sqlite::WalBoundary {};
     if mx > 0 {
@@ -444,7 +457,7 @@ fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
     let roots = sqlite::root_count(w.target);
     if loc.table == 0 { loc.table = if w.target == sqlite::Target.Cache { 2 } else { 3 }; }
     var n = loc.table+1;
-    var row = sqlite::Row {};
+    var vals: sqlite::Value[8] = [sqlite::Value {}; 8];
     for depth in 32 {
         let data = fetch(w,n);
         if data.len != 4096 || (data[0] != 2 && data[0] != 10) { return -1; }
@@ -463,11 +476,11 @@ fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
             let size,ok = sqlite::read_varint(data,pos);
             if !ok || size < 1 || size > min(1002,4096-pos) { return -1; }
             let payload = data[pos..pos+size];
-            if sqlite::decode_fields(payload,row.values).len != 0 || row.values.len != key.arity+1 { return -1; }
-            for i in key.arity { if row.values[i].kind != sqlite::Kind.Text { return -1; } }
-            let id = row.values[key.arity];
+            if sqlite::decode_fixed(payload,vals[..]) != key.arity+1 { return -1; }
+            for i in key.arity { if vals[i].kind != sqlite::Kind.Text { return -1; } }
+            let id = vals[key.arity];
             if id.kind != sqlite::Kind.Integer || id.integer < 1 { return -1; }
-            let k = sqlite::pk(payload,row.values[..],loc.table,id.integer,0);
+            let k = sqlite::pk(payload,vals[..],loc.table,id.integer,0);
             if sqlite::index_less(k,key) { lo = mid+1; }
             else if sqlite::index_less(key,k) { hi = mid; }
             else {
@@ -641,11 +654,64 @@ fn locate(w: Window&, key: sqlite::IndexKey, loc: Location&, row: sqlite::Row&) 
 }
 
 fn window_floor(w: Window&) -> i64 {
+    let data = fetch(w,2);
+    if node_count(data,true) != 1 || data[0] != 13 { return -1; }
+    var pos = cell_offset(data,true,0);
+    if pos < 0 { return -1; }
+    let size,ok = sqlite::read_varint(data,pos);
+    let id,complete = sqlite::read_varint(data,pos);
+    if !ok || !complete || id != 1 || size < 1 || size > record_limit(w) { return -1; }
+    if size <= sqlite::local_size(4096,size) && size <= 4096-pos {
+        var vals: sqlite::Value[2] = [sqlite::Value {}; 2];
+        if sqlite::decode_fixed(data[pos..pos+size],vals[..]) != 2
+            || vals[0].kind != sqlite::Kind.Null
+            || vals[1].kind != sqlite::Kind.Integer { return -1; }
+        return vals[1].integer;
+    }
     var row = sqlite::Row {};
-    if node_count(fetch(w,2),true) != 1 || !window_row(w,2,0,row) || row.rowid != 1
+    if !window_row(w,2,0,row) || row.rowid != 1
         || row.values.len != 2 || row.values[0].kind != sqlite::Kind.Null
         || row.values[1].kind != sqlite::Kind.Integer { return -1; }
     return row.values[1].integer;
+}
+
+// Zero-allocation floor read on an already-pinned, validated snapshot when
+// the shard catalog leaf is already memoized in proof. Returns >= 0 on hit,
+// or -2 to fall back to the full Window path.
+fn read_floor_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&,
+                        latest: const i64[:], pages: i64) -> i64 {
+    if proof.kind != sqlite::Target.Shard || pages < sqlite::root_count(sqlite::Target.Shard)
+        || !sqlite::live_page(pages) || pages > WINDOW_LIMIT { return -2; }
+    let f1 = latest_frame_in(latest,1);
+    let f2 = latest_frame_in(latest,2);
+    if f1 == 0 && f2 == 0 {
+        if !read_exact(r.db,0,floor_buf[..]) { return -2; }
+    } else {
+        let ok1 = if f1 == 0 { read_exact(r.db,0,floor_buf[..4096]) }
+            else { read_exact(r.log,56+(f1-1)*sqlite::FRAME_SIZE,floor_buf[..4096]) };
+        if !ok1 { return -2; }
+        let ok2 = if f2 == 0 { read_exact(r.db,4096,floor_buf[4096..]) }
+            else { read_exact(r.log,56+(f2-1)*sqlite::FRAME_SIZE,floor_buf[4096..]) };
+        if !ok2 { return -2; }
+    }
+    let head = floor_buf[..4096];
+    let parsed,err = sqlite::parse_geometry(head,pages*4096,true);
+    if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
+        || binary::u32be(head,52) != 0 || binary::u32be(head,64) != 0
+        || !reader.equal_leaf(head[100..],proof.leaf[..]) { return -2; }
+    let data = floor_buf[4096..];
+    if node_count(data,true) != 1 || data[0] != 13 { return -2; }
+    var pos = cell_offset(data,true,0);
+    if pos < 0 { return -2; }
+    let size,ok = sqlite::read_varint(data,pos);
+    let id,complete = sqlite::read_varint(data,pos);
+    if !ok || !complete || id != 1 || size < 1 || size > sqlite::MAX_MUTABLE_RECORD
+        || size > sqlite::local_size(4096,size) || size > 4096-pos { return -2; }
+    var vals: sqlite::Value[2] = [sqlite::Value {}; 2];
+    if sqlite::decode_fixed(data[pos..pos+size],vals[..]) != 2
+        || vals[0].kind != sqlite::Kind.Null
+        || vals[1].kind != sqlite::Kind.Integer || vals[1].integer < 0 { return -2; }
+    return vals[1].integer;
 }
 
 // Cache the validated serial layout for one table scan, never values from

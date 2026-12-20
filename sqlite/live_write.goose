@@ -195,7 +195,7 @@ fn publish_suffix<S>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..]&, obser
     return publish_suffix_reader(r,mx,frames,buf,observer,reader,coalesce);
 }
 
-fn publish_suffix_reader<S,R>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..]&, observer: S&, reader: R&, coalesce: bool = false) -> sqlite::Outcome {
+fn publish_suffix_reader<S,R>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..]&, observer: S&, reader: R&, coalesce: bool = false, known_physical: i64 = -1) -> sqlite::Outcome {
     if linux::load_acquire(r.region,96) == mx {
         if !r.may_backfill || r.slot <= 0 || frames.len > sqlite::FIRST_REGION_FRAMES*sqlite::FRAME_SIZE {
             return sqlite::Outcome.Rejected;
@@ -208,7 +208,7 @@ fn publish_suffix_reader<S,R>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..
     let active = sqlite::index_bytes(mx);
     buf.resize(sqlite::index_bytes(last),0);
     if !map_index(r,buf.len,true,observer) { return sqlite::Outcome.Failed; }
-    if !confirm_slot(r) || !lookup_matches_reader(r,buf[..active],reader) {
+    if (known_physical < 0 && !confirm_slot(r)) || !lookup_matches_reader(r,buf[..active],reader) {
         return sqlite::Outcome.RecoveryRequired;
     }
     // Old index capacity survives TRUNCATE. Only clear newly entered
@@ -219,7 +219,7 @@ fn publish_suffix_reader<S,R>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..
         observer.phase("cleared",0);
     }
     let end = 32+mx*sqlite::FRAME_SIZE;
-    let physical = append_extent(r,mx);
+    let physical = if known_physical >= 0 { known_physical } else { append_extent(r,mx) };
     if physical < end { return sqlite::Outcome.RecoveryRequired; }
     if physical > end {
         // A partial overwrite must never turn stale payload into a

@@ -87,11 +87,14 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) ->
     var reader = ByteChecksum {};
     var proof = CatalogProof {};
     var empty = WalCache {};
-    return backfill_and_reset_fast(r,observer,target,reader,proof,empty,0,false,false);
+    var empty_latest: i64[>..] = [];
+    var empty_region: u8[>..] = [];
+    return backfill_and_reset_fast(r,observer,target,reader,proof,empty,empty_latest[..],empty_region[..],0,false,false);
 }
 
 fn backfill_and_reset_fast<S,R>(r: WalReader&, observer: S&, target: sqlite::Target,
                                 reader: R&, proof: CatalogProof&, cache: const WalCache&,
+                                cache_latest: const i64[:], cache_region: const u8[:],
                                 owner: i64, trusted_schema: bool, fast_reset: bool) -> sqlite::Outcome {
     if !r.may_backfill || r.pinned || r.slot >= 0 || !index_header(r.region,r.header[..]) {
         return sqlite::Outcome.Rejected;
@@ -102,7 +105,7 @@ fn backfill_and_reset_fast<S,R>(r: WalReader&, observer: S&, target: sqlite::Tar
         return sqlite::Outcome.Rejected;
     }
     if large_snapshot(r) || mx > sqlite::MAX_PAGER_PAGES {
-        return reset_window_fast(r,mx,target,observer,reader,proof,cache,owner,trusted_schema,fast_reset);
+        return reset_window_fast(r,mx,target,observer,reader,proof,cache,cache_latest,cache_region,owner,trusted_schema,fast_reset);
     }
     var base: u8[>..] = [];
     var log: u8[>..] = [];
@@ -129,8 +132,8 @@ fn backfill_and_reset_fast<S,R>(r: WalReader&, observer: S&, target: sqlite::Tar
     return truncate_locked(r,observer,true);
 }
 
-fn restore_reset_cache(c: const WalCache&, owner: i64, w: Window&, r: const WalReader&, mx: i64) -> bool {
-    if owner <= 0 || c.owner != owner || c.mx != mx || mx < 1 || !c.has_region || c.region.len != sqlite::index_bytes(mx)
+fn restore_reset_cache(c: const WalCache&, cache_latest: const i64[:], cache_region: const u8[:], owner: i64, w: Window&, r: const WalReader&, mx: i64) -> bool {
+    if owner <= 0 || c.owner != owner || c.mx != mx || mx < 1 || !c.has_region || cache_region.len != sqlite::index_bytes(mx)
         || r.header[..] != c.header[..] { return false; }
     if linux::load_acquire(r.region,96) != c.backfill
         || linux::load_acquire(r.region,128) != c.attempted { return false; }
@@ -142,24 +145,25 @@ fn restore_reset_cache(c: const WalCache&, owner: i64, w: Window&, r: const WalR
         || linux::read_at_op(raw[..],r.log.handle-1,0,3) != raw.len
         || !copy_stamp(raw[..],mx,stamp[..]) || stamp[..] != c.stamp[..]
         || !read_exact(r.log,0,head[..]) || head[..] != c.wal[..]
-        || !covers_extent(c.base,c.pages,c.latest[..]) { return false; }
+        || !covers_extent(c.base,c.pages,cache_latest) { return false; }
     w.size = c.base;
     w.pages = c.pages;
     w.mx = c.mx;
     w.a = c.a;
     w.b = c.b;
     w.head[..].move_from(c.wal[..]);
-    w.latest.append(c.latest[..]);
+    w.latest.append(cache_latest);
     zero_buffer(w.region,sqlite::DIRECTORY_START);
     return true;
 }
 
 fn reset_window_fast<S,R>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&,
                           reader: R&, proof: CatalogProof&, cache: const WalCache&,
+                          cache_latest: const i64[:], cache_region: const u8[:],
                           owner: i64, trusted_schema: bool, fast_reset: bool) -> sqlite::Outcome {
     var w = Window { db: r.db, wal: r.log, .. };
     let kind = if target == sqlite::Target.None { sqlite::Target.Shard } else { target };
-    let scanned = fast_reset && restore_reset_cache(cache,owner,w,r,mx);
+    let scanned = fast_reset && restore_reset_cache(cache,cache_latest,cache_region,owner,w,r,mx);
     if !scanned {
         var empty = linux::Region {};
         if !scan_pages(w,mx,r.header[..],empty,0,reader,mx > 0) { return sqlite::Outcome.Rejected; }
@@ -176,9 +180,9 @@ fn reset_window_fast<S,R>(r: WalReader&, mx: i64, target: sqlite::Target, observ
     var commit: u8[4] = [0;4];
     if prior < 0 || prior > mx || (prior > 0 && (!read_exact(r.log,36+(prior-1)*sqlite::FRAME_SIZE,commit[..])
         || binary::u32be(commit[..],0) == 0)) || !verify_base(w,prior) { return sqlite::Outcome.Rejected; }
-    let region_len = if scanned { cache.region.len } else { w.region.len };
+    let region_len = if scanned { cache_region.len } else { w.region.len };
     if !map_index(r,region_len,false,observer) { return sqlite::Outcome.Failed; }
-    let matched = if scanned { lookup_matches_reader(r,cache.region[..],reader) }
+    let matched = if scanned { lookup_matches_reader(r,cache_region,reader) }
         else { lookup_matches_reader(r,w.region[..],reader) };
     if !matched { return sqlite::Outcome.Rejected; }
     if prior < mx {
@@ -191,11 +195,11 @@ fn reset_window_fast<S,R>(r: WalReader&, mx: i64, target: sqlite::Target, observ
         let first = if w.latest[0]/FRAME_UNIT == 1 { 1 } else { 0 };
         for i in w.latest.len {
             let word = w.latest[(i+first)%w.latest.len];
-            if word%FRAME_UNIT <= prior { continue; }
+            let frame = word%FRAME_UNIT;
+            if frame <= prior { continue; }
             let idx = word/FRAME_UNIT-1;
-            let data = fetch(w,idx+1);
-            if data.len != 4096 { return sqlite::Outcome.Failed; }
-            let n,rc = linux::write_at(r.db,idx*4096,data);
+            if !read_exact(r.log,56+(frame-1)*sqlite::FRAME_SIZE,scratch_page[..]) { return sqlite::Outcome.Failed; }
+            let n,rc = linux::write_at(r.db,idx*4096,scratch_page[..]);
             if n != 4096 || rc != 0 { return sqlite::Outcome.Failed; }
             observer.phase("page",idx+1);
         }

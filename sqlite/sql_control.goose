@@ -283,10 +283,10 @@ fn mutate_token(c: Connection&, tx: sqlite::ChangeSet&) -> i64 {
     let db = tx.db;
     if !sqlite::control_layout(db) || !sqlite::prefix_index(db,6) { return -1; }
     var row = sqlite::Row {};
-    var fields: ControlField[9] = [ControlField {};9];
     var record: u8[>..] = [];
     var action = sqlite::Action.Insert;
     if c.plan == Plan.TokenInsert {
+        var fields: ControlField[9] = [ControlField {};9];
         for col,i in [0,1,2,3,4,5,8] {
             if c.params[i].length > c.params[i].text.len { return -1; }
             fields[col].tag = c.params[i].tag;
@@ -294,6 +294,7 @@ fn mutate_token(c: Connection&, tx: sqlite::ChangeSet&) -> i64 {
             if c.params[i].tag == 3 { fields[col].text = c.params[i].text[..c.params[i].length]; }
         }
         fields[6].tag = 1;
+        if !encode_control(record,fields[..]) { return -1; }
     } else {
         let remove = c.plan == Plan.TokenDelete;
         let key = if remove { 0 } else { 1 };
@@ -313,6 +314,7 @@ fn mutate_token(c: Connection&, tx: sqlite::ChangeSet&) -> i64 {
             let uses = row.values[6].integer;
             if row.values[5].kind == sqlite::Kind.Integer && uses >= row.values[5].integer { return 0; }
             if uses == 9223372036854775807 { return -1; }
+            var fields: ControlField[9] = [ControlField {};9];
             for v,i in row.values {
                 if v.kind == sqlite::Kind.Text { fields[i] = ControlField { tag: 3, text: sqlite::bytes(row,v), .. }; }
                 if v.kind == sqlite::Kind.Integer { fields[i] = ControlField { tag: 1, number: v.integer, .. }; }
@@ -320,9 +322,9 @@ fn mutate_token(c: Connection&, tx: sqlite::ChangeSet&) -> i64 {
             fields[6].number += 1;
             fields[7] = ControlField { tag: 1, number: c.params[0].number, .. };
             action = sqlite::Action.Upsert;
+            if !encode_control(record,fields[..]) { return -1; }
         }
     }
-    if action != sqlite::Action.Remove && !encode_control(record,fields[..]) { return -1; }
     var changes = sqlite::Revisions {};
     if !sqlite::append_change(changes,record[..],action)
         || sqlite::stage_rows(tx,6,changes,0).len != 0 { return -1; }

@@ -124,10 +124,10 @@ def install_runner_bindings(wtime_root):
         ],
         "x64_vreg.goose": [
             ('    let cs = cold_stubs;',
-             '    if op == 0x10 && gl_vreg_fma(a, vs, m, offsets, func_lbls, ins.a) { return true, ip + 1; }\n    let cs = cold_stubs;'),
+             '    if gl_vreg_step(a, vs, m, ip, ins_end, offsets, func_lbls) { return true, ip + 1; }\n    let cs = cold_stubs;'),
         ],
         "x64_asm.goose": [
-            ('platform_call: i64 = -1,', 'platform_call: i64 = -1, gl_restart: i64 = -1, gl_fma64_idx: i64 = -1, gl_fma32_idx: i64 = -1,'),
+            ('platform_call: i64 = -1,', 'platform_call: i64 = -1, gl_restart: i64 = -1, gl_fma64_idx: i64 = -1, gl_fma32_idx: i64 = -1, gl_shared_idx: i64 = -1, gl_rcopy_lbl: i64 = -1, gl_rcopy_emitted: bool = false,'),
         ],
         "x64_codegen.goose": [
             ('let entry_lbl = x64_new_label(a);', """let entry_lbl = x64_new_label(a);
@@ -139,6 +139,8 @@ def install_runner_bindings(wtime_root):
                 if gl_b == "gl_spawn" && a.gl_restart < 0 { a.gl_restart = x64_new_label(a); }
                 else if gl_b == "gl_fma64" { a.gl_fma64_idx = gl_fn_idx; }
                 else if gl_b == "gl_fma32" { a.gl_fma32_idx = gl_fn_idx; }
+                else if wdec::mod_slice(m, imp.module_span) == "env" && wdec::mod_slice(m, imp.name_span) == "gl_shared" && gl_signature(m, imp.type_idx, "wwwww", "w") { a.gl_shared_idx = gl_fn_idx; }
+                else if wdec::mod_slice(m, imp.module_span) == "env" && wdec::mod_slice(m, imp.name_span) == "gl_region_copy" && gl_signature(m, imp.type_idx, "wwwww", "w") && a.gl_rcopy_lbl < 0 { a.gl_rcopy_lbl = x64_new_label(a); }
                 gl_fn_idx += 1;
             }
         }

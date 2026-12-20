@@ -73,6 +73,8 @@ struct Connection {
 const LIMIT: i64 = 34;
 var pool: Connection[>..] = [];
 var wal_cache = pager_linux::WalCache {};
+var wal_cache_latest: i64[>..] = [];
+var wal_cache_region: u8[>..] = [];
 var serial: i64 = 0;
 // Explicit embedding policy for future opens. Read-only by default.
 var allow_writes: bool = false;
@@ -228,7 +230,6 @@ fn plan(sql: const u8[:]) -> Plan {
         364 => if sql == "INSERT INTO worker_kv (worker, binding, key, value, encoding, deleted, version) VALUES (?, ?, ?, ?, ?, ?, (SELECT version FROM state_floor WHERE singleton = 1) - ?) ON CONFLICT(worker, binding, key) DO UPDATE SET value = excluded.value, encoding = excluded.encoding, deleted = excluded.deleted, version = excluded.version WHERE excluded.version > worker_kv.version" { return Plan.Upsert; },
         _ => {},
     }
-    if sql == "SELECT value, encoding FROM worker_kv WHERE worker = ? AND binding = ? AND key = ? AND deleted = 0" { return Plan.KvEncoded; }
     if sql == "SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key>=?3 ORDER BY key LIMIT ?4" { return Plan.KvFrom; }
     if sql == "SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key>?3 ORDER BY key LIMIT ?4" { return Plan.KvAfter; }
     if sql == "SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key>=?3 AND key<(?5||x'ff') ORDER BY key LIMIT ?4" { return Plan.KvFromPrefix; }
@@ -240,18 +241,11 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "PRAGMA foreign_keys=ON" { return Plan.SetForeign; }
     if sql == "PRAGMA synchronous" { return Plan.Full; }
     if sql == "PRAGMA foreign_keys" { return Plan.Foreign; }
-    if sql == "SELECT version FROM state_floor WHERE singleton = 1" { return Plan.Floor; }
     if sql == "SELECT result_blob FROM memory_commands WHERE worker = ? AND binding = ? AND entity_key = ? AND idempotency_key = ?" { return Plan.Saved; }
     if sql == "SELECT NULL AS item_key,COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0),NULL UNION ALL SELECT item_key,value,encoding FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND deleted=0 ORDER BY item_key" { return Plan.Snapshot; }
     if sql == "SELECT NULL AS item_key,COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0) UNION ALL SELECT item_key,CASE WHEN length(value)<=4096 THEN value END FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND deleted=0 ORDER BY item_key LIMIT 6" { return Plan.Items; }
     if sql == "SELECT max_version FROM memory_meta WHERE worker = ? AND binding = ? AND entity_key = ?" {
         return Plan.MemoryVersion;
-    }
-    if sql == "SELECT value FROM worker_kv WHERE worker = ? AND binding = ? AND key = ? AND deleted = 0" {
-        return Plan.KvValue;
-    }
-    if sql == "SELECT COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0),(SELECT value FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND item_key=?4 AND deleted=0)" {
-        return Plan.Point;
     }
     if sql == "SELECT item_key,value FROM memory_state WHERE worker=? AND binding=? AND entity_key=? AND deleted=0 AND item_key=?" {
         return Plan.Get;
@@ -264,9 +258,6 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "CREATE TABLE IF NOT EXISTS memory_meta (worker TEXT NOT NULL, binding TEXT NOT NULL, entity_key TEXT NOT NULL, max_version INTEGER NOT NULL, owner_epoch INTEGER NOT NULL, PRIMARY KEY(worker, binding, entity_key))" { return Plan.CheckShard; }
     if sql == "CREATE TABLE IF NOT EXISTS memory_commands (worker TEXT NOT NULL, binding TEXT NOT NULL, entity_key TEXT NOT NULL, idempotency_key TEXT NOT NULL, result_blob BLOB NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(worker, binding, entity_key, idempotency_key))" { return Plan.CheckShard; }
     if sql == "CREATE TABLE IF NOT EXISTS memory_outbox (worker TEXT NOT NULL, binding TEXT NOT NULL, entity_key TEXT NOT NULL, effect_id TEXT NOT NULL, revision INTEGER NOT NULL, ordinal INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL, payload_blob BLOB NOT NULL, status TEXT NOT NULL, attempt_count INTEGER NOT NULL, next_attempt_at_ms INTEGER NOT NULL, PRIMARY KEY(worker, binding, entity_key, effect_id))" { return Plan.CheckShard; }
-    if sql == "SELECT COALESCE(MAX(version), 0) FROM worker_kv" { return Plan.MaxKv; }
-    if sql == "SELECT COALESCE(MAX(version), 0) FROM memory_state" { return Plan.MaxMemory; }
-    if sql == "SELECT COALESCE(MAX(max_version), 0) FROM memory_meta" { return Plan.MaxMeta; }
     if sql == "SELECT status, headers_json, body, vary, expires_at_ms FROM cache_entries WHERE namespace = ? AND cache_key = ?" { return Plan.CacheRead; }
     if sql == "DELETE FROM cache_entries WHERE namespace = ? AND cache_key = ?" { return Plan.CacheDelete; }
     if sql == "INSERT INTO cache_entries (namespace, cache_key, status, headers_json, body, vary, expires_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(namespace, cache_key) DO UPDATE SET status = excluded.status, headers_json = excluded.headers_json, body = excluded.body, vary = excluded.vary, expires_at_ms = excluded.expires_at_ms, updated_at_ms = excluded.updated_at_ms" { return Plan.CachePut; }
@@ -281,11 +272,6 @@ fn plan(sql: const u8[:]) -> Plan {
     if sql == "SAVEPOINT dd_item" { return Plan.Save; }
     if sql == "ROLLBACK TO dd_item" { return Plan.Undo; }
     if sql == "RELEASE dd_item" { return Plan.Release; }
-    if sql == "BEGIN IMMEDIATE" { return Plan.Begin; }
-    if sql == "COMMIT" { return Plan.Commit; }
-    if sql == "ROLLBACK" { return Plan.Rollback; }
-    if sql == "UPDATE state_floor SET version = MAX(version, ?) + ? WHERE singleton = 1" { return Plan.Reserve; }
-    if sql == "INSERT INTO worker_kv (worker, binding, key, value, encoding, deleted, version) VALUES (?, ?, ?, ?, ?, ?, (SELECT version FROM state_floor WHERE singleton = 1) - ?) ON CONFLICT(worker, binding, key) DO UPDATE SET value = excluded.value, encoding = excluded.encoding, deleted = excluded.deleted, version = excluded.version WHERE excluded.version > worker_kv.version" { return Plan.Upsert; }
     if sql == "INSERT INTO deployments (deployment_id, worker_name, source, config_json, assets_json, server_modules_json, asset_headers, created_at_ms, temporary, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" { return Plan.History; }
     if sql == "INSERT INTO active_deployments (worker_name, deployment_id, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(worker_name) DO UPDATE SET deployment_id = excluded.deployment_id, updated_at_ms = excluded.updated_at_ms" { return Plan.Activate; }
     if sql == "CREATE TABLE IF NOT EXISTS deployments (deployment_id TEXT PRIMARY KEY, worker_name TEXT NOT NULL, source TEXT NOT NULL, config_json TEXT NOT NULL, assets_json TEXT NOT NULL, server_modules_json TEXT NOT NULL, asset_headers TEXT, created_at_ms INTEGER NOT NULL, temporary INTEGER NOT NULL DEFAULT 0, expires_at_ms INTEGER)" { return Plan.CheckCatalog; }
@@ -488,7 +474,7 @@ fn close(db: i64) {
     release_result(pool[i]);
     pool[i].stmt = 0;
     forget_writer(db);
-    if wal_cache.owner == db { pager_linux::clear_wal_cache(wal_cache); }
+    if wal_cache.owner == db { pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region); }
     release_pending(pool[i]);
     pool[i].db = 0;
     let _ = pager_linux::end_read(pool[i].observer.reader);
@@ -836,15 +822,39 @@ fn read_window(c: Connection&) -> i64 {
             let guarded = c.reader.slot != 0;
             let rc = if guarded { linux::lock_shared(c.reader.shm,pager_linux::WAL_CKPT,1) } else { 0 };
             if rc == 0 {
+                if c.plan == Plan.Floor && c.target == sqlite::Target.None
+                    && c.catalog.kind == sqlite::Target.Shard && scoped_reads < 0 {
+                    var direct: i64 = -2;
+                    if !guarded {
+                        var info = linux::FileStat {};
+                        if linux::stat(c.reader.db,info) == 0 && info.size >= 8192
+                            && info.size <= pager_linux::WINDOW_LIMIT*4096 && info.size%4096 == 0 {
+                            let pages = info.size/4096;
+                            let hdr_pages: i64 = binary::u32le(c.reader.header[..],20);
+                            if hdr_pages == 0 || hdr_pages == pages {
+                                var empty_latest: i64[>..] = [];
+                                direct = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,empty_latest[..],pages);
+                            }
+                        }
+                    } else if pager_linux::validate_wal_cache(wal_cache,wal_cache_latest[..],c.db,c.reader) {
+                        direct = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,wal_cache_latest[..],wal_cache.pages);
+                        if direct < 0 { pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region); }
+                    }
+                    if direct >= 0 {
+                        c.value = direct;
+                        if guarded && linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
+                        return 1;
+                    }
+                }
                 var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
                 var before: u8[56] = [0;56];
                 let candidate = scoped_reads >= 0 && guarded && pager_linux::wal_stamp(c.reader,before[..]);
                 var ready = false;
                 if c.target == sqlite::Target.None && guarded && !candidate
-                    && pager_linux::restore_wal_cache(wal_cache,c.db,w,c.reader,false) {
+                    && pager_linux::restore_wal_cache(wal_cache,wal_cache_latest[..],wal_cache_region[..],c.db,w,c.reader,false) {
                     ready = pager_linux::verify_catalog(w,c.target,c.catalog,word_reader);
                     if !ready {
-                        pager_linux::clear_wal_cache(wal_cache);
+                        pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region);
                         pager_linux::clear_window(w);
                     }
                 }
@@ -854,7 +864,7 @@ fn read_window(c: Connection&) -> i64 {
                         && pager_linux::wal_stamp(c.reader,cache_before[..],sqlite::LIVE_FRAMES);
                     ready = pager_linux::read_query(w,c.reader,c.target,c.catalog,word_reader,candidate,true);
                     if ready && save_cache {
-                        pager_linux::save_wal_cache(wal_cache,c.db,w,c.reader,cache_before[..],false);
+                        pager_linux::save_wal_cache(wal_cache,wal_cache_latest,wal_cache_region,c.db,w,c.reader,cache_before[..],false);
                     }
                 }
                 let status = if ready { window_query(c,w) } else { -1 };

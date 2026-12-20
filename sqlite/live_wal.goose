@@ -58,6 +58,25 @@ fn end_read(r: WalReader&) -> bool {
 // Only exclusive split recovery requests a raw single copy (0 or 48).
 // Keep acquire loads in this frame. Forwarding the borrowed output
 // slice to another getter traps in standalone direct AOT at -O0.
+fn valid_header_words(words: const u32[:]) -> bool {
+    var a: i64 = 0;
+    var b: i64 = 0;
+    for k in 5 {
+        a = (a + b + (words[k*2] as i64)) & 0xffffffff;
+        b = (b + a + (words[k*2+1] as i64)) & 0xffffffff;
+    }
+    let flags = words[3];
+    let is_init = flags & 0xff;
+    let big_end = (flags >> 8) & 0xff;
+    let width = flags >> 16;
+    let mx = words[4];
+    let pages = words[5];
+    let empty = mx == 0 && pages == 0 && width == 0;
+    if !empty && (width != 4096 || !sqlite::live_page(pages as i64)) { return false; }
+    return words[0] == 3007000 && is_init == 1 && big_end <= 1
+        && words[10] == (a as! u32) && words[11] == (b as! u32);
+}
+
 fn index_header(region: const linux::Region&, buf: u8[:], single: i64 = -1, guarded: bool = false) -> bool {
     // Both WRITE and CKPT are held shared. No stock publisher, recovery
     // or reset can change the copies. Keep the barrier, both reads and
@@ -69,17 +88,22 @@ fn index_header(region: const linux::Region&, buf: u8[:], single: i64 = -1, guar
         return linux::read_region(region,48,second[..]) == 0 && buf == second[..] && valid_header(buf);
     }
     let offset = if single == 48 { 48 } else { 0 };
+    var words: u32[12] = [0; 12];
     for i in 12 {
         let word = linux::load_acquire(region, offset+i*4);
         if word < 0 { return false; }
-        for j in 4 { buf[i*4+j] = (word >> (8*j)) as! u8; }
+        words[i] = word as! u32;
+        buf[i*4] = word as! u8;
+        buf[i*4+1] = (word >> 8) as! u8;
+        buf[i*4+2] = (word >> 16) as! u8;
+        buf[i*4+3] = (word >> 24) as! u8;
     }
     if single >= 0 { return single == offset; }
     linux::shared_barrier();
     for i in 12 {
-        if linux::load_acquire(region, 48+i*4) != binary::u32le(buf, i*4) { return false; }
+        if linux::load_acquire(region, 48+i*4) != (words[i] as i64) { return false; }
     }
-    return valid_header(buf);
+    return valid_header_words(words[..]);
 }
 
 fn valid_header(buf: const u8[:]) -> bool {
@@ -183,10 +207,10 @@ fn confirm_slot(r: const WalReader&, guarded: bool = false) -> bool {
 fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false, writer: bool = false, guarded: bool = false) -> Pin {
     let mx: i64 = binary::u32le(r.header[..], 16);
     if mx > (sqlite::MAX_IMAGE-32) / 4120 { return Pin.Refused; }
-    if !consistent(r,mx,guarded) { return changed_header(r,retry); }
     let backfill = linux::load_acquire(r.region, 96);
-    if backfill < 0 { return Pin.Refused; }
-    if backfill > mx { return changed_header(r,retry); }
+    let attempted = linux::load_acquire(r.region, 128);
+    if backfill < 0 || attempted < 0 { return Pin.Refused; }
+    if backfill > mx || attempted > mx { return changed_header(r,retry); }
     // SQLite readers can ignore the entire WAL once every frame has been
     // backfilled. Lock zero prevents a later checkpoint changing the base.
     // Re-read after acquisition because a writer may have reset the WAL.

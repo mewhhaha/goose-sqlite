@@ -6,7 +6,7 @@ const BAD_FD: i64 = -9;
 const AGAIN: i64 = -11;
 const INVALID: i64 = -22;
 
-fn valid_fd(fd: i64) -> bool { fd >= 0 && fd <= 2147483647 }
+inline fn valid_fd(fd: i64) -> bool { (fd as! u64) <= 2147483647 }
 
 extern fn control(fd: i64, op: i64, arg: i64) -> i64 = "wt_ctl";
 

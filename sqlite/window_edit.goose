@@ -344,6 +344,7 @@ fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Direc
     let pages = sqlite::prepared_extent(db,w.added,w.numbers[..],w.frames[..],24,w.target == sqlite::Target.Cache);
     if pages == 0 { return sqlite::Outcome.Rejected; }
     if !confirm_slot(r) || w.mx != binary::u32le(r.header[..],16) { return sqlite::Outcome.Busy; }
+    var physical: i64 = -1;
     if w.mx == 0 {
         if r.slot != 0 || !empty_extent(r) || !separate_files(r.db,r.shm) { return sqlite::Outcome.RecoveryRequired; }
         var salts: u8[8] = [0;8];
@@ -353,8 +354,9 @@ fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Direc
         w.b = binary::u32be(w.head[..],28);
     } else {
         let prior = linux::load_acquire(r.region,96);
+        physical = append_extent(r,w.mx);
         if prior < 0 || prior > w.mx || linux::load_acquire(r.region,128) < prior
-            || append_extent(r,w.mx) < 0 { return sqlite::Outcome.RecoveryRequired; }
+            || physical < 0 { return sqlite::Outcome.RecoveryRequired; }
     }
     var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };
     let count = w.numbers.len;
@@ -370,7 +372,7 @@ fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Direc
     }
     let old_mx = w.mx;
     let outcome = if old_mx == 0 { publish_generation_reader(r,dir,w.head[..],w.frames[..],observer,w.region,reader,coalesce) }
-        else { publish_suffix_reader(r,old_mx,w.frames[..],w.region,observer,reader,coalesce) };
+        else { publish_suffix_reader(r,old_mx,w.frames[..],w.region,observer,reader,coalesce,physical) };
     if outcome == sqlite::Outcome.Committed {
         if r.slot >= 0 {
             // Reflect committed frames in w so caller can refresh connection WAL cache.
