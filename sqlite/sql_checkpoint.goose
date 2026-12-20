@@ -18,6 +18,8 @@ fn accept(h: CheckpointHook&, image: const u8[:]) -> bool {
     return err.len == 0 && (sqlite::control_layout(db) || (sqlite::shard_layout(db) && sqlite::persisted_floor(db) >= 0));
 }
 
+// Per-instance scratch buffers used only inside serialized checkpoint calls
+// (each DD worker thread runs in its own isolated Wasm memory).
 var name_path_buf: u8[256] = [0;256];
 var name_raw_buf: u8[144] = [0;144];
 
@@ -61,7 +63,7 @@ fn attempt_reset<S>(c: Connection&, hook: S&, fast: bool = false) -> sqlite::Out
             let trusted = fast && c.floor_proven && c.reader.header[..] == c.proven_header[..];
             if extent {
                 if fast {
-                    result = pager_linux::backfill_and_reset_fast(c.reader,hook,c.target,word_reader,c.catalog,wal_cache,wal_cache_latest[..],wal_cache_region[..],c.db,trusted,true);
+                    result = pager_linux::backfill_and_reset_fast(c.reader,hook,c.target,word_reader,c.catalog);
                 } else {
                     result = pager_linux::backfill_and_reset(c.reader,hook,c.target);
                 }
@@ -76,7 +78,6 @@ fn attempt_reset<S>(c: Connection&, hook: S&, fast: bool = false) -> sqlite::Out
             if linux::unlock(c.reader.shm,start,5-first) != 0 { result = sqlite::Outcome.Uncertain; keep_floor = false; }
         } else { result = pager_linux::lock_status(lock); }
     }
-    if wal_cache.owner == c.db { pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region); }
     if keep_floor {
         var info = linux::FileStat {};
         if pager_linux::index_header(c.reader.region,c.proven_header[..])

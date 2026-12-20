@@ -72,9 +72,6 @@ struct Connection {
 
 const LIMIT: i64 = 34;
 var pool: Connection[>..] = [];
-var wal_cache = pager_linux::WalCache {};
-var wal_cache_latest: i64[>..] = [];
-var wal_cache_region: u8[>..] = [];
 var serial: i64 = 0;
 // Explicit embedding policy for future opens. Read-only by default.
 var allow_writes: bool = false;
@@ -474,7 +471,6 @@ fn close(db: i64) {
     release_result(pool[i]);
     pool[i].stmt = 0;
     forget_writer(db);
-    if wal_cache.owner == db { pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region); }
     release_pending(pool[i]);
     pool[i].db = 0;
     let _ = pager_linux::end_read(pool[i].observer.reader);
@@ -823,50 +819,25 @@ fn read_window(c: Connection&) -> i64 {
             let rc = if guarded { linux::lock_shared(c.reader.shm,pager_linux::WAL_CKPT,1) } else { 0 };
             if rc == 0 {
                 if c.plan == Plan.Floor && c.target == sqlite::Target.None
-                    && c.catalog.kind == sqlite::Target.Shard && scoped_reads < 0 {
-                    var direct: i64 = -2;
-                    if !guarded {
-                        var info = linux::FileStat {};
-                        if linux::stat(c.reader.db,info) == 0 && info.size >= 8192
-                            && info.size <= pager_linux::WINDOW_LIMIT*4096 && info.size%4096 == 0 {
-                            let pages = info.size/4096;
-                            let hdr_pages: i64 = binary::u32le(c.reader.header[..],20);
-                            if hdr_pages == 0 || hdr_pages == pages {
-                                var empty_latest: i64[>..] = [];
-                                direct = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,empty_latest[..],pages);
+                    && c.catalog.kind == sqlite::Target.Shard && scoped_reads < 0 && !guarded {
+                    var info = linux::FileStat {};
+                    if linux::stat(c.reader.db,info) == 0 && info.size >= 8192
+                        && info.size <= pager_linux::WINDOW_LIMIT*4096 && info.size%4096 == 0 {
+                        let pages = info.size/4096;
+                        let hdr_pages: i64 = binary::u32le(c.reader.header[..],20);
+                        if hdr_pages == 0 || hdr_pages == pages {
+                            let direct = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,pages);
+                            if direct >= 0 {
+                                c.value = direct;
+                                return 1;
                             }
                         }
-                    } else if pager_linux::validate_wal_cache(wal_cache,wal_cache_latest[..],c.db,c.reader) {
-                        direct = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,wal_cache_latest[..],wal_cache.pages);
-                        if direct < 0 { pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region); }
-                    }
-                    if direct >= 0 {
-                        c.value = direct;
-                        if guarded && linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
-                        return 1;
                     }
                 }
                 var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
                 var before: u8[56] = [0;56];
                 let candidate = scoped_reads >= 0 && guarded && pager_linux::wal_stamp(c.reader,before[..]);
-                var ready = false;
-                if c.target == sqlite::Target.None && guarded && !candidate
-                    && pager_linux::restore_wal_cache(wal_cache,wal_cache_latest[..],wal_cache_region[..],c.db,w,c.reader,false) {
-                    ready = pager_linux::verify_catalog(w,c.target,c.catalog,word_reader);
-                    if !ready {
-                        pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region);
-                        pager_linux::clear_window(w);
-                    }
-                }
-                if !ready {
-                    var cache_before: u8[56] = [0;56];
-                    let save_cache = c.target == sqlite::Target.None && guarded && !candidate
-                        && pager_linux::wal_stamp(c.reader,cache_before[..],sqlite::LIVE_FRAMES);
-                    ready = pager_linux::read_query(w,c.reader,c.target,c.catalog,word_reader,candidate,true);
-                    if ready && save_cache {
-                        pager_linux::save_wal_cache(wal_cache,wal_cache_latest,wal_cache_region,c.db,w,c.reader,cache_before[..],false);
-                    }
-                }
+                let ready = pager_linux::read_query(w,c.reader,c.target,c.catalog,word_reader,candidate,true);
                 let status = if ready { window_query(c,w) } else { -1 };
                 if status >= 0 && candidate { pager_linux::remember_prefix(c.prefix,w,c.reader,before[..]); }
                 if guarded && linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }

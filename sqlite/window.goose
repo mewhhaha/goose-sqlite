@@ -18,7 +18,9 @@ const WINDOW_LIMIT: i64 = sqlite::LIVE_PAGE_LIMIT;
 
 // Direct AOT lowers byte-vector resize with a fill value to a per-byte
 // loop. Copy an immutable zero span into each new private buffer instead.
-// No page, key, mapping or validation state survives the window.
+// Scratch buffers below belong to one serialized single-threaded worker
+// instance (each DD worker thread runs in its own isolated Wasm memory);
+// no page, key, mapping or validation state survives a call.
 const ZERO_BLOCK: u8[65536] = [0;65536];
 var scratch_page: u8[4096] = [0;4096];
 var scan_branch: u8[4096] = [0;4096];
@@ -675,25 +677,15 @@ fn window_floor(w: Window&) -> i64 {
     return row.values[1].integer;
 }
 
-// Zero-allocation floor read on an already-pinned, validated snapshot when
+// Zero-allocation floor read on an already-pinned mx == 0 snapshot when
 // the shard catalog leaf is already memoized in proof. Returns >= 0 on hit,
 // or -2 to fall back to the full Window path.
 fn read_floor_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&,
-                        latest: const i64[:], pages: i64) -> i64 {
-    if proof.kind != sqlite::Target.Shard || pages < sqlite::root_count(sqlite::Target.Shard)
+                        pages: i64) -> i64 {
+    if !r.pinned || r.slot != 0 || binary::u32le(r.header[..],16) != 0
+        || proof.kind != sqlite::Target.Shard || pages < sqlite::root_count(sqlite::Target.Shard)
         || !sqlite::live_page(pages) || pages > WINDOW_LIMIT { return -2; }
-    let f1 = latest_frame_in(latest,1);
-    let f2 = latest_frame_in(latest,2);
-    if f1 == 0 && f2 == 0 {
-        if !read_exact(r.db,0,floor_buf[..]) { return -2; }
-    } else {
-        let ok1 = if f1 == 0 { read_exact(r.db,0,floor_buf[..4096]) }
-            else { read_exact(r.log,56+(f1-1)*sqlite::FRAME_SIZE,floor_buf[..4096]) };
-        if !ok1 { return -2; }
-        let ok2 = if f2 == 0 { read_exact(r.db,4096,floor_buf[4096..]) }
-            else { read_exact(r.log,56+(f2-1)*sqlite::FRAME_SIZE,floor_buf[4096..]) };
-        if !ok2 { return -2; }
-    }
+    if !read_exact(r.db,0,floor_buf[..]) { return -2; }
     let head = floor_buf[..4096];
     let parsed,err = sqlite::parse_geometry(head,pages*4096,true);
     if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13

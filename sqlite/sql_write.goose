@@ -73,7 +73,6 @@ fn release_pending(c: Connection&) {
 // checks its entire WAL again. No result or database bytes survive here.
 var writer_id: i64 = 0;
 var writer_zero: bool = false;
-var writer_cached: bool = false;
 var writer_zero_size: i64 = 0;
 var writer_zero_header: u8[48] = [0;48];
 var writer_pin = pager_linux::PinProof {};
@@ -84,7 +83,6 @@ fn forget_writer(id: i64) {
     if writer_id != id { return; }
     writer_id = 0;
     writer_zero = false;
-    writer_cached = false;
     writer_zero_size = 0;
     writer_pin.slot = 0;
     writer_region.clear();
@@ -97,13 +95,6 @@ fn remember_writer_zero(c: const Connection&, w: const pager_linux::Window&) {
     writer_zero_header[..].move_from(c.reader.header[..]);
     writer_zero_size = w.size;
     writer_zero = true;
-    writer_id = c.db;
-}
-
-fn remember_writer_cached(c: const Connection&) {
-    forget_writer(writer_id);
-    if c.reader.slot < 1 || wal_cache.owner != c.db || !wal_cache.has_region { return; }
-    writer_cached = true;
     writer_id = c.db;
 }
 
@@ -136,24 +127,6 @@ fn commit_window(c: Connection&, w: pager_linux::Window&) -> bool {
             }
             return pager_linux::checked_window_fast(w,c.reader,sqlite::Target.Shard,c.catalog,word_reader);
         }
-        if writer_cached {
-            let same = c.reader.slot > 0 && wal_cache.owner == c.db && wal_cache.has_region
-                && c.reader.header[..] == wal_cache.header[..]
-                && pager_linux::confirm_slot(c.reader);
-            forget_writer(c.db);
-            if same && pager_linux::covers_extent(wal_cache.base,wal_cache.pages,wal_cache_latest[..]) {
-                w.size = wal_cache.base;
-                w.pages = wal_cache.pages;
-                w.mx = wal_cache.mx;
-                w.a = wal_cache.a;
-                w.b = wal_cache.b;
-                w.head[..].move_from(wal_cache.wal[..]);
-                w.region.append(wal_cache_region[..]);
-                w.latest.append(wal_cache_latest[..]);
-                return pager_linux::verify_catalog(w,sqlite::Target.Shard,c.catalog,word_reader);
-            }
-            return pager_linux::checked_window_fast(w,c.reader,sqlite::Target.Shard,c.catalog,word_reader);
-        }
         // Keep the verified logical extent separate from the physical
         // base until checkpoint. Never infer missing pages from file size.
         let pages: i64 = binary::u32le(writer_pin.header[..],20);
@@ -171,12 +144,6 @@ fn commit_window(c: Connection&, w: pager_linux::Window&) -> bool {
             return pager_linux::verify_catalog(w,sqlite::Target.Shard,c.catalog,word_reader);
         }
         forget_writer(c.db);
-    }
-    if c.target == sqlite::Target.None && c.reader.slot > 0
-        && pager_linux::restore_wal_cache(wal_cache,wal_cache_latest[..],wal_cache_region[..],c.db,w,c.reader,true) {
-        if pager_linux::verify_catalog(w,sqlite::Target.Shard,c.catalog,word_reader) { return true; }
-        pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region);
-        pager_linux::clear_window(w);
     }
     return pager_linux::checked_window_fast(w,c.reader,sqlite::Target.Shard,c.catalog,word_reader);
 }
@@ -266,67 +233,37 @@ fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
     discard(tx);
     if !catalog && pager_linux::large_snapshot(c.reader) {
         let mx: i64 = if c.reader.slot == 0 { 0 } else { binary::u32le(c.reader.header[..],16) };
-        if c.target == sqlite::Target.None && c.catalog.kind == sqlite::Target.Shard {
-            if mx == 0 {
-                var info = linux::FileStat {};
-                if linux::stat(c.reader.db,info) == 0 && info.size >= 8192
-                    && info.size <= pager_linux::WINDOW_LIMIT*4096 && info.size%4096 == 0 {
-                    let pages = info.size/4096;
-                    let hdr_pages: i64 = binary::u32le(c.reader.header[..],20);
-                    if hdr_pages == 0 || hdr_pages == pages {
-                        var empty_latest: i64[>..] = [];
-                        let fl = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,empty_latest[..],pages);
-                        if fl >= 0 {
-                            tx.window = true;
-                            tx.initial = fl;
-                            tx.floor = fl;
-                            forget_writer(writer_id);
-                            writer_zero_header[..].move_from(c.reader.header[..]);
-                            writer_zero_size = info.size;
-                            writer_zero = true;
-                            writer_id = c.db;
-                            return 0;
-                        }
+        if mx == 0 && c.target == sqlite::Target.None && c.catalog.kind == sqlite::Target.Shard {
+            var info = linux::FileStat {};
+            if linux::stat(c.reader.db,info) == 0 && info.size >= 8192
+                && info.size <= pager_linux::WINDOW_LIMIT*4096 && info.size%4096 == 0 {
+                let pages = info.size/4096;
+                let hdr_pages: i64 = binary::u32le(c.reader.header[..],20);
+                if hdr_pages == 0 || hdr_pages == pages {
+                    let fl = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,pages);
+                    if fl >= 0 {
+                        tx.window = true;
+                        tx.initial = fl;
+                        tx.floor = fl;
+                        forget_writer(writer_id);
+                        writer_zero_header[..].move_from(c.reader.header[..]);
+                        writer_zero_size = info.size;
+                        writer_zero = true;
+                        writer_id = c.db;
+                        return 0;
                     }
                 }
-            } else if wal_cache.has_region && pager_linux::validate_wal_cache(wal_cache,wal_cache_latest[..],c.db,c.reader) {
-                let fl = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,wal_cache_latest[..],wal_cache.pages);
-                if fl >= 0 {
-                    tx.window = true;
-                    tx.initial = fl;
-                    tx.floor = fl;
-                    remember_writer_cached(c);
-                    return 0;
-                }
-                pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region);
             }
         }
         var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
         var before: u8[56] = [0;56];
-        var ok = false;
-        var hit_cache = false;
-        var candidate = false;
-        if c.target == sqlite::Target.None && mx > 0 && wal_cache.has_region
-            && pager_linux::restore_wal_cache(wal_cache,wal_cache_latest[..],wal_cache_region[..],c.db,w,c.reader,false) {
-            if pager_linux::verify_catalog(w,sqlite::Target.Shard,c.catalog,word_reader) {
-                ok = true;
-                hit_cache = true;
-            } else {
-                pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region);
-                pager_linux::clear_window(w);
-            }
-        }
-        if !ok {
-            candidate = mx > 0 && pager_linux::wal_stamp(c.reader,before[..],sqlite::LIVE_FRAMES);
-            ok = pager_linux::checked_window_fast(w,c.reader,sqlite::Target.Shard,c.catalog,word_reader);
-        }
-        if ok {
+        let candidate = mx > 0 && pager_linux::wal_stamp(c.reader,before[..],sqlite::LIVE_FRAMES);
+        if pager_linux::checked_window_fast(w,c.reader,sqlite::Target.Shard,c.catalog,word_reader) {
             tx.window = true;
             tx.initial = pager_linux::window_floor(w);
             tx.floor = tx.initial;
             if tx.floor >= 0 {
                 if mx == 0 { remember_writer_zero(c,w); }
-                else if hit_cache { remember_writer_cached(c); }
                 else if candidate { remember_writer(c,w,before[..]); }
                 return 0;
             }
@@ -489,18 +426,11 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
             c.proven_floor = pending.floor;
             c.proven_page1_change = binary::u32be(p1,24);
             c.floor_proven = true;
-            if c.target == sqlite::Target.None && w.mx > 0 {
-                pager_linux::save_committed_cache(wal_cache,wal_cache_latest,wal_cache_region,c.db,w,c.reader,next_hdr[..],w.mx,w.pages,w.a,w.b);
-            } else {
-                if wal_cache.owner == c.db { pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region); }
-            }
         } else {
             c.floor_proven = false;
-            if wal_cache.owner == c.db { pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region); }
         }
     } else {
         c.floor_proven = false;
-        if wal_cache.owner == c.db { pager_linux::clear_wal_cache(wal_cache,wal_cache_latest,wal_cache_region); }
     }
     return outcome;
 }

@@ -18,15 +18,21 @@ ORACLE_LIB = ROOT / "toolchain/oracle/usr/lib/x86_64-linux-gnu"
 def build_stock(work):
     exe = work / "stock_sqlite"
     so = ORACLE_LIB / "libsqlite3.so.0"
-    if so.exists():
-        cmd = [
-            "gcc", "-O2", "-march=native", str(ROOT / "tests/stock_sqlite.c"),
-            str(so), f"-Wl,-rpath,{ORACLE_LIB}", "-o", str(exe),
-        ]
-    else:
-        cmd = ["gcc", "-O2", "-march=native", str(ROOT / "tests/stock_sqlite.c"), "-lsqlite3", "-o", str(exe)]
+    if not so.exists():
+        raise SystemExit(f"Pinned SQLite 3.46.1 oracle missing at {so}; run scripts/dd.sh first")
+    cmd = [
+        "gcc", "-O2", "-march=native", str(ROOT / "tests/stock_sqlite.c"),
+        str(so), f"-Wl,-rpath,{ORACLE_LIB}", "-o", str(exe),
+    ]
     subprocess.run(cmd, check=True)
     return exe
+
+
+def db_snapshot(db):
+    return (
+        db.execute("SELECT version FROM state_floor WHERE singleton = 1").fetchall(),
+        db.execute("SELECT rowid, worker, binding, key, value, encoding, deleted, version FROM worker_kv ORDER BY rowid").fetchall(),
+    )
 
 
 def make_seed(path, ddl):
@@ -145,6 +151,7 @@ def bench_write(name, mode, trials, seed, stock_exe, goose_exe):
                     assert rc == 0
         for arm in ("stock", "goose"):
             assert procs[arm][1].execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert db_snapshot(procs["stock"][1]) == db_snapshot(procs["goose"][1]), f"{name} snapshot mismatch"
         return st, gt
 
 
@@ -156,13 +163,17 @@ def bench_checkpoint(trials, seed, stock_exe, goose_exe):
             folder = root / arm
             path, db, _ = prepare_arm(folder, seed, 0, stack)
             p = spawn(arm, exe, folder, path, stack)
-            send_cmd(p, "floor")
+            _, f0 = send_cmd(p, "floor")
+            assert f0 == 1, f"checkpoint init {arm} got {f0}"
             procs[arm] = (p, db)
         st, gt = [], []
+        expected = 1
         for turn in range(-1, trials):
-            for arm in ("stock", "goose"):
-                for _ in range(16):
-                    send_cmd(procs[arm][0], "one")
+            for _ in range(16):
+                expected += 1
+                for arm in ("stock", "goose"):
+                    _, val = send_cmd(procs[arm][0], "one")
+                    assert val == expected, f"checkpoint setup {arm} got {val} != {expected}"
             order = ("stock", "goose") if turn % 2 == 0 else ("goose", "stock")
             for arm in order:
                 ns, rc = send_cmd(procs[arm][0], "checkpoint")
@@ -171,6 +182,7 @@ def bench_checkpoint(trials, seed, stock_exe, goose_exe):
                     (st if arm == "stock" else gt).append(ns)
         for arm in ("stock", "goose"):
             assert procs[arm][1].execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert db_snapshot(procs["stock"][1]) == db_snapshot(procs["goose"][1]), "checkpoint snapshot mismatch"
         return st, gt
 
 
