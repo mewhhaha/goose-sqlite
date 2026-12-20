@@ -110,15 +110,15 @@ fn insert_encoded(page: u8[:], h: i64, slot: i64, prefix: const u8[:], record: c
     put16(page, h + 3, count + 1);
     put16(page, h + 5, start);
     put16(page, ptr, start);
-    copy_from(page[start..start + prefix.len], prefix[..]);
-    copy_from(page[start + prefix.len..end], record);
+    page[start..start + prefix.len].move_from(prefix[..]);
+    page[start + prefix.len..end].move_from(record);
     return "";
 }
 
 fn init_schema(page: u8[:], pages: u8) {
     // The image is zero-filled, including the free list and reserved fields.
     // No SQLite library wrote this file, so leave its version number at zero.
-    copy_from(page[..15], "SQLite format 3");
+    page[..15].move_from("SQLite format 3");
     put16(page, 16, PAGE_SIZE);
     page[18] = 1;
     page[19] = 1;
@@ -203,7 +203,7 @@ fn table_interior(data: u8[:], children: const Child[:]) -> bool {
         if end < 12+2*(children.len-1) { return false; }
         put16(data, 12+2*i, end);
         put32(data, end, children[i].number);
-        copy_from(data[end+4..end+4+key.len], key[..]);
+        data[end+4..end+4+key.len].move_from(key[..]);
     }
     put16(data, 5, end);
     return true;
@@ -256,7 +256,7 @@ fn fill_spill(data: u8[:], link: i64, suffix: const u8[:], i: i64) {
     put32(data,0,link);
     let start = i*(PAGE_SIZE-4);
     let take = min(PAGE_SIZE-4,suffix.len-start);
-    copy_from(data[4..4+take],suffix[start..start+take]);
+    data[4..4+take].move_from(suffix[start..start+take]);
 }
 
 fn fill_chain(run: u8[:], first: i64, suffix: const u8[:]) {
@@ -321,7 +321,7 @@ fn create(entries: const Entry[:], out: u8[>..]&) -> const u8[:] {
             // Keep sqlite_schema's root reference stable across the first split.
             leaf = append_page(image);
             if leaf == 0 { return "image too large"; }
-            copy_from(page_buffer(image[..], leaf), page_buffer(image[..], 2));
+            page_buffer(image[..], leaf).move_from(page_buffer(image[..], 2));
         }
         nodes.push(Child { number: leaf, maximum: entries[i-1].id });
         leaf = append_page(image);

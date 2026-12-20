@@ -9,13 +9,13 @@ fn native32(buf: u8[:], offset: i64, value: i64) {
 }
 
 fn next_header(old: const u8[:], frames: const u8[:], header: u8[:]) {
-    copy_from(header, old);
+    header.move_from(old);
     let last = frames[frames.len-FRAME_SIZE..];
     if binary::u32le(old,16) == 0 {
         header[13] = 0; // native little-endian checksum order
         header[14] = 0;
         header[15] = 16;
-        copy_from(header[32..40],frames[8..16]);
+        header[32..40].move_from(frames[8..16]);
     }
     let change: i64 = binary::u32le(old, 8);
     native32(header, 8, change+1);
@@ -73,7 +73,7 @@ fn recover_index(base: const u8[:], log: const u8[:], image: u8[>..]&,
             var salts: u8[8] = [0; 8];
             if log.len > 16 {
                 let n = min(8,log.len-16);
-                copy_from(salts[..n],log[16..16+n]);
+                salts[..n].move_from(log[16..16+n]);
             }
             generation_header(check[..],salts[..]);
             if check[..log.len] != log { return "unrecognized partial WAL header"; }
@@ -113,7 +113,7 @@ fn recovered_header(region: u8[:], log: const u8[:], end: WalBoundary, a: i64, b
     h[12] = 1;
     if end.commit > 0 || log.len > 32 {
         h[13] = log[3] & 1;
-        copy_from(h[32..40],log[16..24]);
+        h[32..40].move_from(log[16..24]);
     }
     if end.commit > 0 {
         h[15] = 16; // native u16 page size 4096
@@ -123,7 +123,7 @@ fn recovered_header(region: u8[:], log: const u8[:], end: WalBoundary, a: i64, b
         native32(h,28,b);
     }
     seal_header(h);
-    copy_from(region[48..96],h);
+    region[48..96].move_from(h);
     // Unknown checkpoint progress. Attempted can be as high as the last
     // commit, but zero pages are known to have been copied and synced.
     native32(region[..],104,if end.commit > 0 { end.commit } else { 0xffffffff });

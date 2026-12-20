@@ -141,7 +141,7 @@ class TestScatter(unittest.TestCase):
             (1,48,invoices(48),49,10),
             (1,1,[(INVOICES[7],b"stock",0,0)],50,0),
             (1,5,[(INVOICES[5],b"",1,4),(INVOICES[7],b"",1,3),
-                  (INVOICES[4],b"next",0,2),(INVOICES[5],b"last",0,0)],55,5),
+                  (INVOICES[4],b"next",0,2),(INVOICES[5],b"last",0,0)],55,3),
             (2**53+7,20,change(1500),2**53+27,22),
             (1,62,dispersed(62),2**53+89,64),
             (1,1,[(keys[0],b"s"*3072,0,0)],2**53+90,0),

@@ -236,6 +236,63 @@ fn edit_index(w: Window&, loc: Location&, key: sqlite::IndexKey, adding: bool) -
     return repair(w,loc.keys,loc.keys.depth,node,!adding,replacement);
 }
 
+// Fast path for single-leaf non-overflow UPDATEs: overwrite exact-size
+// cell in place or repack only this leaf when no sibling merge is needed.
+// Returns 1 on success, 0 to fall back to balance(), -1 on error.
+fn update_leaf_fast(w: Window&, loc: Location, record: const u8[:]) -> i64 {
+    let data = fetch(w,loc.leaf);
+    let count = node_count(data,true);
+    if count < 1 || data[0] != 13 || loc.slot < 0 || loc.slot >= count { return -1; }
+    let off = cell_offset(data,true,loc.slot);
+    if off < 0 { return -1; }
+    var pos = off;
+    let old_size,ok = sqlite::read_varint(data,pos);
+    let old_id,valid = sqlite::read_varint(data,pos);
+    if !ok || !valid || old_id != loc.id || old_size <= 0 || old_size > record_limit(w) { return -1; }
+    let old_local = sqlite::local_size(4096,old_size);
+    if old_local != old_size { return 0; }
+    let end = pos + old_local;
+    if end > 4096 { return -1; }
+    var encoded: u8[>..] = [];
+    sqlite::write_varint(encoded,record.len);
+    sqlite::write_varint(encoded,loc.id);
+    encoded.append(record);
+    if encoded.len == end - off {
+        scratch_page[..].move_from(data);
+        scratch_page[off..end].move_from(encoded[..]);
+        return if stage_page(w,loc.leaf,scratch_page[..]) { 1 } else { -1 };
+    }
+    // Only skip sibling rebalancing when not shrinking a non-root leaf below half full.
+    let shrink = encoded.len < end - off;
+    scratch_page[..].move_from(ZERO_BLOCK[..4096]);
+    sqlite::clear_leaf(scratch_page[..],13);
+    var prev = 0;
+    var total_cell_bytes = 0;
+    for i in count {
+        if i == loc.slot {
+            if loc.id <= prev { return -1; }
+            prev = loc.id;
+            total_cell_bytes += encoded.len;
+            if sqlite::insert_encoded(scratch_page[..],0,i,encoded[..],"").len != 0 { return 0; }
+        } else {
+            let coff = cell_offset(data,true,i);
+            if coff < 0 { return -1; }
+            var cpos = coff;
+            let csize,cok = sqlite::read_varint(data,cpos);
+            let cid,cvalid = sqlite::read_varint(data,cpos);
+            if !cok || !cvalid || csize <= 0 || csize > record_limit(w) || cid <= prev { return -1; }
+            prev = cid;
+            let clocal = sqlite::local_size(4096,csize);
+            let cend = cpos + clocal + (if clocal == csize { 0 } else { 4 });
+            if cend > 4096 { return -1; }
+            total_cell_bytes += cend - coff;
+            if sqlite::insert_encoded(scratch_page[..],0,i,data[coff..cend],"").len != 0 { return 0; }
+        }
+    }
+    if shrink && loc.rows.depth > 0 && total_cell_bytes < 1500 { return 0; }
+    return if stage_page(w,loc.leaf,scratch_page[..]) { 1 } else { -1 };
+}
+
 fn mutate_window(w: Window&, key: sqlite::IndexKey, record: const u8[:],
                  expiry: bool, cutoff: i64) -> i64 {
     w.operation += 1;
@@ -254,13 +311,24 @@ fn mutate_window(w: Window&, key: sqlite::IndexKey, record: const u8[:],
         chain = cache_chain(w,row.overflow,record[local..]);
         if chain < 0 { return -1; }
     } else if record.len > 4061 { return -1; }
+    if hit == 1 && record.len > 0 && chain == 0 && row.overflow == 0 {
+        let fast = update_leaf_fast(w,loc,record);
+        if fast < 0 { return -1; }
+        if fast == 1 { return 1; }
+    }
     if !balance(w,loc,record,hit == 0,chain) { return -1; }
     if (hit == 0 || record.len == 0) && !edit_index(w,loc,key,hit == 0) { return -1; }
     return 1;
 }
 
 fn publish_window<S>(w: Window&, r: WalReader&, dir: const linux::Directory&,
-                     observer: S&) -> sqlite::Outcome {
+                     observer: S&, coalesce: bool = false) -> sqlite::Outcome {
+    var reader = ByteChecksum {};
+    return publish_window_reader(w,r,dir,observer,reader,coalesce);
+}
+
+fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Directory&,
+                              observer: S&, reader: R&, coalesce: bool = false) -> sqlite::Outcome {
     if !seal_space(w) || w.numbers.len >= w.budget { return sqlite::Outcome.Rejected; }
     let db,err = sqlite::parse_geometry(fetch(w,1),w.pages*4096,true);
     if err.len != 0 { return sqlite::Outcome.Rejected; }
@@ -289,7 +357,34 @@ fn publish_window<S>(w: Window&, r: WalReader&, dir: const linux::Directory&,
             || append_extent(r,w.mx) < 0 { return sqlite::Outcome.RecoveryRequired; }
     }
     var sum = sqlite::WalSum { a: w.a as u32, b: w.b as u32, big: (w.head[3]&1) != 0 };
-    sqlite::seal_frames(w.numbers[..],pages,w.head[16..24],sum,w.frames[..]);
-    if w.mx == 0 { return publish_generation(r,dir,w.head[..],w.frames[..],observer); }
-    return publish_suffix(r,w.mx,w.frames[..],w.region,observer);
+    let count = w.numbers.len;
+    for number, i in w.numbers {
+        let frame = w.frames[i*sqlite::FRAME_SIZE..(i+1)*sqlite::FRAME_SIZE];
+        sqlite::put32(frame,0,number);
+        sqlite::put32(frame,4,if i+1 == count { pages } else { 0 });
+        frame[8..16].move_from(w.head[16..24]);
+        sqlite::accumulate(sum,frame[..8]);
+        reader.checksum_page(sum,frame[24..]);
+        sqlite::put32(frame,16,sum.a);
+        sqlite::put32(frame,20,sum.b);
+    }
+    let old_mx = w.mx;
+    let outcome = if old_mx == 0 { publish_generation_reader(r,dir,w.head[..],w.frames[..],observer,w.region,reader,coalesce) }
+        else { publish_suffix_reader(r,old_mx,w.frames[..],w.region,observer,reader,coalesce) };
+    if outcome == sqlite::Outcome.Committed {
+        if r.slot >= 0 {
+            // Reflect committed frames in w so caller can refresh connection WAL cache.
+            w.mx = old_mx + count;
+            w.pages = pages;
+            w.a = sum.a;
+            w.b = sum.b;
+            for i in count { w.latest.push(w.numbers[i]*FRAME_UNIT+(old_mx+i+1)); }
+            finish_map(w);
+        } else {
+            w.mx = 0;
+            w.region.clear();
+            w.latest.clear();
+        }
+    }
+    return outcome;
 }

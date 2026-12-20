@@ -27,7 +27,7 @@ fn stage_page(w: Window&, n: i64, data: const u8[:]) -> bool {
         // Two emissions within one tree repair still indicate aliasing.
         if w.touched[i] == w.operation { return false; }
         w.touched[i] = w.operation;
-        copy_from(staged_payload(w,i),data);
+        staged_payload(w,i).move_from(data);
         return true;
     }
     if n <= w.pages {
@@ -128,7 +128,7 @@ fn seal_space(w: Window&) -> bool {
     if w.consumed > 0 {
         let old = pinned_page(w,w.free_head);
         if old.len != 4096 { return false; }
-        copy_from(data[..],old);
+        data[..].move_from(old);
         let count: i64 = binary::u32be(old,4);
         sqlite::put32(data[..],4,count-w.consumed);
         if !stage_page(w,w.free_head,data[..]) { return false; }
@@ -228,7 +228,7 @@ fn emit_node(w: Window&, n: i64, node: const Node&, lo: i64, hi: i64) -> bool {
     for i in lo..hi {
         let key = cell(node,i);
         pos -= key.len;
-        copy_from(data[pos..pos+key.len],key);
+        data[pos..pos+key.len].move_from(key);
         if !leaf {
             pos -= 4;
             sqlite::put32(data[..],pos,node.links[i]);

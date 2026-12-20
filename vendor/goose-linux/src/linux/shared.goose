@@ -24,25 +24,25 @@ fn unmap(region: Region&) -> i64 {
 
 // Native endian aligned 32-bit lanes. Offset is in bytes. A negative
 // load is an errno, all uint32 values are returned losslessly.
-fn load_acquire(region: const Region&, offset: i64) -> i64 {
+inline fn load_acquire(region: const Region&, offset: i64) -> i64 {
     return shared_op(2,region.token,offset,0,0);
 }
 
-fn store_release(region: const Region&, offset: i64, value: u32) -> i64 {
+inline fn store_release(region: const Region&, offset: i64, value: u32) -> i64 {
     return shared_op(3,region.token,offset,0,value as i64);
 }
 
-fn shared_barrier() { let _ = shared_op(4,0,0,0,0); }
+inline fn shared_barrier() { let _ = shared_op(4,0,0,0,0); }
 
 // Transfer up to 64 KiB. These ordered copies are not atomic. Use the
 // consumer's lock and validation protocol for multiword data.
 extern fn transfer_in(dst: u8[:], token: i64, offset: i64, write: i64) -> i64 = "gl_region_copy";
 extern fn transfer_out(src: const u8[:], token: i64, offset: i64, write: i64) -> i64 = "gl_region_copy";
 
-fn read_region(region: const Region&, offset: i64, dst: u8[:]) -> i64 {
+inline fn read_region(region: const Region&, offset: i64, dst: u8[:]) -> i64 {
     return transfer_in(dst,region.token,offset,0);
 }
 
-fn write_region(region: const Region&, offset: i64, src: const u8[:]) -> i64 {
+inline fn write_region(region: const Region&, offset: i64, src: const u8[:]) -> i64 {
     return transfer_out(src,region.token,offset,1);
 }

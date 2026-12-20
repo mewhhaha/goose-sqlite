@@ -32,7 +32,7 @@ fn bind_deployment(c: Connection&, tx: Pending&) -> i64 {
     row.payload.append(record[..]);
     if sqlite::decode(row).len != 0
         || !sqlite::control_record(if history { 2 } else { 4 },row.values[..]) { return -1; }
-    copy_from(tx.data[tx.used..tx.used+record.len],record[..]);
+    tx.data[tx.used..tx.used+record.len].move_from(record[..]);
     tx.used += record.len;
     if history { tx.history_end = tx.used; }
     c.changes = 1;
@@ -164,7 +164,7 @@ fn order_history(out: Projection&, entries: HistoryOrder[>..]&, width: i64) {
     sort(entries[..]) { a,b => a.created > b.created || (a.created == b.created && a.offset < b.offset) };
     var fields: Field[>..] = [];
     for entry in entries { fields.append(out.fields[entry.offset..entry.offset+width]); }
-    copy_from(out.fields[..out.count],fields[..]);
+    out.fields[..out.count].move_from(fields[..]);
 }
 
 fn project_control(c: Connection&, db: sqlite::Database, out: Projection&) -> i64 {

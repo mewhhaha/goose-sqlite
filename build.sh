@@ -27,15 +27,28 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
     echo "This build script targets Linux x86-64." >&2
     exit 1
 fi
+pkg=goose-to-wasm-v2026.6-11-linux-x64
 if [[ -z "${GOOSEW:-}" ]]; then
-    pkg=goose-to-wasm-v2026.6-2-linux-x64
-    fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-2/$pkg.tar.gz" \
-        657e8b1a0c5cda9d3ee6511df7162bd46efd991dbfda9a17d563f0ebea4c1228 toolchain
+    if [[ ! -x "toolchain/$pkg/bin/goosew" ]]; then
+        if [[ -x "$HOME/.local/opt/$pkg/bin/goosew" ]]; then
+            ln -sfn "$HOME/.local/opt/$pkg" "toolchain/$pkg"
+        else
+            fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-11/$pkg.tar.gz" \
+                03bb4290216171d92a93bb64f0231bc86b3941b0fdc831951495f32c4c0a9b20 toolchain
+        fi
+    fi
     GOOSEW="toolchain/$pkg/bin/goosew"
 fi
 if [[ -z "${WTIME_AOT:-}" ]]; then
-    fetch "https://github.com/mewhhaha/wtime/releases/download/v0.14.0/wtime-aot-v0.14.0-x86_64-unknown-linux-gnu.tar.gz" \
-        a644f9a08e5052436e789c1bdd5c9bfed0be24699f2f9012e5482bda67516e44 toolchain/wtime
+    if [[ ! -x "toolchain/wtime/wtime-aot" ]]; then
+        if [[ -x "$HOME/.local/opt/wtime-v0.18.4/wtime-aot" ]]; then
+            mkdir -p toolchain/wtime
+            ln -sfn "$HOME/.local/opt/wtime-v0.18.4/wtime-aot" toolchain/wtime/wtime-aot
+        else
+            fetch "https://github.com/mewhhaha/wtime/releases/download/v0.18.4/wtime-aot-v0.18.4-x86_64-unknown-linux-gnu.tar.gz" \
+                ba500fc871c266666832b08ac325ab6297c5c53a407a7fda4908eeb366d796ad toolchain/wtime
+        fi
+    fi
     WTIME_AOT=toolchain/wtime/wtime-aot
 fi
 
@@ -44,7 +57,7 @@ build() {
     shift 2
     "$GOOSEW" "$source" --check
     "$GOOSEW" "$source" --target wasm-direct --wasm-memory64 --wasm-max-pages 65536 -O2 "$@" -o "out/$name.wasm"
-    "$WTIME_AOT" "out/$name.wasm" --backend x64 -o "out/$name"
+    "$WTIME_AOT" "out/$name.wasm" --backend x64 --guard-pages -o "out/$name"
 }
 
 build main.goose goose-sqlite "$@"

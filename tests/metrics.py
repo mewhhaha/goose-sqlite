@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-GOOSE = ROOT / "toolchain/goose-to-wasm-v2026.6-2-linux-x64/bin/goosew"
+GOOSE = ROOT / "toolchain/goose-to-wasm-v2026.6-11-linux-x64/bin/goosew"
 AOT = ROOT / "toolchain/wtime/wtime-aot"
 profile = sys.argv[1]
 flags = ["-O0", "--debug"] if profile == "fast" else ["-O2"]

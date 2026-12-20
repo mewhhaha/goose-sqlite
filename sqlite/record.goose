@@ -2,7 +2,7 @@ namespace sqlite;
 import binary;
 
 // The ninth byte contributes eight bits, including the low bit of a signed rowid.
-fn read_varint(data: const u8[:], pos: i64&) -> i64, bool {
+inline fn read_varint(data: const u8[:], pos: i64&) -> i64, bool {
     if pos < data.len {
         let first: i64 = data[pos];
         if first < 128 {
@@ -49,24 +49,30 @@ fn bytes(row: const Row&, v: Value) -> const u8[:] {
 }
 
 // Keep malformed text out of the UTF-8 output while preserving embedded NULs.
+// Fast 4-byte ASCII scan handles ordinary keys/encodings with 4x fewer loop steps.
 fn valid_utf8(s: const u8[:]) -> bool {
-    var i = 0;
-    while i < s.len {
+    var i: i64 = 0;
+    let n = s.len;
+    while i + 4 <= n {
+        if ((s[i] | s[i + 1] | s[i + 2] | s[i + 3]) & 0x80) != 0 { break; }
+        i += 4;
+    }
+    while i < n {
         let b = s[i];
         i += 1;
         if b < 128 { continue; }
         if b < 0xc2 || b > 0xf4 { return false; }
-        let n = if b < 0xe0 { 1 } else if b < 0xf0 { 2 } else { 3 };
-        if n > s.len - i { return false; }
+        let k = if b < 0xe0 { 1 } else if b < 0xf0 { 2 } else { 3 };
+        if k > n - i { return false; }
         let second = s[i];
         if (b == 0xe0 && second < 0xa0) || (b == 0xed && second >= 0xa0)
             || (b == 0xf0 && second < 0x90) || (b == 0xf4 && second >= 0x90) {
             return false;
         }
-        for j in n {
+        for j in k {
             if (s[i + j] & 0xc0) != 0x80 { return false; }
         }
-        i += n;
+        i += k;
     }
     return true;
 }

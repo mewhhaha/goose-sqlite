@@ -67,7 +67,7 @@ fn install_catalog(f: Files&, target: sqlite::Target) -> sqlite::Outcome {
 
 fn catalog_files(f: Files&, path: const u8[:], target: sqlite::Target) -> sqlite::Outcome {
     f.length = path.len;
-    copy_from(f.name[..path.len],path);
+    f.name[..path.len].move_from(path);
     let opened = linux::open_file(f.dir,path,f.db);
     if opened == -2 {
         if !absent(f,"-wal") || !absent(f,"-shm") || !absent(f,"-journal") {

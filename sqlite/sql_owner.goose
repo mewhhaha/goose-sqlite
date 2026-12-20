@@ -48,6 +48,12 @@ struct Connection {
     write_slot: i64 = -1,
     catalog: pager_linux::CatalogProof = pager_linux::CatalogProof {},
     prefix: pager_linux::ReadPrefix = pager_linux::ReadPrefix {},
+    floor_proven: bool = false,
+    proven_header: u8[48] = [0;48],
+    proven_db_size: i64 = 0,
+    proven_pages: i64 = 0,
+    proven_floor: i64 = 0,
+    proven_page1_change: u32 = 0,
     reader: pager_linux::WalReader = pager_linux::WalReader {},
     db: i64 = 0,
     stmt: i64 = 0,
@@ -66,6 +72,7 @@ struct Connection {
 
 const LIMIT: i64 = 34;
 var pool: Connection[>..] = [];
+var wal_cache = pager_linux::WalCache {};
 var serial: i64 = 0;
 // Explicit embedding policy for future opens. Read-only by default.
 var allow_writes: bool = false;
@@ -184,7 +191,7 @@ fn open(request: const u8[:]) -> i64 {
             && attach(pool[i].reader, pool[i].dir, path, pool[i].writable,target) {
             pool[i].reader.allow_blank = provision;
             pool[i].name_len = path.len;
-            copy_from(pool[i].name[..path.len],path);
+            pool[i].name[..path.len].move_from(path);
             let id = issue();
             if id > 0 { pool[i].db = id; return id; }
         }
@@ -205,6 +212,22 @@ fn kv_projection(p: Plan) -> bool {
 }
 
 fn plan(sql: const u8[:]) -> Plan {
+    // O(1) length dispatch for hot DD storage statements.
+    match sql.len {
+        6 => if sql == "COMMIT" { return Plan.Commit; },
+        8 => if sql == "ROLLBACK" { return Plan.Rollback; },
+        15 => if sql == "BEGIN IMMEDIATE" { return Plan.Begin; },
+        47 => if sql == "SELECT COALESCE(MAX(version), 0) FROM worker_kv" { return Plan.MaxKv; },
+        50 => if sql == "SELECT COALESCE(MAX(version), 0) FROM memory_state" { return Plan.MaxMemory; },
+        51 => if sql == "SELECT version FROM state_floor WHERE singleton = 1" { return Plan.Floor; },
+        53 => if sql == "SELECT COALESCE(MAX(max_version), 0) FROM memory_meta" { return Plan.MaxMeta; },
+        72 => if sql == "UPDATE state_floor SET version = MAX(version, ?) + ? WHERE singleton = 1" { return Plan.Reserve; },
+        88 => if sql == "SELECT value FROM worker_kv WHERE worker = ? AND binding = ? AND key = ? AND deleted = 0" { return Plan.KvValue; },
+        98 => if sql == "SELECT value, encoding FROM worker_kv WHERE worker = ? AND binding = ? AND key = ? AND deleted = 0" { return Plan.KvEncoded; },
+        217 => if sql == "SELECT COALESCE((SELECT max_version FROM memory_meta WHERE worker=?1 AND binding=?2 AND entity_key=?3),0),(SELECT value FROM memory_state WHERE worker=?1 AND binding=?2 AND entity_key=?3 AND item_key=?4 AND deleted=0)" { return Plan.Point; },
+        364 => if sql == "INSERT INTO worker_kv (worker, binding, key, value, encoding, deleted, version) VALUES (?, ?, ?, ?, ?, ?, (SELECT version FROM state_floor WHERE singleton = 1) - ?) ON CONFLICT(worker, binding, key) DO UPDATE SET value = excluded.value, encoding = excluded.encoding, deleted = excluded.deleted, version = excluded.version WHERE excluded.version > worker_kv.version" { return Plan.Upsert; },
+        _ => {},
+    }
     if sql == "SELECT value, encoding FROM worker_kv WHERE worker = ? AND binding = ? AND key = ? AND deleted = 0" { return Plan.KvEncoded; }
     if sql == "SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key>=?3 ORDER BY key LIMIT ?4" { return Plan.KvFrom; }
     if sql == "SELECT key FROM worker_kv WHERE worker=?1 AND binding=?2 AND deleted=0 AND key>?3 ORDER BY key LIMIT ?4" { return Plan.KvAfter; }
@@ -445,7 +468,7 @@ fn finish_on(db: i64, stmt: i64) -> bool {
     // assigns a whole Parameter and never leaves the old text behind.
     for j in parameters(pool[i].plan) {
         let n = pool[i].params[j].length;
-        if n > 0 && n <= 4096 { copy_from(pool[i].params[j].text[..n],pager_linux::ZERO_BLOCK[..n]); }
+        if n > 0 && n <= 4096 { pool[i].params[j].text[..n].move_from(pager_linux::ZERO_BLOCK[..n]); }
         pool[i].params[j].tag = -1;
         pool[i].params[j].length = -1;
         pool[i].params[j].number = 0;
@@ -465,6 +488,7 @@ fn close(db: i64) {
     release_result(pool[i]);
     pool[i].stmt = 0;
     forget_writer(db);
+    if wal_cache.owner == db { pager_linux::clear_wal_cache(wal_cache); }
     release_pending(pool[i]);
     pool[i].db = 0;
     let _ = pager_linux::end_read(pool[i].observer.reader);
@@ -733,7 +757,7 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
     if row.values[5].integer != 0 { return 0; }
     let blob = sqlite::bytes(row,row.values[3]);
     c.blob_len = blob.len;
-    copy_from(c.blob[..blob.len],blob);
+    c.blob[..blob.len].move_from(blob);
     return 1;
 }
 
@@ -761,10 +785,10 @@ fn sample_names(c: const Connection&, db: u8[:], wal: u8[:]) -> bool {
     let name = c.name[..c.name_len];
     if !pager_linux::journal_absent(c.dir,name) || !named_sample(c.dir,name,c.reader.db,db) { return false; }
     var path: u8[255] = [0;255];
-    copy_from(path[..name.len],name);
-    copy_from(path[name.len..name.len+4],"-wal");
+    path[..name.len].move_from(name);
+    path[name.len..name.len+4].move_from("-wal");
     if !named_sample(c.dir,path[..name.len+4],c.reader.log,wal) { return false; }
-    copy_from(path[name.len..name.len+4],"-shm");
+    path[name.len..name.len+4].move_from("-shm");
     var shm: u8[144] = [0;144];
     return named_sample(c.dir,path[..name.len+4],c.reader.shm,shm[..]);
 }
@@ -815,10 +839,25 @@ fn read_window(c: Connection&) -> i64 {
                 var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
                 var before: u8[56] = [0;56];
                 let candidate = scoped_reads >= 0 && guarded && pager_linux::wal_stamp(c.reader,before[..]);
-                var reader = WordChecksum {};
-                // Compact mapped lookup remains a differential experiment.
-                // Ordinary owners always request the stock directory.
-                let status = if pager_linux::read_query(w,c.reader,c.target,c.catalog,reader,true) { window_query(c,w) } else { -1 };
+                var ready = false;
+                if c.target == sqlite::Target.None && guarded && !candidate
+                    && pager_linux::restore_wal_cache(wal_cache,c.db,w,c.reader,false) {
+                    ready = pager_linux::verify_catalog(w,c.target,c.catalog,word_reader);
+                    if !ready {
+                        pager_linux::clear_wal_cache(wal_cache);
+                        pager_linux::clear_window(w);
+                    }
+                }
+                if !ready {
+                    var cache_before: u8[56] = [0;56];
+                    let save_cache = c.target == sqlite::Target.None && guarded && !candidate
+                        && pager_linux::wal_stamp(c.reader,cache_before[..],sqlite::LIVE_FRAMES);
+                    ready = pager_linux::read_query(w,c.reader,c.target,c.catalog,word_reader,candidate,true);
+                    if ready && save_cache {
+                        pager_linux::save_wal_cache(wal_cache,c.db,w,c.reader,cache_before[..],false);
+                    }
+                }
+                let status = if ready { window_query(c,w) } else { -1 };
                 if status >= 0 && candidate { pager_linux::remember_prefix(c.prefix,w,c.reader,before[..]); }
                 if guarded && linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
                 return status;
@@ -833,11 +872,10 @@ fn read_window(c: Connection&) -> i64 {
 fn read(c: Connection&) -> i64 {
     // Never pass a retained mark into pin_image, migration or a writer.
     if startup_db != 0 { return read_window(c); }
-    var hint: u8[48] = [0;48];
     if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || kv_projection(c.plan)
         || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Prefix || c.plan == Plan.Snapshot || c.plan == Plan.Items || c.plan == Plan.MemoryVersion
-        || pager_linux::large_base(c.reader.db)
-        || (pager_linux::index_header(c.reader.region,hint[..]) && binary::u32le(hint[..],20) > sqlite::MAX_PAGER_PAGES) {
+        || linux::load_acquire(c.reader.region,20) > sqlite::MAX_PAGER_PAGES
+        || pager_linux::large_base(c.reader.db) {
         return read_window(c);
     }
     var image: u8[>..] = [];
@@ -1100,7 +1138,7 @@ fn indexed_read(c: Connection&, w: pager_linux::Window&, out: Projection&) -> i6
         let data = sqlite::bytes(row,row.values[4]);
         if data.len > c.blob.len { return -1; }
         c.blob_len = data.len;
-        copy_from(c.blob[..data.len],data);
+        c.blob[..data.len].move_from(data);
     } else if c.plan == Plan.Get { return 0; }
     return 1;
 }

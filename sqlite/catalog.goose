@@ -96,11 +96,11 @@ fn stage_catalog(tx: ChangeSet&, target: Target) -> bool {
     if err.len != 0 { return false; }
     for i in old..final_pages {
         if allocate_page(tx) != i+1 { return false; }
-        copy_from(edit(tx,i+1),ref[i*PAGE_SIZE..(i+1)*PAGE_SIZE]);
+        edit(tx,i+1).move_from(ref[i*PAGE_SIZE..(i+1)*PAGE_SIZE]);
     }
     let header = edit(tx,1);
     if old != 0 && old < final_pages {
-        copy_from(header[100..],ref[100..PAGE_SIZE]);
+        header[100..].move_from(ref[100..PAGE_SIZE]);
         put32(header,44,4);
         put32(header,56,1);
     }
@@ -111,7 +111,7 @@ fn stage_catalog(tx: ChangeSet&, target: Target) -> bool {
     header[19] = 2;
     if old != 0 { bump_generation(tx); }
     if target == Target.Shard && missing_seed(tx.db) {
-        copy_from(edit(tx,2),ref[PAGE_SIZE..2*PAGE_SIZE]);
+        edit(tx,2).move_from(ref[PAGE_SIZE..2*PAGE_SIZE]);
     }
     tx.ready = true;
     return prepared_pages(tx) == max(final_pages,old);

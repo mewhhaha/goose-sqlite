@@ -71,7 +71,7 @@ fn write_back<S>(r: const WalReader&, base: u8[>..]&, image: const u8[:], region
             // Predict the actual extent of positional writes. A newer
             // version past the safe mark may leave a hole until catch-up.
             if off+4096 > base.len { base.resize(off+4096,0); }
-            copy_from(base[off..off+4096],image[off..off+4096]);
+            base[off..off+4096].move_from(image[off..off+4096]);
         }
     }
     if backfill_end(r,plan) < 0 || !publish_word(r,128,plan.safe as u32) { return Checkpoint.Failed; }

@@ -344,8 +344,8 @@ fn write_index_page(data: u8[:], keys: const IndexKey[:], order: const i64[:],
         put16(data,header+2*(j-start),end);
         if branch { put32(data,end,links[j]); }
         let pos = end+(if branch { 4 } else { 0 });
-        copy_from(data[pos..pos+size.len],size[..]);
-        copy_from(data[pos+size.len..pos+size.len+record.len],record[..]);
+        data[pos..pos+size.len].move_from(size[..]);
+        data[pos+size.len..pos+size.len+record.len].move_from(record[..]);
     }
     put16(data,5,end);
     return true;

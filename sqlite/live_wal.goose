@@ -305,12 +305,14 @@ fn separate_files(a: const linux::File&, b: const linux::File&) -> bool {
         && (left.device != right.device || left.inode != right.inode);
 }
 
+var journal_buf: u8[260] = [0;260];
+
 fn journal_absent(dir: const linux::Directory&, name: const u8[:]) -> bool {
-    var path: u8[>..] = [];
-    path.append(name);
-    path.append("-journal");
+    if name.len > 247 { return false; }
+    journal_buf[..name.len].move_from(name);
+    journal_buf[name.len..name.len+8].move_from("-journal");
     var undo = linux::File {};
-    let journal = linux::open_readonly(dir,path[..],undo);
+    let journal = linux::open_readonly(dir,journal_buf[..name.len+8],undo);
     if journal == 0 { let _ = linux::close(undo); }
     return journal == -2;
 }

@@ -81,7 +81,7 @@ fn restore_snapshot(image: const u8[:], log: const u8[:], out: u8[>..]&) -> cons
             if journal_checksum(original, nonce) != binary::u32be(log, pos+4100) {
                 return "journal checksum mismatch";
             }
-            copy_from(restored[(n-1)*4096..n*4096], original);
+            restored[(n-1)*4096..n*4096].move_from(original);
             pos += 4104;
         }
         if pos == log.len { break; }

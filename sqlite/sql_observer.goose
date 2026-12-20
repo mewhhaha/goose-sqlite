@@ -64,7 +64,7 @@ fn sample(o: Observer&) -> i64 {
     // Include salts and checksums so a reset to the same mxFrame counts.
     if o.version == 0 || o.last[..] != o.reader.header[..] {
         if o.version == 9223372036854775807 { o.failed = true; return -1; }
-        copy_from(o.last[..],o.reader.header[..]);
+        o.last[..].move_from(o.reader.header[..]);
         o.version = if o.version == 0 { 2 } else { o.version+1 };
     }
     return o.version;

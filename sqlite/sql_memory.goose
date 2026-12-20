@@ -66,7 +66,7 @@ fn retain_memory(c: Connection&, tx: Pending&) -> bool {
         if leased[slot] { continue; }
         let start = slot*LOAN_SPACE;
         if loans.len < start+LOAN_SPACE { loans.resize(start+LOAN_SPACE,0); }
-        copy_from(loans[start..start+image.len],image[..]);
+        loans[start..start+image.len].move_from(image[..]);
         leased[slot] = true;
         tx.raw.slot = slot;
         tx.raw.length = image.len;
@@ -89,7 +89,7 @@ fn save_memory(c: Connection&, tx: Pending&) -> i64 {
         tx.raw.save = true;
         tx.raw.saved_floor = tx.floor;
         tx.raw.saved_size = tx.raw.used;
-        copy_from(loans[off..off+tx.raw.used],loans[data..data+tx.raw.used]);
+        loans[off..off+tx.raw.used].move_from(loans[data..data+tx.raw.used]);
         return 0;
     }
     if !tx.raw.save { return -1; }
@@ -98,7 +98,7 @@ fn save_memory(c: Connection&, tx: Pending&) -> i64 {
         tx.floor = tx.raw.saved_floor;
         for i in tx.raw.saved_size..tx.raw.used { loans[data+i] = 0; }
         tx.raw.used = tx.raw.saved_size;
-        copy_from(loans[data..data+tx.raw.used],loans[off..off+tx.raw.used]);
+        loans[data..data+tx.raw.used].move_from(loans[off..off+tx.raw.used]);
         c.failed = false;
     } else {
         if !complete_memory(tx.raw) { return -1; }
@@ -124,7 +124,7 @@ fn same_command(c: const Connection&, tx: Pending&) -> bool {
             if tx.raw.identity[i] != size || tx.data[pos..pos+size] != c.params[i].text[..size] { return false; }
         } else {
             tx.raw.identity[i] = size;
-            copy_from(tx.data[pos..pos+size],c.params[i].text[..size]);
+            tx.data[pos..pos+size].move_from(c.params[i].text[..size]);
             tx.used = max(tx.used,pos+size);
         }
         pos += size;
@@ -234,7 +234,7 @@ fn restore_pages(tx: const Pending&, parent: sqlite::ChangeSet&, publishing: boo
         parent.numbers.push(n);
         parent.dirty.append(loans[pos..pos+sqlite::PAGE_SIZE]);
     }
-    if header >= 0 { copy_from(sqlite::edit(parent,1),loans[header..header+sqlite::PAGE_SIZE]); }
+    if header >= 0 { sqlite::edit(parent,1).move_from(loans[header..header+sqlite::PAGE_SIZE]); }
 }
 
 fn memory_execute(c: Connection&, tx: Pending&) -> i64 {
@@ -254,7 +254,7 @@ fn memory_execute(c: Connection&, tx: Pending&) -> i64 {
     let data = pos+IMAGE_SPACE;
     tx.raw.used = parent.dirty.len;
     tx.raw.peak = max(tx.raw.peak,tx.raw.used);
-    copy_from(loans[data..data+tx.raw.used],parent.dirty[..]);
+    loans[data..data+tx.raw.used].move_from(parent.dirty[..]);
     for n,i in parent.numbers { tx.raw.numbers[i] = n; }
     return rc;
 }

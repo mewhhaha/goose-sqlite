@@ -56,7 +56,7 @@ fn write_locked<S>(s: S&, tx: const ChangeSet&, nonce: u32) -> Outcome {
     if valid != Io.Ok { return lock_result(valid); }
     if s.step(Step.CreateJournal, 0, "") != Io.Ok { return Outcome.RecoveryRequired; }
     var prefix: u8[12] = [0; 12];
-    copy_from(prefix[..], log[..12]);
+    prefix[..].move_from(log[..12]);
     for i in 12 { log[i] = 0; }
     if s.step(Step.WritePreimages, 0, log[..]) != Io.Ok
         || s.step(Step.SyncPreimages, 0, "") != Io.Ok

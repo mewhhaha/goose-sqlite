@@ -14,7 +14,7 @@ fn generation_header(header: u8[:], salts: const u8[:], sequence: i64 = 0) {
     put32(header,4,3007000);
     put32(header,8,4096);
     put32(header,12,sequence);
-    copy_from(header[16..24],salts);
+    header[16..24].move_from(salts);
     var sum = WalSum { big: false, .. };
     accumulate(sum,header[..24]);
     put32(header,24,sum.a);
@@ -37,7 +37,7 @@ fn verified_seed(log: const u8[:]) -> WalSeed {
         || end.tail != 0 { return WalSeed {}; }
     let pos = if log.len == 32 { 24 } else { log.len - 4096 - 8 };
     var seed = WalSeed { frames: end.frames, pages: end.pages, .. };
-    copy_from(seed.salts[..],log[16..24]);
+    seed.salts[..].move_from(log[16..24]);
     seed.sum = WalSum { a: binary::u32be(log,pos), b: binary::u32be(log,pos+4), big: (log[3]&1) != 0 };
     return seed;
 }
@@ -58,7 +58,7 @@ fn encode_suffix(tx: const ChangeSet&, pages: i64, salts: const u8[:], sum: WalS
     let count = tx.numbers.len;
     out.resize(count * FRAME_SIZE, 0);
     for i in count {
-        copy_from(out[i*FRAME_SIZE+24..(i+1)*FRAME_SIZE],tx.dirty[i*4096..(i+1)*4096]);
+        out[i*FRAME_SIZE+24..(i+1)*FRAME_SIZE].move_from(tx.dirty[i*4096..(i+1)*4096]);
     }
     seal_frames(tx.numbers[..],pages,salts,sum,out[..]);
 }
@@ -71,7 +71,7 @@ fn seal_frames(numbers: const i64[:], pages: i64, salts: const u8[:], sum: WalSu
         let frame = out[i*FRAME_SIZE..(i+1)*FRAME_SIZE];
         put32(frame, 0, number);
         put32(frame,4,if i+1 == count { pages } else { 0 });
-        copy_from(frame[8..16], salts);
+        frame[8..16].move_from(salts);
         accumulate(sum, frame[..8]);
         accumulate(sum, frame[24..]);
         put32(frame, 16, sum.a);

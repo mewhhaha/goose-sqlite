@@ -158,7 +158,7 @@ fn claim_tree(db: Database, table: i64, blob: i64, seen: u8[:]) -> bool {
     var layout = TreeLayout {};
     var cur = Cursor { db: db, .. };
     if !mutable_children(db,table,layout) || start(cur,table).len != 0 { return false; }
-    copy_from(cur.seen[..],seen);
+    cur.seen[..].move_from(seen);
     for n in layout.indexes { if !claim(cur,n) { return false; } }
     var row = Row {};
     loop {
@@ -168,7 +168,7 @@ fn claim_tree(db: Database, table: i64, blob: i64, seen: u8[:]) -> bool {
         if row.payload.len > (if table == 2 { MAX_CACHE_RECORD } else { MAX_MUTABLE_RECORD }) || !valid_record(table,row.values[..],9223372036854775807,false)
             || bytes(row,row.values[blob]).len > (if table == 2 { MAX_CACHE_BODY } else { MAX_BLOB }) { return false; }
     }
-    copy_from(seen,cur.seen[..]);
+    seen.move_from(cur.seen[..]);
     return true;
 }
 
@@ -579,7 +579,7 @@ fn pack_table(tx: ChangeSet&, root_page: i64, cells: const Cell[:], leaves: cons
         if leaf == root_page {
             leaf = allocate_page(tx);
             if leaf == 0 { return "KV page limit"; }
-            copy_from(edit(tx, leaf), edit(tx, root_page));
+            edit(tx, leaf).move_from(edit(tx, root_page));
         }
         nodes.push(Child { number: leaf, maximum: cells[i-1].rowid });
         leaf = if nodes.len < old { leaves[nodes.len] } else { allocate_page(tx) };

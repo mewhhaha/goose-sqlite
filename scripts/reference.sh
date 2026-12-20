@@ -19,8 +19,23 @@ cli=877b00bd5ab6a3792fdffebd4aeebe0b8178df3c21f0e06f6a3c5186f7a799d9
 lib=0a459adaffd901109f7811ab65f58e7a957b4907d05539cf3d1184efdcde0468
 pin "$debian/sqlite3_3.46.1-7+deb13u2_amd64.deb" "$cli"
 pin "$debian/libsqlite3-0_3.46.1-7+deb13u2_amd64.deb" "$lib"
-dpkg-deb -x "toolchain/$cli" toolchain/oracle
-dpkg-deb -x "toolchain/$lib" toolchain/oracle
+extract_deb() {
+    local deb="$1" dest="$2"
+    if command -v dpkg-deb >/dev/null 2>&1; then
+        dpkg-deb -x "$deb" "$dest"
+        return
+    fi
+    local abs tmp
+    abs=$(realpath "$deb")
+    tmp=$(mktemp -d)
+    mkdir -p "$dest"
+    (cd "$tmp" && ar x "$abs")
+    tar -xf "$tmp"/data.tar.* -C "$dest"
+    rm -rf "$tmp"
+}
+
+extract_deb "toolchain/$cli" toolchain/oracle
+extract_deb "toolchain/$lib" toolchain/oracle
 export PATH="$PWD/toolchain/oracle/usr/bin:$PATH"
 export LD_LIBRARY_PATH="$PWD/toolchain/oracle/usr/lib/x86_64-linux-gnu"
 export PYTHONNOUSERSITE=1

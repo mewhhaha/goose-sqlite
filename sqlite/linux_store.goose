@@ -30,7 +30,7 @@ fn open_files(f: Files&, name: const u8[:] = "shard.db") -> bool {
     if f.dir.handle != 0 || name.len > f.name.len || !linux::leaf(name) { return false; }
     f.upgrade_wait = BusyWait {};
     f.length = name.len;
-    copy_from(f.name[..f.length], name);
+    f.name[..f.length].move_from(name);
     if linux::directory(".", f.dir) < 0 || linux::open_file(f.dir, f.name[..f.length], f.db) < 0
         || linux::stat(f.db, f.identity) < 0 || f.identity.size < 3 * 4096
         || f.identity.size > sqlite::MAX_PAGER_PAGES * 4096 {

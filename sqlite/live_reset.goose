@@ -4,6 +4,7 @@ namespace pager_linux;
 import sqlite.live_recover;
 import sqlite.live_passive;
 import sqlite.window;
+import sqlite.read_prefix;
 import sqlite.shard_audit;
 import linux.shared;
 import sqlite.wal_index;
@@ -30,18 +31,20 @@ fn truncate_locked<S>(r: WalReader&, observer: S&, live: bool = false) -> sqlite
         if !consistent(r,mx) || linux::load_acquire(r.region,96) != mx
             || region[12..40] != r.header[12..40] { return sqlite::Outcome.Rejected; }
         // Recovery starts iChange at zero. A live reset must retain it.
-        copy_from(region[..48],r.header[..]);
+        region[..48].move_from(r.header[..]);
     }
     return finish_reset(r,region[..],observer,live);
 }
 
-fn finish_reset<S>(r: WalReader&, region: u8[:], observer: S&, live: bool) -> sqlite::Outcome {
+fn finish_reset<S>(r: WalReader&, region: u8[:], observer: S&, live: bool, synced: bool = false) -> sqlite::Outcome {
     observer.phase("verified",0);
-    if !restart_header(region[..]) || !map_index(r,region.len,true,observer) || linux::sync(r.log) != 0 {
+    if !restart_header(region[..])
+        || ((!synced || r.region.token == 0) && !map_index(r,region.len,true,observer))
+        || (!synced && linux::sync(r.log) != 0) {
         return sqlite::Outcome.Failed;
     }
     observer.phase("logsync",0);
-    if linux::sync(r.db) != 0 { return sqlite::Outcome.Failed; }
+    if !synced && linux::sync(r.db) != 0 { return sqlite::Outcome.Failed; }
     observer.phase("dbsync",0);
     let ok = if live { publish_restart(r,region[..],observer) } else { rebuild_region(r,region[..],observer) };
     if !ok { return sqlite::Outcome.Failed; }
@@ -81,6 +84,15 @@ fn reset_backfilled<S>(dir: const linux::Directory&, name: const u8[:], observer
 // Caller owns WRITE, CKPT, RECOVER and every WAL-dependent reader
 // lock. Slot zero is excluded only if the database requires changes.
 fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) -> sqlite::Outcome {
+    var reader = ByteChecksum {};
+    var proof = CatalogProof {};
+    var empty = WalCache {};
+    return backfill_and_reset_fast(r,observer,target,reader,proof,empty,0,false,false);
+}
+
+fn backfill_and_reset_fast<S,R>(r: WalReader&, observer: S&, target: sqlite::Target,
+                                reader: R&, proof: CatalogProof&, cache: const WalCache&,
+                                owner: i64, trusted_schema: bool, fast_reset: bool) -> sqlite::Outcome {
     if !r.may_backfill || r.pinned || r.slot >= 0 || !index_header(r.region,r.header[..]) {
         return sqlite::Outcome.Rejected;
     }
@@ -89,7 +101,9 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) ->
         || (mx == 0 && !empty_extent(r)) || (mx > 0 && append_extent(r,mx) < 0) {
         return sqlite::Outcome.Rejected;
     }
-    if large_snapshot(r) || mx > sqlite::MAX_PAGER_PAGES { return reset_window(r,mx,target,observer); }
+    if large_snapshot(r) || mx > sqlite::MAX_PAGER_PAGES {
+        return reset_window_fast(r,mx,target,observer,reader,proof,cache,owner,trusted_schema,fast_reset);
+    }
     var base: u8[>..] = [];
     var log: u8[>..] = [];
     var image: u8[>..] = [];
@@ -115,23 +129,58 @@ fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) ->
     return truncate_locked(r,observer,true);
 }
 
-fn reset_window<S>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&) -> sqlite::Outcome {
+fn restore_reset_cache(c: const WalCache&, owner: i64, w: Window&, r: const WalReader&, mx: i64) -> bool {
+    if owner <= 0 || c.owner != owner || c.mx != mx || mx < 1 || !c.has_region || c.region.len != sqlite::index_bytes(mx)
+        || r.header[..] != c.header[..] { return false; }
+    if linux::load_acquire(r.region,96) != c.backfill
+        || linux::load_acquire(r.region,128) != c.attempted { return false; }
+    var info = linux::FileStat {};
+    var raw: u8[144] = [0;144];
+    var stamp: u8[56] = [0;56];
+    var head: u8[32] = [0;32];
+    if linux::stat(r.db,info) != 0 || info.size != c.base
+        || linux::read_at_op(raw[..],r.log.handle-1,0,3) != raw.len
+        || !copy_stamp(raw[..],mx,stamp[..]) || stamp[..] != c.stamp[..]
+        || !read_exact(r.log,0,head[..]) || head[..] != c.wal[..]
+        || !covers_extent(c.base,c.pages,c.latest[..]) { return false; }
+    w.size = c.base;
+    w.pages = c.pages;
+    w.mx = c.mx;
+    w.a = c.a;
+    w.b = c.b;
+    w.head[..].move_from(c.wal[..]);
+    w.latest.append(c.latest[..]);
+    zero_buffer(w.region,sqlite::DIRECTORY_START);
+    return true;
+}
+
+fn reset_window_fast<S,R>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&,
+                          reader: R&, proof: CatalogProof&, cache: const WalCache&,
+                          owner: i64, trusted_schema: bool, fast_reset: bool) -> sqlite::Outcome {
     var w = Window { db: r.db, wal: r.log, .. };
     let kind = if target == sqlite::Target.None { sqlite::Target.Shard } else { target };
-    if !scan_window(w,mx,r.header[..]) { return sqlite::Outcome.Rejected; }
+    let scanned = fast_reset && restore_reset_cache(cache,owner,w,r,mx);
+    if !scanned {
+        var empty = linux::Region {};
+        if !scan_pages(w,mx,r.header[..],empty,0,reader,mx > 0) { return sqlite::Outcome.Rejected; }
+    }
     if w.pages <= sqlite::MAX_PAGER_PAGES {
         var image: u8[>..] = [];
         if !compact_image(w,r.allow_blank,image) || !backfill_size(w.size,image[..],r.allow_blank)
             || !observer.accept(image[..]) { return sqlite::Outcome.Rejected; }
-    } else if !window_catalog(w,kind) || !admit_memory(w)
+    } else if !verify_catalog(w,kind,proof,reader)
+        || (!trusted_schema && !admit_memory(w))
         || (kind == sqlite::Target.Shard && window_floor(w) < 0) { return sqlite::Outcome.Rejected; }
     if mx == 0 { return sqlite::Outcome.Committed; }
     let prior = linux::load_acquire(r.region,96);
     var commit: u8[4] = [0;4];
     if prior < 0 || prior > mx || (prior > 0 && (!read_exact(r.log,36+(prior-1)*sqlite::FRAME_SIZE,commit[..])
         || binary::u32be(commit[..],0) == 0)) || !verify_base(w,prior) { return sqlite::Outcome.Rejected; }
-    if !map_index(r,w.region.len,false,observer) { return sqlite::Outcome.Failed; }
-    if !prefix_matches(r,w.region[..],mx) { return sqlite::Outcome.Rejected; }
+    let region_len = if scanned { cache.region.len } else { w.region.len };
+    if !map_index(r,region_len,false,observer) { return sqlite::Outcome.Failed; }
+    let matched = if scanned { lookup_matches_reader(r,cache.region[..],reader) }
+        else { lookup_matches_reader(r,w.region[..],reader) };
+    if !matched { return sqlite::Outcome.Rejected; }
     if prior < mx {
         if !publish_word(r,128,mx as u32) { return sqlite::Outcome.Failed; }
         linux::shared_barrier();
@@ -153,12 +202,21 @@ fn reset_window<S>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&)
         if linux::sync(r.db) != 0 { return sqlite::Outcome.Failed; }
         observer.phase("dbsync",0);
     }
+    if fast_reset {
+        var info = linux::FileStat {};
+        if linux::stat(r.db,info) != 0 || info.size != w.pages*4096
+            || !consistent(r,mx) { return sqlite::Outcome.Failed; }
+        if prior < mx && !publish_word(r,96,mx as u32) { return sqlite::Outcome.Failed; }
+        w.region[..48].move_from(r.header[..]);
+        return finish_reset(r,w.region[..],observer,true,prior < mx);
+    }
     var check = Window { db: r.db, wal: r.log, .. };
-    if !scan_window(check,mx,r.header[..]) || check.size != w.pages*4096
+    var empty = linux::Region {};
+    if !scan_pages(check,mx,r.header[..],empty,0,reader,true) || check.size != w.pages*4096
         || !verify_base(check,mx) || !consistent(r,mx) || append_extent(r,mx) < 0 { return sqlite::Outcome.Failed; }
     if prior < mx && !publish_word(r,96,mx as u32) { return sqlite::Outcome.Failed; }
-    copy_from(check.region[..48],r.header[..]);
-    return finish_reset(r,check.region[..],observer,true);
+    check.region[..48].move_from(r.header[..]);
+    return finish_reset(r,check.region[..],observer,true,false);
 }
 
 // Valid double headers define the live snapshot, even after a writer
@@ -273,19 +331,19 @@ fn torn_copy(part: const u8[:], before: const u8[:], after: const u8[:]) -> bool
 fn select_header(r: WalReader&, w: Window&, a: const u8[:], b: const u8[:]) -> bool {
     let final = w.region[..48];
     if valid_header(b) && b[12..40] == final[12..40] {
-        copy_from(r.header[..],b);
+        r.header[..].move_from(b);
         return true;
     }
     if valid_header(a) && a[12..40] == final[12..40] {
         if !verify_base(w,w.mx) || w.size != w.pages*4096 { return false; }
-        copy_from(r.header[..],a);
+        r.header[..].move_from(a);
         return true;
     }
     if valid_header(b) && binary::u32le(b,16) == 0 && b[20..32] == final[20..32]
         && binary::u32be(b,32) == ((binary::u32be(final,32) as i64)+1)%4294967296 {
         if !verify_base(w,w.mx) || w.size != w.pages*4096 { return false; }
-        copy_from(r.header[..],final);
-        copy_from(r.header[8..12],b[8..12]);
+        r.header[..].move_from(final);
+        r.header[8..12].move_from(b[8..12]);
         sqlite::seal_header(r.header[..]);
         return torn_copy(a,r.header[..],b);
     }
@@ -296,7 +354,7 @@ fn select_header(r: WalReader&, w: Window&, a: const u8[:], b: const u8[:]) -> b
     var prev = Window { db: r.db, wal: r.log, .. };
     if old >= w.mx || !scan_window(prev,old,a)
         || !recognized_suffix(prev,a,32+w.mx*sqlite::FRAME_SIZE) { return false; }
-    copy_from(r.header[..],final);
+    r.header[..].move_from(final);
     let change: i64 = binary::u32le(a,8);
     sqlite::native32(r.header[..],8,change+1);
     sqlite::seal_header(r.header[..]);

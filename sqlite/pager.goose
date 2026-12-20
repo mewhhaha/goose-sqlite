@@ -211,7 +211,7 @@ fn snapshot(tx: const ChangeSet&, out: u8[>..]&) -> const u8[:] {
     out.append(tx.db.image);
     out.resize((tx.db.pages + tx.added) * width, 0);
     for number, i in tx.numbers {
-        copy_from(out[(number-1)*width..number*width], tx.dirty[i*width..(i+1)*width]);
+        out[(number-1)*width..number*width].move_from(tx.dirty[i*width..(i+1)*width]);
     }
     return "";
 }
@@ -247,7 +247,7 @@ fn release_item(tx: ChangeSet&, item: const ChangeSet&) -> bool {
             tx.dirty.append(data);
             tx.added += 1;
         } else {
-            copy_from(edit(tx, n), data);
+            edit(tx, n).move_from(data);
         }
     }
     return true;

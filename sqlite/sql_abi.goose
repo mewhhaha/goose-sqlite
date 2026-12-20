@@ -12,22 +12,60 @@ extern fn copy_out(ptr: i64, src: const u8[:]) = "dd_copy_out";
 // Same memory64 address lowering as address(), for a mutable word
 // buffer. WebAssembly memory is little endian. No address outlives copy.
 extern fn word_address(words: u64[:]) -> i64 = "dd_word_address";
-struct WordChecksum { words: u64[512] = [0;512] }
+struct WordChecksum {
+    words: u64[512] = [0;512],
+    other: u64[512] = [0;512],
+}
+var word_reader = WordChecksum {};
+var prep_buf: u8[512] = [0;512];
 
-// Reuse the private checksum scratch only after validating the prefix.
-// Two overlapping 2,000-byte spans cover all 3,996 bytes, including
-// the four-byte tail. Copy into aligned words, never borrow a page.
-fn equal_leaf(reader: WordChecksum&, a: const u8[:], b: const u8[:]) -> bool {
-    if a.len != 3996 || b.len != 3996 { return false; }
-    for i in 2 {
-        let start = i*1996;
-        copy_out(word_address(reader.words[..250]),a[start..start+2000]);
-        copy_out(word_address(reader.words[250..500]),b[start..start+2000]);
-        for j in 250 {
-            if reader.words[j] != reader.words[j+250] { return false; }
+// Fast 64-bit word comparison via memory.copy into aligned u64[512] buffers.
+fn equal_bytes(reader: WordChecksum&, a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    var pos: i64 = 0;
+    let n = a.len;
+    while n - pos >= 4096 {
+        copy_out(word_address(reader.words[..]),a[pos..pos+4096]);
+        copy_out(word_address(reader.other[..]),b[pos..pos+4096]);
+        var i: i64 = 0;
+        while i < 512 {
+            if ((reader.words[i] ^ reader.other[i]) | (reader.words[i+1] ^ reader.other[i+1])
+                | (reader.words[i+2] ^ reader.other[i+2]) | (reader.words[i+3] ^ reader.other[i+3])) != 0 {
+                return false;
+            }
+            i += 4;
         }
+        pos += 4096;
+    }
+    let rem = n - pos;
+    let q = rem / 8;
+    if q > 0 {
+        let bytes = q * 8;
+        copy_out(word_address(reader.words[..q]),a[pos..pos+bytes]);
+        copy_out(word_address(reader.other[..q]),b[pos..pos+bytes]);
+        var i: i64 = 0;
+        while i + 4 <= q {
+            if ((reader.words[i] ^ reader.other[i]) | (reader.words[i+1] ^ reader.other[i+1])
+                | (reader.words[i+2] ^ reader.other[i+2]) | (reader.words[i+3] ^ reader.other[i+3])) != 0 {
+                return false;
+            }
+            i += 4;
+        }
+        while i < q {
+            if reader.words[i] != reader.other[i] { return false; }
+            i += 1;
+        }
+        pos += bytes;
+    }
+    while pos < n {
+        if a[pos] != b[pos] { return false; }
+        pos += 1;
     }
     return true;
+}
+
+fn equal_leaf(reader: WordChecksum&, a: const u8[:], b: const u8[:]) -> bool {
+    return a.len == 3996 && b.len == 3996 && equal_bytes(reader,a,b);
 }
 
 fn checksum_page(reader: WordChecksum&, sum: sqlite::WalSum&, data: const u8[:]) {
@@ -99,9 +137,8 @@ export fn owned_dd_db_close(db: i64) { close(db); }
 
 export fn owned_sql_prepare(db: i64, ptr: i64, n: i64) -> i64 {
     if n < 1 || n > 512 { return -1; }
-    var buf: u8[512] = [0;512];
-    copy_in(buf[..n],ptr);
-    return prepare(db,buf[..n]);
+    copy_in(prep_buf[..n],ptr);
+    return prepare(db,prep_buf[..n]);
 }
 
 export fn owned_sql_finish(stmt: i64) {
@@ -115,35 +152,51 @@ export fn owned_sql_parameters(stmt: i64) -> i64 {
     return parameters(pool[i].plan);
 }
 
+fn clear_param_tail(p: Parameter&, keep: i64) {
+    let old = p.length;
+    if old > keep && old <= 4096 {
+        let lo = if keep > 0 { keep } else { 0 };
+        p.text[lo..old].move_from(pager_linux::ZERO_BLOCK[..old-lo]);
+    }
+}
+
 export fn owned_sql_bind_number(stmt: i64, index: i64, tag: i64, v: i64) -> i64 {
     let i = parameter_slot(stmt,index);
     if i < 0 || (tag != 0 && tag != 1) { return -1; }
-    var param = Parameter { tag: tag, number: v, .. };
+    let slot = index - 1;
+    var n: i64 = -1;
     if tag == 1 && (pool[i].plan == Plan.MemoryVersion || pool[i].plan == Plan.Point || pool[i].plan == Plan.Get || pool[i].plan == Plan.Prefix || pool[i].plan == Plan.KvValue) {
         var text: u8[>..] = [];
         format(text,v);
-        for b,j in text { param.text[j] = b; }
-        param.length = text.len;
+        n = text.len;
+        if n > 0 { pool[i].params[slot].text[..n].move_from(text[..]); }
     }
-    pool[i].params[index-1] = param;
+    clear_param_tail(pool[i].params[slot],n);
+    pool[i].params[slot].tag = tag;
+    pool[i].params[slot].number = v;
+    pool[i].params[slot].length = n;
     return 0;
 }
 
 export fn owned_sql_bind_bytes(stmt: i64, index: i64, tag: i64, ptr: i64, n: i64) -> i64 {
     let i = parameter_slot(stmt,index);
     if i < 0 || (tag != 3 && tag != 4) || n < 0 { return -1; }
+    let slot = index - 1;
     // Cache writes return no fields. Borrow their statement arena for the
     // body, without reserving half a MiB on every shard connection.
     if tag == 4 && pool[i].plan == Plan.CachePut && index == 5 && n > pool[i].blob.len {
         if n > sqlite::MAX_CACHE_BODY { return -1; }
-        let slot = pool[i].projection;
-        release_bytes(slot);
+        let rslot = pool[i].projection;
+        release_bytes(rslot);
         let start = result_bytes.len;
-        results[slot].base = start;
-        results[slot].used = n;
+        results[rslot].base = start;
+        results[rslot].used = n;
         result_bytes.resize(start+n,0);
         copy_in(result_bytes[start..],ptr);
-        pool[i].params[index-1] = Parameter { tag: tag, length: n, .. };
+        clear_param_tail(pool[i].params[slot],0);
+        pool[i].params[slot].tag = tag;
+        pool[i].params[slot].number = 0;
+        pool[i].params[slot].length = n;
         return 0;
     }
     // These write plans bind exactly one BLOB and return no rows. Use
@@ -152,7 +205,10 @@ export fn owned_sql_bind_bytes(stmt: i64, index: i64, tag: i64, ptr: i64, n: i64
         || ((pool[i].plan == Plan.CachePut || pool[i].plan == Plan.StatePut) && index == 5)) {
         if n > pool[i].blob.len { return -1; }
         if n > 0 { copy_in(pool[i].blob[..n],ptr); }
-        pool[i].params[index-1] = Parameter { tag: tag, length: n, .. };
+        clear_param_tail(pool[i].params[slot],0);
+        pool[i].params[slot].tag = tag;
+        pool[i].params[slot].number = 0;
+        pool[i].params[slot].length = n;
         return 0;
     }
     // History owns the empty transaction arena until the encoded row
@@ -165,16 +221,29 @@ export fn owned_sql_bind_bytes(stmt: i64, index: i64, tag: i64, ptr: i64, n: i64
         source.resize(n,0);
         copy_in(source[..],ptr);
         if !sqlite::valid_utf8(source[..]) { return -1; }
-        copy_from(writes[pool[i].write_slot].data[start..],source[..]);
+        writes[pool[i].write_slot].data[start..].move_from(source[..]);
         writes[pool[i].write_slot].scratch = max(n,writes[pool[i].write_slot].scratch);
-        pool[i].params[index-1] = Parameter { tag: tag, length: n, .. };
+        clear_param_tail(pool[i].params[slot],0);
+        pool[i].params[slot].tag = tag;
+        pool[i].params[slot].number = 0;
+        pool[i].params[slot].length = n;
         return 0;
     }
     if n > 256 && pool[i].plan == Plan.MemoryVersion { return -1; }
-    var param = Parameter { tag: tag, length: n, .. };
-    if n > 0 { copy_in(param.text[..n],ptr); }
-    if tag == 3 && !sqlite::valid_utf8(param.text[..n]) { return -1; }
-    pool[i].params[index-1] = param;
+    let old = pool[i].params[slot].length;
+    if n > 0 { copy_in(pool[i].params[slot].text[..n],ptr); }
+    if tag == 3 && !sqlite::valid_utf8(pool[i].params[slot].text[..n]) {
+        // Restore cleanliness of overwritten bytes before rejecting.
+        let wipe = if old > n && old <= 4096 { old } else { n };
+        if wipe > 0 { pool[i].params[slot].text[..wipe].move_from(pager_linux::ZERO_BLOCK[..wipe]); }
+        pool[i].params[slot].length = -1;
+        pool[i].params[slot].tag = -1;
+        return -1;
+    }
+    clear_param_tail(pool[i].params[slot],n);
+    pool[i].params[slot].tag = tag;
+    pool[i].params[slot].number = 0;
+    pool[i].params[slot].length = n;
     return 0;
 }
 

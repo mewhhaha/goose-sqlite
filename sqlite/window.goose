@@ -13,13 +13,15 @@ import linux.lock;
 import binary;
 import std;
 
-const WINDOW_SLOTS: i64 = 16;
+const WINDOW_SLOTS: i64 = 32;
 const WINDOW_LIMIT: i64 = sqlite::LIVE_PAGE_LIMIT;
 
 // Direct AOT lowers byte-vector resize with a fill value to a per-byte
 // loop. Copy an immutable zero span into each new private buffer instead.
 // No page, key, mapping or validation state survives the window.
 const ZERO_BLOCK: u8[65536] = [0;65536];
+var scratch_page: u8[4096] = [0;4096];
+var scan_branch: u8[4096] = [0;4096];
 
 fn zero_buffer(buf: u8[>..]&, length: i64) {
     while buf.len < length {
@@ -35,6 +37,7 @@ root struct Window {
     target: sqlite::Target = sqlite::Target.None,
     tags: i64[WINDOW_SLOTS] = [0;WINDOW_SLOTS],
     age: i64[WINDOW_SLOTS] = [0;WINDOW_SLOTS],
+    used_slots: i64 = 0,
     clock: i64 = 0,
     // A writer may choose a lower dirty ceiling. Allocation stays
     // private to the generation and only a changed trunk needs a frame.
@@ -58,6 +61,31 @@ root struct Window {
     mx: i64 = 0,
     a: i64 = 0,
     b: i64 = 0,
+}
+
+fn clear_window(w: Window&) {
+    w.size = 0;
+    w.pages = 0;
+    w.target = sqlite::Target.None;
+    for i in w.used_slots { w.tags[i] = 0; w.age[i] = 0; }
+    w.used_slots = 0;
+    w.clock = 0;
+    w.budget = sqlite::CACHE_DIRTY;
+    w.added = 0;
+    w.numbers.clear();
+    w.frames.clear();
+    w.operation = 0;
+    w.free_head = 0;
+    w.free_left = 0;
+    w.consumed = 0;
+    w.ownership.clear();
+    w.retired.clear();
+    w.data.clear();
+    w.latest.clear();
+    w.region.clear();
+    w.mx = 0;
+    w.a = 0;
+    w.b = 0;
 }
 
 fn large_base(file: const linux::File&) -> bool {
@@ -140,12 +168,18 @@ fn pinned_page(w: Window&, n: i64) -> const u8[:] {
     if !sqlite::live_page(n) || n > w.pages { return ""; }
     w.clock += 1;
     var slot = 0;
-    for i in WINDOW_SLOTS {
+    let used = w.used_slots;
+    for i in used {
         if w.tags[i] == n {
             w.age[i] = w.clock;
             return w.data[i*4096..(i+1)*4096];
         }
         if w.age[i] < w.age[slot] { slot = i; }
+    }
+    if used < WINDOW_SLOTS {
+        slot = used;
+        w.used_slots = used + 1;
+        zero_buffer(w.data,(slot+1)*4096);
     }
     w.tags[slot] = 0;
     let frame = latest_frame(w,n);
@@ -171,22 +205,28 @@ fn scan_window(w: Window&, mx: i64, expected: const u8[:]) -> bool {
 
 // Only the immutable committed prefix under a held nonzero mark and
 // checkpoint guard qualifies. Never map the partial physical last page.
-fn read_query<S>(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&, reader: S&, retain_directory: bool) -> bool {
+fn read_query<S>(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&, reader: S&, retain_directory: bool, direct_read: bool = false) -> bool {
     if !r.pinned || r.slot < 0 || r.slot > 4 { return false; }
     let mx: i64 = if r.slot == 0 { 0 } else { binary::u32le(r.header[..],16) };
     var region = linux::Region {};
     var mapped = 0;
-    if mx >= 8 && mx <= sqlite::LIVE_FRAMES {
+    if !direct_read && mx >= 8 && mx <= sqlite::LIVE_FRAMES {
         // Leave the header and both incomplete edges on pread. A failed
         // map uses exactly the same validator with a full pread transfer.
         let size = min(1048576,((32+mx*sqlite::FRAME_SIZE)/4096-1)*4096);
         if linux::map_shared(w.wal,4096,size,false,region) == 0 { mapped = size; }
     }
-    // Only the mapped path uses the compact lookup. Keep the existing
-    // private directory for short WALs, map failures and retained marks.
-    let ok = scan_pages(w,mx,r.header[..],region,mapped,reader,retain_directory || mapped == 0);
+    let full_index = if direct_read { retain_directory } else { retain_directory || mapped == 0 };
+    let ok = scan_pages(w,mx,r.header[..],region,mapped,reader,full_index);
     if mapped != 0 && linux::unmap(region) != 0 { return false; }
     return ok && verify_catalog(w,kind,proof,reader);
+}
+
+fn checked_window_fast<S>(w: Window&, r: const WalReader&, kind: sqlite::Target, proof: CatalogProof&, reader: S&, full_index: bool = true) -> bool {
+    if !r.pinned || r.slot < 0 || r.slot > 4 { return false; }
+    let mx: i64 = if r.slot == 0 { 0 } else { binary::u32le(r.header[..],16) };
+    var region = linux::Region {};
+    return scan_pages(w,mx,r.header[..],region,0,reader,full_index && mx > 0) && verify_catalog(w,kind,proof,reader);
 }
 
 // Validate the complete pinned WAL prefix in bounded batches. Keep only
@@ -201,19 +241,17 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
     w.pages = info.size/4096;
     w.mx = mx;
     zero_buffer(w.region,if full_index { sqlite::index_bytes(mx) } else { sqlite::DIRECTORY_START });
-    zero_buffer(w.data,WINDOW_SLOTS*4096);
     var end = sqlite::WalBoundary {};
     if mx > 0 {
         if !read_exact(w.wal,0,w.head[..]) || sqlite::scan_wal(w.head[..],end).len != 0 || end.width != 4096 { return false; }
         var sum = sqlite::WalSum {
             a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
         // No valid cache tag exists until after the completed scan.
-        // Reuse these private bytes for mapped frame batches, then
-        // populate each clean page with a complete read before tagging it.
-        var fallback: u8[>..] = [];
-        let batch = if mapped > 0 { 15 } else { 16 };
-        if mapped == 0 { zero_buffer(fallback,min(batch,mx)*sqlite::FRAME_SIZE); }
-        let chunk = if mapped > 0 { w.data[..] } else { fallback[..] };
+        // Reuse w.data for frame batches, then populate each clean page
+        // with a complete read before tagging it in pinned_page.
+        let batch = if mapped > 0 { 15 } else { 64 };
+        zero_buffer(w.data,min(batch,mx)*sqlite::FRAME_SIZE);
+        let chunk = w.data[..];
         let skip = if w.pages < sqlite::LOCK_PAGE && w.pages+mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
         let limit = min(WINDOW_LIMIT,w.pages+mx+skip);
         w.latest.resize(mx,0);
@@ -315,6 +353,10 @@ fn equal_leaf(reader: ByteChecksum&, a: const u8[:], b: const u8[:]) -> bool {
     return a == b;
 }
 
+fn equal_bytes(reader: ByteChecksum&, a: const u8[:], b: const u8[:]) -> bool {
+    return a == b;
+}
+
 // Only the exact sqlite_schema leaf is memoized. Page one comes from
 // the current validated snapshot on every call. Always parse its header
 // and check the requested catalog and extent, even on a byte-for-byte hit.
@@ -336,7 +378,7 @@ fn verify_catalog<S>(w: Window&, target: sqlite::Target, proof: CatalogProof&, r
         db.pages = roots;
         let valid = if kind == sqlite::Target.Shard { sqlite::matches_shard_leaf(db) } else { matches_cache_leaf(db) };
         if valid {
-            copy_from(proof.leaf[..],head[100..]);
+            proof.leaf[..].move_from(head[100..]);
             proof.kind = kind;
             w.target = kind;
             return true;
@@ -384,7 +426,7 @@ struct Location {
     id: i64 = 0,
 }
 
-fn node_count(data: const u8[:], leaf: bool) -> i64 {
+inline fn node_count(data: const u8[:], leaf: bool) -> i64 {
     if data.len != 4096 { return -1; }
     let count: i64 = binary::u16be(data,3);
     let first: i64 = binary::u16be(data,5);
@@ -392,7 +434,7 @@ fn node_count(data: const u8[:], leaf: bool) -> i64 {
     return count;
 }
 
-fn cell_offset(data: const u8[:], leaf: bool, slot: i64) -> i64 {
+inline fn cell_offset(data: const u8[:], leaf: bool, slot: i64) -> i64 {
     let ptr: i64 = binary::u16be(data,(if leaf { 8 } else { 12 })+2*slot);
     if ptr < binary::u16be(data,5) || ptr >= (if leaf { 4096 } else { 4092 }) { return -1; }
     return ptr;
@@ -469,6 +511,19 @@ fn record_limit(w: const Window&) -> i64 {
     return if w.target == sqlite::Target.Cache { sqlite::MAX_CACHE_RECORD } else { sqlite::MAX_MUTABLE_RECORD };
 }
 
+inline fn cell_rowid(w: const Window&, data: const u8[:], leaf: bool, slot: i64) -> i64, bool {
+    let off = cell_offset(data,leaf,slot);
+    if off < 0 { return 0, false; }
+    var pos = off;
+    if leaf {
+        let size,ok = sqlite::read_varint(data,pos);
+        if !ok || size < 1 || size > record_limit(w) { return 0, false; }
+    } else { pos += 4; }
+    let id,ok = sqlite::read_varint(data,pos);
+    if !ok || id < 1 { return 0, false; }
+    return id, true;
+}
+
 fn descend_table(w: Window&, loc: Location&, append: bool, forward: bool) -> bool {
     var shared = forward;
     let last = loc.rows.depth;
@@ -485,21 +540,41 @@ fn descend_table(w: Window&, loc: Location&, append: bool, forward: bool) -> boo
         shared = shared && depth <= last && loc.rows.pages[depth] == n;
         let start = if shared { loc.rows.slots[depth] } else { 0 };
         if start > count { return false; }
-        for i in start..count {
-            let off = cell_offset(data,leaf,i);
-            if off < 0 { return false; }
-            var pos = off;
+        if append {
+            for i in start..count {
+                let id,ok = cell_rowid(w,data,leaf,i);
+                if !ok || id <= previous { return false; }
+                previous = id;
+            }
+        } else {
+            var lo = start;
+            var hi = count;
+            if shared && lo < count {
+                // Fast check for monotonic next-slot hits during ordered scans.
+                let id0,ok0 = cell_rowid(w,data,leaf,lo);
+                if !ok0 { return false; }
+                if loc.id <= id0 { hi = lo; }
+                else { lo += 1; }
+            }
+            while lo < hi {
+                let mid = (lo+hi)/2;
+                let id,ok = cell_rowid(w,data,leaf,mid);
+                if !ok { return false; }
+                if id < loc.id { lo = mid+1; } else { hi = mid; }
+            }
+            slot = lo;
             if leaf {
-                let size,ok = sqlite::read_varint(data,pos);
-                if !ok || size < 1 || size > record_limit(w) { return false; }
-            } else { pos += 4; }
-            let id,ok = sqlite::read_varint(data,pos);
-            if !ok || id <= previous { return false; }
-            previous = id;
-            if !append && loc.id <= id {
-                if leaf && loc.id != id { return false; }
-                slot = i;
-                break;
+                if slot == count { return false; }
+                let id,ok = cell_rowid(w,data,true,slot);
+                if !ok || id != loc.id { return false; }
+                if slot > 0 {
+                    let prev_id,pok = cell_rowid(w,data,true,slot-1);
+                    if !pok || prev_id >= id { return false; }
+                }
+            } else if slot < count && slot > 0 {
+                let id,ok = cell_rowid(w,data,false,slot);
+                let prev_id,pok = cell_rowid(w,data,false,slot-1);
+                if !ok || !pok || prev_id >= id { return false; }
             }
         }
         shared = shared && slot == start;
@@ -584,31 +659,44 @@ root struct RevisionScan {
     encoding: i64 = 0,
     encoding_end: i64 = 0,
     literal: i64 = -1,
+    deleted_fixed: bool = false,
     length: i64 = 0,
     size: i64 = 0,
 }
 
-fn local_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i64) -> i64 {
-    if s.size != data.len || s.length == 0 || data[..s.length] != s.header[..s.length] {
+inline fn same_prefix(a: const u8[:], b: const u8[:], n: i64) -> bool {
+    var i: i64 = 0;
+    while i < n {
+        if a[i] != b[i] { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+inline fn local_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i64) -> i64 {
+    if s.size != data.len || s.length == 0 || !same_prefix(data,s.header[..],s.length) {
         s.length = 0;
         if sqlite::decode_fields(data,s.layout).len != 0
             || !sqlite::valid_record(root_page,s.layout[..],9223372036854775807,false) { return -1; }
         let length = s.layout[0].start;
         if length <= s.header.len {
-            copy_from(s.header[..length],data[..length]);
+            s.header[..length].move_from(data[..length]);
             s.length = length;
             s.size = data.len;
             let keys = sqlite::key_arity(root_page);
             s.key_end = s.layout[keys-1].end;
             s.literal = -1;
+            s.deleted_fixed = false;
             if root_page != 7 {
                 s.encoding = s.layout[keys+1].start;
                 s.encoding_end = s.layout[keys+1].end;
                 // Serial types 8 and 9 carry the entire integer in
                 // the header. Variable-width bodies must be read anew.
-                if s.layout[keys+2].start == s.layout[keys+2].end
-                    && s.layout[column].start == s.layout[column].end {
-                    s.literal = s.layout[column].integer;
+                if s.layout[keys+2].start == s.layout[keys+2].end {
+                    s.deleted_fixed = true;
+                    if s.layout[column].start == s.layout[column].end {
+                        s.literal = s.layout[column].integer;
+                    }
                 }
             }
         }
@@ -620,14 +708,17 @@ fn local_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i
 // This layout has already passed valid_record. Exact serial codes fix
 // every type, offset and zero-width integer. Check all variable values
 // that can affect validity or the maximum, from this row only.
-fn projected_integer(data: const u8[:], v: const sqlite::Value&) -> i64 {
+inline fn projected_integer(data: const u8[:], v: const sqlite::Value&) -> i64 {
     if v.start == v.end { return v.integer; }
     return sqlite::signed_integer(data[v.start..v.end]);
 }
 
-fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i64) -> i64 {
-    if s.literal >= 0 && ascii_keys(data[s.length..s.key_end])
-        && ascii_keys(data[s.encoding..s.encoding_end]) { return s.literal; }
+inline fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i64) -> i64 {
+    if s.deleted_fixed && ascii_keys(data[s.length..s.key_end])
+        && ascii_keys(data[s.encoding..s.encoding_end]) {
+        if s.literal >= 0 { return s.literal; }
+        return projected_integer(data,s.layout[column]);
+    }
     let fields = s.layout[..];
     let keys = sqlite::key_arity(root_page);
     // A high byte requires independent UTF-8 checks at each field
@@ -638,34 +729,31 @@ fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, column: i
         }
     }
     if root_page != 7 {
-        if !sqlite::valid_utf8(data[fields[keys+1].start..fields[keys+1].end]) { return -1; }
+        if !ascii_keys(data[fields[keys+1].start..fields[keys+1].end])
+            && !sqlite::valid_utf8(data[fields[keys+1].start..fields[keys+1].end]) { return -1; }
         let deleted = projected_integer(data,fields[keys+2]);
         if deleted < 0 || deleted > 1 { return -1; }
     }
     return projected_integer(data,fields[column]);
 }
 
-fn ascii_keys(data: const u8[:]) -> bool {
-    if data.len >= 8 && data.len <= 16 {
-        return ((binary::u64le(data,0)|binary::u64le(data,data.len-8))&0x8080808080808080) == 0;
-    }
+inline fn ascii_keys(data: const u8[:]) -> bool {
     var pos = 0;
-    while data.len-pos >= 8 {
-        if (binary::u64le(data,pos)&0x8080808080808080) != 0 { return false; }
-        pos += 8;
+    let n = data.len;
+    while pos + 4 <= n {
+        if ((data[pos] | data[pos+1] | data[pos+2] | data[pos+3]) & 0x80) != 0 { return false; }
+        pos += 4;
     }
-    while pos < data.len {
+    while pos < n {
         if data[pos] >= 128 { return false; }
         pos += 1;
     }
     return true;
 }
 
-// A transient read-only mapping for the current revision scan. It is
-// never shared across statements or used to source a WAL-shadowed page.
-// Use the same versioned Linux region tokens as the WAL-index, under the
-// database read mark and (for nonzero marks) shared checkpoint guard.
-const SCAN_PAGES: i64 = 256;
+// Batched direct pread for consecutive immutable base pages in a revision
+// scan, avoiding mmap/munmap page faults and TLB shootdowns.
+const SCAN_BATCH: i64 = 64;
 root struct RevisionMap {
     region: linux::Region = linux::Region {},
     first: i64 = 0,
@@ -684,27 +772,18 @@ fn revision_page(w: Window&, m: RevisionMap&, n: i64, parent: const u8[:], slot:
         return m.pages[offset..offset+4096];
     }
     if latest_frame(w,n) != 0 { return fetch(w,n); }
-    if n < m.first || n-m.first >= m.count {
-        if m.region.token != 0 && linux::unmap(m.region) != 0 { return ""; }
-        m.first = n;
-        m.count = min(SCAN_PAGES,w.size/4096-n+1);
-        if linux::map_shared(w.db,(n-1)*4096,m.count*4096,false,m.region) != 0 {
-            m.disabled = true;
-            return fetch(w,n);
-        }
-    }
     // Transfer only consecutive siblings seen in the current branch.
     // Every page must be a base page in this immutable, pinned view.
     var run = 1;
-    let limit = min(16,m.first+m.count-n);
+    let limit = min(SCAN_BATCH,w.size/4096-n+1);
     while run < limit && slot+run <= count {
         let ptr = if slot+run == count { 8 } else { cell_offset(parent,false,slot+run) };
         if ptr < 0 || binary::u32be(parent,ptr) != n+run || !sqlite::live_page(n+run)
             || latest_frame(w,n+run) != 0 { break; }
         run += 1;
     }
-    if m.pages.len == 0 { zero_buffer(m.pages,16*4096); }
-    if linux::read_region(m.region,(n-m.first)*4096,m.pages[..run*4096]) != 0 {
+    zero_buffer(m.pages,run*4096);
+    if !read_exact(w.db,(n-1)*4096,m.pages[..run*4096]) {
         m.disabled = true;
         return fetch(w,n);
     }
@@ -733,7 +812,6 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
     var top = 0;
     var row = sqlite::Row {};
     var scan = RevisionScan {};
-    var branch: u8[4096] = [0;4096];
     var parent = 0;
     var entries = 0;
     var highest = 0;
@@ -747,7 +825,7 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
         }
         let slot = slots[top];
         let cached = slot != 0 && parent == n;
-        let data = if cached { branch[..] } else if slot == 0 && top > 0 { revision_page(w,mapping,n,branch[..],slots[top-1]-1,entries) } else { fetch(w,n) };
+        let data = if cached { scan_branch[..] } else if slot == 0 && top > 0 { revision_page(w,mapping,n,scan_branch[..],slots[top-1]-1,entries) } else { fetch(w,n) };
         if data.len != 4096 || (data[0] != 13 && data[0] != 5) { return -1; }
         let leaf = data[0] == 13;
         let count = if cached { entries } else { node_count(data,leaf) };
@@ -784,7 +862,7 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
         else {
             if top+1 >= nodes.len { return -1; }
             if !cached {
-                copy_from(branch[..],data);
+                scan_branch[..].move_from(data);
                 parent = n;
                 entries = count;
             }
@@ -858,11 +936,10 @@ fn admit_memory(w: Window&) -> bool {
 // A partial prior checkpoint may have copied older versions. Trust only
 // unshadowed pages already known durable, and compare those before I/O.
 fn verify_base(w: Window&, through: i64) -> bool {
-    var page: u8[4096] = [0;4096];
     for word in w.latest {
         if word%FRAME_UNIT > through { continue; }
         let n = word/FRAME_UNIT;
-        if !read_exact(w.db,(n-1)*4096,page[..]) || page[..] != fetch(w,n) { return false; }
+        if !read_exact(w.db,(n-1)*4096,scratch_page[..]) || scratch_page[..] != fetch(w,n) { return false; }
     }
     return true;
 }
@@ -880,7 +957,7 @@ fn compact_image(w: Window&, blank: bool, image: u8[>..]&) -> bool {
     for i in w.pages {
         let page = fetch(w,i+1);
         if page.len != 4096 { return false; }
-        copy_from(image[i*4096..(i+1)*4096],page);
+        image[i*4096..(i+1)*4096].move_from(page);
     }
     let db,issue = sqlite::parse_header(image[..],true,blank);
     return issue.len == 0 && db.pages == w.pages;
