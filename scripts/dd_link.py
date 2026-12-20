@@ -141,6 +141,7 @@ def intrinsics(source, target):
             raise ValueError(name)
         new_types.append(uleb(tid))
         bodies.append(blob(b"\0"+op+b"\x0b"))
+    operations.pop("dd_word_address", None)
     if operations or stream.read():
         raise ValueError("incomplete intrinsic bindings or extra import data")
 

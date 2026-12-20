@@ -686,6 +686,216 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         host_return(a, 4, true);
         return;
     }
+
+    if name == "gl_wal_checksum" {
+        // Args: [RSP+40]=ptr, [RSP+32]=len, [RSP+24]=s0, [RSP+16]=s1, [RSP+8]=big
+        // Returns packed (s0 & 0xffffffff) | ((s1 & 0xffffffff) << 32) over complete 8-byte pairs.
+        let loop_le32 = x64_new_label(a);
+        let tail_le = x64_new_label(a);
+        let tail_le_loop = x64_new_label(a);
+        let loop_be = x64_new_label(a);
+        let pack = x64_new_label(a);
+
+        x64_mov_rm(a, true, RSI, RSP, 40);  // ptr
+        x64_mov_rm(a, true, RCX, RSP, 32);  // len
+        host_range(a, RSI, RCX, fail);
+        x64_add_rr(a, true, RSI, R12);      // guest data address
+        x64_mov_rm(a, false, R8, RSP, 24);  // r8d = s0 (zero-extended to 64b)
+        x64_mov_rm(a, false, R9, RSP, 16);  // r9d = s1 (zero-extended to 64b)
+        x64_mov_rm(a, true, R10, RSP, 8);   // big
+        x64_alu_ri(a, true, 4, RCX, -8);    // len &= ~7 (complete 8-byte pairs)
+        x64_test_rr(a, true, RCX, RCX);
+        x64_jcc(a, CC_E, pack);
+        x64_test_rr(a, true, R10, R10);
+        x64_jcc(a, CC_NE, loop_be);
+
+        // Little-endian 4x unrolled (32 bytes/iter)
+        x64_cmp_ri(a, true, RCX, 32);
+        x64_jcc(a, CC_B, tail_le);
+        x64_bind(a, loop_le32);
+        for k in 0..4 {
+            let d = (k * 8) as! i32;
+            x64_mov_rm(a, false, RAX, RSI, d);
+            x64_mov_rm(a, false, RDX, RSI, d + 4);
+            x64_add_rr(a, false, R8, RAX);
+            x64_add_rr(a, false, R8, R9);
+            x64_add_rr(a, false, R9, RDX);
+            x64_add_rr(a, false, R9, R8);
+        }
+        x64_add_ri(a, true, RSI, 32);
+        x64_sub_ri(a, true, RCX, 32);
+        x64_cmp_ri(a, true, RCX, 32);
+        x64_jcc(a, CC_AE, loop_le32);
+
+        x64_bind(a, tail_le);
+        x64_test_rr(a, true, RCX, RCX);
+        x64_jcc(a, CC_E, pack);
+        x64_bind(a, tail_le_loop);
+        x64_mov_rm(a, false, RAX, RSI, 0);
+        x64_mov_rm(a, false, RDX, RSI, 4);
+        x64_add_rr(a, false, R8, RAX);
+        x64_add_rr(a, false, R8, R9);
+        x64_add_rr(a, false, R9, RDX);
+        x64_add_rr(a, false, R9, R8);
+        x64_add_ri(a, true, RSI, 8);
+        x64_sub_ri(a, true, RCX, 8);
+        x64_jcc(a, CC_NE, tail_le_loop);
+        x64_jmp(a, pack);
+
+        // Big-endian (bswap32 per word)
+        x64_bind(a, loop_be);
+        x64_mov_rm(a, false, RAX, RSI, 0);
+        a.code.append([0x0f, 0xc8]);        // bswap eax
+        x64_mov_rm(a, false, RDX, RSI, 4);
+        a.code.append([0x0f, 0xca]);        // bswap edx
+        x64_add_rr(a, false, R8, RAX);
+        x64_add_rr(a, false, R8, R9);
+        x64_add_rr(a, false, R9, RDX);
+        x64_add_rr(a, false, R9, R8);
+        x64_add_ri(a, true, RSI, 8);
+        x64_sub_ri(a, true, RCX, 8);
+        x64_jcc(a, CC_NE, loop_be);
+
+        x64_bind(a, pack);
+        x64_shift_imm(a, true, 4, R9, 32);  // r9 <<= 32
+        x64_mov_rr(a, true, RAX, R8);
+        x64_alu_rr(a, true, 1, RAX, R9);    // rax |= r9
+        host_return(a, 5, true);
+        return;
+    }
+
+    if name == "gl_memeq" {
+        // Non-secret byte equality: [RSP+32]=ap, [RSP+24]=al, [RSP+16]=bp, [RSP+8]=bl.
+        // Returns 1 if equal, 0 otherwise. Never use for secret MACs/tags.
+        let ret_zero = x64_new_label(a);
+        let ret_zero_vzero = x64_new_label(a);
+        let ret_one = x64_new_label(a);
+        let done = x64_new_label(a);
+        let cmp_avx2 = x64_new_label(a);
+        let cmp_avx2_64 = x64_new_label(a);
+        let cmp_avx2_done = x64_new_label(a);
+        let cmp32 = x64_new_label(a);
+        let cmp8 = x64_new_label(a);
+        let cmp1 = x64_new_label(a);
+
+        x64_mov_rm(a, true, RCX, RSP, 24);  // al
+        x64_mov_rm(a, true, RDX, RSP, 8);   // bl
+        x64_cmp_rr(a, true, RCX, RDX);
+        x64_jcc(a, CC_NE, ret_zero);
+        x64_test_rr(a, true, RCX, RCX);
+        x64_jcc(a, CC_E, ret_one);
+        x64_mov_rm(a, true, RSI, RSP, 32);  // ap
+        x64_mov_rm(a, true, RDI, RSP, 16);  // bp
+        host_range(a, RSI, RCX, fail);
+        host_range(a, RDI, RCX, fail);
+        x64_add_rr(a, true, RSI, R12);
+        x64_add_rr(a, true, RDI, R12);
+        x64_cmp_rr(a, true, RSI, RDI);
+        x64_jcc(a, CC_E, ret_one);
+
+        // CPUID-gated AVX2 128B/iter + 64B tail (bit 1 of ctx[1008]).
+        x64_mov_rm(a, false, RAX, R15, 1008);
+        x64_test_ri(a, false, RAX, 2);
+        x64_jcc(a, CC_E, cmp32);
+        x64_cmp_ri(a, true, RCX, 128);
+        x64_jcc(a, CC_B, cmp_avx2_64);
+        x64_bind(a, cmp_avx2);
+        a.code.append([0xc5, 0xfe, 0x6f, 0x06]);       // vmovdqu ymm0, [rsi]
+        a.code.append([0xc5, 0xfe, 0x6f, 0x0f]);       // vmovdqu ymm1, [rdi]
+        a.code.append([0xc5, 0xfd, 0x74, 0xc1]);       // vpcmpeqb ymm0, ymm0, ymm1
+        a.code.append([0xc5, 0xfe, 0x6f, 0x56, 0x20]); // vmovdqu ymm2, [rsi+32]
+        a.code.append([0xc5, 0xfe, 0x6f, 0x5f, 0x20]); // vmovdqu ymm3, [rdi+32]
+        a.code.append([0xc5, 0xed, 0x74, 0xd3]);       // vpcmpeqb ymm2, ymm2, ymm3
+        a.code.append([0xc5, 0xfe, 0x6f, 0x66, 0x40]); // vmovdqu ymm4, [rsi+64]
+        a.code.append([0xc5, 0xfe, 0x6f, 0x6f, 0x40]); // vmovdqu ymm5, [rdi+64]
+        a.code.append([0xc5, 0xdd, 0x74, 0xe5]);       // vpcmpeqb ymm4, ymm4, ymm5
+        a.code.append([0xc5, 0xfe, 0x6f, 0x76, 0x60]); // vmovdqu ymm6, [rsi+96]
+        a.code.append([0xc5, 0xfe, 0x6f, 0x7f, 0x60]); // vmovdqu ymm7, [rdi+96]
+        a.code.append([0xc5, 0xcd, 0x74, 0xf7]);       // vpcmpeqb ymm6, ymm6, ymm7
+        a.code.append([0xc5, 0xfd, 0xdb, 0xc2]);       // vpand ymm0, ymm0, ymm2
+        a.code.append([0xc5, 0xdd, 0xdb, 0xe6]);       // vpand ymm4, ymm4, ymm6
+        a.code.append([0xc5, 0xfd, 0xdb, 0xc4]);       // vpand ymm0, ymm0, ymm4
+        a.code.append([0xc5, 0xfd, 0xd7, 0xc0]);       // vpmovmskb eax, ymm0
+        x64_cmp_ri(a, false, RAX, -1);
+        x64_jcc(a, CC_NE, ret_zero_vzero);
+        x64_add_ri(a, true, RSI, 128);
+        x64_add_ri(a, true, RDI, 128);
+        x64_sub_ri(a, true, RCX, 128);
+        x64_cmp_ri(a, true, RCX, 128);
+        x64_jcc(a, CC_AE, cmp_avx2);
+
+        x64_bind(a, cmp_avx2_64);
+        x64_cmp_ri(a, true, RCX, 64);
+        x64_jcc(a, CC_B, cmp_avx2_done);
+        a.code.append([0xc5, 0xfe, 0x6f, 0x06]);
+        a.code.append([0xc5, 0xfe, 0x6f, 0x0f]);
+        a.code.append([0xc5, 0xfd, 0x74, 0xc1]);
+        a.code.append([0xc5, 0xfe, 0x6f, 0x56, 0x20]);
+        a.code.append([0xc5, 0xfe, 0x6f, 0x5f, 0x20]);
+        a.code.append([0xc5, 0xed, 0x74, 0xd3]);
+        a.code.append([0xc5, 0xfd, 0xdb, 0xc2]);
+        a.code.append([0xc5, 0xfd, 0xd7, 0xc0]);
+        x64_cmp_ri(a, false, RAX, -1);
+        x64_jcc(a, CC_NE, ret_zero_vzero);
+        x64_add_ri(a, true, RSI, 64);
+        x64_add_ri(a, true, RDI, 64);
+        x64_sub_ri(a, true, RCX, 64);
+        x64_bind(a, cmp_avx2_done);
+        a.code.append([0xc5, 0xf8, 0x77]);             // vzeroupper
+
+        x64_bind(a, cmp32);
+        x64_cmp_ri(a, true, RCX, 32);
+        x64_jcc(a, CC_B, cmp8);
+        x64_movdqu_rm(a, 0, RSI, 0);
+        x64_movdqu_rm(a, 1, RDI, 0);
+        x64_sse_op(a, 0x66, 0x74, 0, 1);    // pcmpeqb xmm0, xmm1
+        x64_movdqu_rm(a, 2, RSI, 16);
+        x64_movdqu_rm(a, 3, RDI, 16);
+        x64_sse_op(a, 0x66, 0x74, 2, 3);    // pcmpeqb xmm2, xmm3
+        x64_sse_op(a, 0x66, 0xdb, 0, 2);    // pand xmm0, xmm2
+        x64_pmovmskb(a, RAX, 0);
+        x64_cmp_ri(a, false, RAX, 0xffff);
+        x64_jcc(a, CC_NE, ret_zero);
+        x64_add_ri(a, true, RSI, 32);
+        x64_add_ri(a, true, RDI, 32);
+        x64_sub_ri(a, true, RCX, 32);
+        x64_jmp(a, cmp32);
+
+        x64_bind(a, cmp8);
+        x64_cmp_ri(a, true, RCX, 8);
+        x64_jcc(a, CC_B, cmp1);
+        x64_mov_rm(a, true, RAX, RSI, 0);
+        x64_mov_rm(a, true, RDX, RDI, 0);
+        x64_cmp_rr(a, true, RAX, RDX);
+        x64_jcc(a, CC_NE, ret_zero);
+        x64_add_ri(a, true, RSI, 8);
+        x64_add_ri(a, true, RDI, 8);
+        x64_sub_ri(a, true, RCX, 8);
+        x64_jmp(a, cmp8);
+
+        x64_bind(a, cmp1);
+        x64_test_rr(a, true, RCX, RCX);
+        x64_jcc(a, CC_E, ret_one);
+        x64_load_disp8_zx(a, RAX, RSI, 0);
+        x64_load_disp8_zx(a, RDX, RDI, 0);
+        x64_cmp_rr(a, false, RAX, RDX);
+        x64_jcc(a, CC_NE, ret_zero);
+        x64_add_ri(a, true, RSI, 1);
+        x64_add_ri(a, true, RDI, 1);
+        x64_sub_ri(a, true, RCX, 1);
+        x64_jmp(a, cmp1);
+
+        x64_bind(a, ret_zero_vzero);
+        a.code.append([0xc5, 0xf8, 0x77]);             // vzeroupper
+        x64_bind(a, ret_zero);
+        x64_xor_rr(a, false, RAX, RAX);
+        x64_jmp(a, done);
+        x64_bind(a, ret_one);
+        x64_mov_ri32(a, RAX, 1);
+        x64_bind(a, done);
+        host_return(a, 4, true);
+        return;
+    }
 }
 
 // Inline CPUID-gated FMA3 directly inside x64_vreg for env::gs_mul_add / gs_mul_addf.

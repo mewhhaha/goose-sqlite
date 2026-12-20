@@ -110,3 +110,60 @@ export fn gl_region_copy(ptr: i64, size: i64, token: i64, offset: i64, write: i6
     let _ = buffer_cas(reg,1,0);
     return rc;
 }
+
+// Portable runner fallbacks for gl_wal_checksum and gl_memeq (x64 uses direct gl_fast_call).
+export fn gl_wal_checksum(ptr: i64, size: i64, s0: i64, s1: i64, big: i64) -> i64 {
+    guest_check(ptr, size);
+    var a: i64 = s0 & 0xffffffff;
+    var b: i64 = s1 & 0xffffffff;
+    var buf: u8[4096] = [0; 4096];
+    var off: i64 = 0;
+    let limit = size & ~7;
+    while off < limit {
+        let rem = limit - off;
+        let take = if rem < 4096 { rem } else { 4096 };
+        guest_copy(ptr + off, buf[..take]);
+        var p: i64 = 0;
+        if big == 0 {
+            while p < take {
+                let x = (buf[p] as i64) | ((buf[p + 1] as i64) << 8) | ((buf[p + 2] as i64) << 16) | ((buf[p + 3] as i64) << 24);
+                let y = (buf[p + 4] as i64) | ((buf[p + 5] as i64) << 8) | ((buf[p + 6] as i64) << 16) | ((buf[p + 7] as i64) << 24);
+                a = (a + b + x) & 0xffffffff;
+                b = (b + a + y) & 0xffffffff;
+                p += 8;
+            }
+        } else {
+            while p < take {
+                let x = (buf[p + 3] as i64) | ((buf[p + 2] as i64) << 8) | ((buf[p + 1] as i64) << 16) | ((buf[p] as i64) << 24);
+                let y = (buf[p + 7] as i64) | ((buf[p + 6] as i64) << 8) | ((buf[p + 5] as i64) << 16) | ((buf[p + 4] as i64) << 24);
+                a = (a + b + x) & 0xffffffff;
+                b = (b + a + y) & 0xffffffff;
+                p += 8;
+            }
+        }
+        off += take;
+    }
+    return a | (b << 32);
+}
+
+export fn gl_memeq(ap: i64, al: i64, bp: i64, bl: i64) -> i64 {
+    if al != bl { return 0; }
+    if al == 0 { return 1; }
+    guest_check(ap, al);
+    guest_check(bp, bl);
+    if ap == bp { return 1; }
+    var ba: u8[4096] = [0; 4096];
+    var bb: u8[4096] = [0; 4096];
+    var off: i64 = 0;
+    while off < al {
+        let rem = al - off;
+        let take = if rem < 4096 { rem } else { 4096 };
+        guest_copy(ap + off, ba[..take]);
+        guest_copy(bp + off, bb[..take]);
+        for i in take {
+            if ba[i] != bb[i] { return 0; }
+        }
+        off += take;
+    }
+    return 1;
+}

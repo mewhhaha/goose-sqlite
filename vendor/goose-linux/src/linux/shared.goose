@@ -46,3 +46,17 @@ inline fn read_region(region: const Region&, offset: i64, dst: u8[:]) -> i64 {
 inline fn write_region(region: const Region&, offset: i64, src: const u8[:]) -> i64 {
     return transfer_out(src,region.token,offset,1);
 }
+
+extern fn wal_checksum_raw(data: const u8[:], s0: i64, s1: i64, big: i64) -> i64 = "gl_wal_checksum";
+extern fn memeq_raw(a: const u8[:], b: const u8[:]) -> i64 = "gl_memeq";
+
+// Cumulative SQLite WAL frame checksum over complete 8-byte word pairs.
+inline fn wal_checksum(data: const u8[:], s0: i64, s1: i64, big: bool) -> i64, i64 {
+    let packed = wal_checksum_raw(data, s0, s1, if big { 1 } else { 0 });
+    return packed & 0xffffffff, (packed >> 32) & 0xffffffff;
+}
+
+// Non-secret byte equality (CPUID-gated AVX2/SSE2). Never use for MACs or tags.
+inline fn memeq(a: const u8[:], b: const u8[:]) -> bool {
+    return memeq_raw(a, b) != 0;
+}

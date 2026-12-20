@@ -818,18 +818,29 @@ fn read_window(c: Connection&) -> i64 {
             let guarded = c.reader.slot != 0;
             let rc = if guarded { linux::lock_shared(c.reader.shm,pager_linux::WAL_CKPT,1) } else { 0 };
             if rc == 0 {
-                if c.plan == Plan.Floor && c.target == sqlite::Target.None
+                if (c.plan == Plan.Floor || c.plan == Plan.KvValue) && c.target == sqlite::Target.None
                     && c.catalog.kind == sqlite::Target.Shard && scoped_reads < 0 && !guarded {
                     var info = linux::FileStat {};
-                    if linux::stat(c.reader.db,info) == 0 && info.size >= 8192
+                    if linux::stat(c.reader.db,info) == 0 && info.size >= 16384
                         && info.size <= pager_linux::WINDOW_LIMIT*4096 && info.size%4096 == 0 {
                         let pages = info.size/4096;
                         let hdr_pages: i64 = binary::u32le(c.reader.header[..],20);
                         if hdr_pages == 0 || hdr_pages == pages {
-                            let direct = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,pages);
-                            if direct >= 0 {
-                                c.value = direct;
-                                return 1;
+                            if c.plan == Plan.Floor {
+                                let direct = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,pages);
+                                if direct >= 0 {
+                                    c.value = direct;
+                                    return 1;
+                                }
+                            } else if (c.params[0].tag == 3 || c.params[0].tag == 1) && c.params[0].length >= 0 && c.params[0].length <= c.params[0].text.len
+                                && (c.params[1].tag == 3 || c.params[1].tag == 1) && c.params[1].length >= 0 && c.params[1].length <= c.params[1].text.len
+                                && (c.params[2].tag == 3 || c.params[2].tag == 1) && c.params[2].length >= 0 && c.params[2].length <= c.params[2].text.len {
+                                var blen: i64 = 0;
+                                let direct = pager_linux::read_kv_direct(c.reader,c.catalog,word_reader,pages,bound_key(c,false),c.blob[..],blen);
+                                if direct >= 0 {
+                                    c.blob_len = blen;
+                                    return direct;
+                                }
                             }
                         }
                     }

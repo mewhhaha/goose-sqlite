@@ -5,117 +5,27 @@ import sqlite.sql_control;
 import sqlite.sql_checkpoint;
 import std;
 import sqlite.wal;
+import linux.shared;
 extern fn address(data: const u8[:]) -> i64 = "dd_address";
 extern fn copy_in(dst: u8[:], ptr: i64) = "dd_copy_in";
 extern fn copy_out(ptr: i64, src: const u8[:]) = "dd_copy_out";
 
-// Same memory64 address lowering as address(), for a mutable word
-// buffer. WebAssembly memory is little endian. No address outlives copy.
-extern fn word_address(words: u64[:]) -> i64 = "dd_word_address";
-struct WordChecksum {
-    words: u64[512] = [0;512],
-    other: u64[512] = [0;512],
-}
+struct WordChecksum {}
 var word_reader = WordChecksum {};
 var prep_buf: u8[512] = [0;512];
 
-// Fast 64-bit word comparison via memory.copy into aligned u64[512] buffers.
-fn equal_bytes(reader: WordChecksum&, a: const u8[:], b: const u8[:]) -> bool {
-    if a.len != b.len { return false; }
-    var pos: i64 = 0;
-    let n = a.len;
-    while n - pos >= 4096 {
-        copy_out(word_address(reader.words[..]),a[pos..pos+4096]);
-        copy_out(word_address(reader.other[..]),b[pos..pos+4096]);
-        var i: i64 = 0;
-        while i < 512 {
-            if ((reader.words[i] ^ reader.other[i]) | (reader.words[i+1] ^ reader.other[i+1])
-                | (reader.words[i+2] ^ reader.other[i+2]) | (reader.words[i+3] ^ reader.other[i+3])) != 0 {
-                return false;
-            }
-            i += 4;
-        }
-        pos += 4096;
-    }
-    let rem = n - pos;
-    let q = rem / 8;
-    if q > 0 {
-        let bytes = q * 8;
-        copy_out(word_address(reader.words[..q]),a[pos..pos+bytes]);
-        copy_out(word_address(reader.other[..q]),b[pos..pos+bytes]);
-        var i: i64 = 0;
-        while i + 4 <= q {
-            if ((reader.words[i] ^ reader.other[i]) | (reader.words[i+1] ^ reader.other[i+1])
-                | (reader.words[i+2] ^ reader.other[i+2]) | (reader.words[i+3] ^ reader.other[i+3])) != 0 {
-                return false;
-            }
-            i += 4;
-        }
-        while i < q {
-            if reader.words[i] != reader.other[i] { return false; }
-            i += 1;
-        }
-        pos += bytes;
-    }
-    while pos < n {
-        if a[pos] != b[pos] { return false; }
-        pos += 1;
-    }
-    return true;
+// Fast non-secret byte equality via CPUID-gated AVX2/SSE2 linux::memeq.
+inline fn equal_bytes(reader: WordChecksum&, a: const u8[:], b: const u8[:]) -> bool {
+    return linux::memeq(a,b);
 }
 
-fn equal_leaf(reader: WordChecksum&, a: const u8[:], b: const u8[:]) -> bool {
-    return a.len == 3996 && b.len == 3996 && equal_bytes(reader,a,b);
+inline fn equal_leaf(reader: WordChecksum&, a: const u8[:], b: const u8[:]) -> bool {
+    return a.len == 3996 && b.len == 3996 && linux::memeq(a,b);
 }
 
-fn checksum_page(reader: WordChecksum&, sum: sqlite::WalSum&, data: const u8[:]) {
-    if sum.big || data.len != reader.words.len*8 {
-        sqlite::accumulate(sum,data);
-        return;
-    }
-    copy_out(word_address(reader.words[..]),data);
-    var a: i64 = sum.a;
-    var b: i64 = sum.b;
-    // Eight pairs at a time. Modulo 2^32 commutes with addition.
-    // Starting below 2^32, each update is at most three times the
-    // preceding maximum, so even 16 updates stay below 2^58.
-    for i in 64 {
-        let k = i*8;
-        let pair0 = reader.words[k];
-        let pair1 = reader.words[k+1];
-        let pair2 = reader.words[k+2];
-        let pair3 = reader.words[k+3];
-        let pair4 = reader.words[k+4];
-        let pair5 = reader.words[k+5];
-        let pair6 = reader.words[k+6];
-        let pair7 = reader.words[k+7];
-        if (pair0|pair1|pair2|pair3|pair4|pair5|pair6|pair7) == 0 {
-            // All sixteen input words were read and are zero. Apply
-            // [[1,1],[1,2]]^8 to the carry from the preceding block.
-            let prior = a;
-            a = 610*a+987*b;
-            b = 987*prior+1597*b;
-        } else {
-            a = a+b+(pair0 as! u32);
-            b = b+a+((pair0 >> 32) as u32);
-            a = a+b+(pair1 as! u32);
-            b = b+a+((pair1 >> 32) as u32);
-            a = a+b+(pair2 as! u32);
-            b = b+a+((pair2 >> 32) as u32);
-            a = a+b+(pair3 as! u32);
-            b = b+a+((pair3 >> 32) as u32);
-            a = a+b+(pair4 as! u32);
-            b = b+a+((pair4 >> 32) as u32);
-            a = a+b+(pair5 as! u32);
-            b = b+a+((pair5 >> 32) as u32);
-            a = a+b+(pair6 as! u32);
-            b = b+a+((pair6 >> 32) as u32);
-            a = a+b+(pair7 as! u32);
-            b = b+a+((pair7 >> 32) as u32);
-        }
-        a = a & 0xffffffff;
-        b = b & 0xffffffff;
-    }
+// Native x86-64 cumulative SQLite WAL frame checksum (LE & BE).
+inline fn checksum_page(reader: WordChecksum&, sum: sqlite::WalSum&, data: const u8[:]) {
+    let a, b = linux::wal_checksum(data, sum.a as i64, sum.b as i64, sum.big);
     sum.a = a as u32;
     sum.b = b as u32;
 }

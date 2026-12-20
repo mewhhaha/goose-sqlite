@@ -24,7 +24,10 @@ const WINDOW_LIMIT: i64 = sqlite::LIVE_PAGE_LIMIT;
 const ZERO_BLOCK: u8[65536] = [0;65536];
 var scratch_page: u8[4096] = [0;4096];
 var scan_branch: u8[4096] = [0;4096];
-var floor_buf: u8[8192] = [0;8192];
+// Single shared scratch buffer for mutually exclusive batched I/O paths
+// (scan_pages <= 34 frames = 140080B, revision_page <= 32 pages = 131072B,
+// read_kv_direct = 16384B, read_floor_direct = 8192B). Keeps RSS < 16 MiB.
+var batch_buf: u8[140080] = [0;140080];
 
 fn zero_buffer(buf: u8[>..]&, length: i64) {
     while buf.len < length {
@@ -261,12 +264,8 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
         if !read_exact(w.wal,0,w.head[..]) || sqlite::scan_wal(w.head[..],end).len != 0 || end.width != 4096 { return false; }
         var sum = sqlite::WalSum {
             a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
-        // No valid cache tag exists until after the completed scan.
-        // Reuse w.data for frame batches, then populate each clean page
-        // with a complete read before tagging it in pinned_page.
-        let batch = if mapped > 0 { 15 } else { 64 };
-        zero_buffer(w.data,min(batch,mx)*sqlite::FRAME_SIZE);
-        let chunk = w.data[..];
+        let batch = if mapped > 0 { 15 } else { 34 };
+        let chunk = batch_buf[..min(batch,mx)*sqlite::FRAME_SIZE];
         let skip = if w.pages < sqlite::LOCK_PAGE && w.pages+mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
         let limit = min(WINDOW_LIMIT,w.pages+mx+skip);
         w.latest.resize(mx,0);
@@ -526,17 +525,21 @@ fn record_limit(w: const Window&) -> i64 {
     return if w.target == sqlite::Target.Cache { sqlite::MAX_CACHE_RECORD } else { sqlite::MAX_MUTABLE_RECORD };
 }
 
-inline fn cell_rowid(w: const Window&, data: const u8[:], leaf: bool, slot: i64) -> i64, bool {
+inline fn cell_rowid_limit(data: const u8[:], leaf: bool, slot: i64, limit: i64) -> i64, bool {
     let off = cell_offset(data,leaf,slot);
     if off < 0 { return 0, false; }
     var pos = off;
     if leaf {
         let size,ok = sqlite::read_varint(data,pos);
-        if !ok || size < 1 || size > record_limit(w) { return 0, false; }
+        if !ok || size < 1 || size > limit { return 0, false; }
     } else { pos += 4; }
     let id,ok = sqlite::read_varint(data,pos);
     if !ok || id < 1 { return 0, false; }
     return id, true;
+}
+
+inline fn cell_rowid(w: const Window&, data: const u8[:], leaf: bool, slot: i64) -> i64, bool {
+    return cell_rowid_limit(data,leaf,slot,record_limit(w));
 }
 
 fn descend_table(w: Window&, loc: Location&, append: bool, forward: bool) -> bool {
@@ -685,13 +688,13 @@ fn read_floor_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader:
     if !r.pinned || r.slot != 0 || binary::u32le(r.header[..],16) != 0
         || proof.kind != sqlite::Target.Shard || pages < sqlite::root_count(sqlite::Target.Shard)
         || !sqlite::live_page(pages) || pages > WINDOW_LIMIT { return -2; }
-    if !read_exact(r.db,0,floor_buf[..]) { return -2; }
-    let head = floor_buf[..4096];
+    if !read_exact(r.db,0,batch_buf[..8192]) { return -2; }
+    let head = batch_buf[..4096];
     let parsed,err = sqlite::parse_geometry(head,pages*4096,true);
     if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
         || binary::u32be(head,52) != 0 || binary::u32be(head,64) != 0
         || !reader.equal_leaf(head[100..],proof.leaf[..]) { return -2; }
-    let data = floor_buf[4096..];
+    let data = batch_buf[4096..8192];
     if node_count(data,true) != 1 || data[0] != 13 { return -2; }
     var pos = cell_offset(data,true,0);
     if pos < 0 { return -2; }
@@ -704,6 +707,132 @@ fn read_floor_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader:
         || vals[0].kind != sqlite::Kind.Null
         || vals[1].kind != sqlite::Kind.Integer || vals[1].integer < 0 { return -2; }
     return vals[1].integer;
+}
+
+// Zero-allocation worker_kv point read on an already-pinned mx == 0 snapshot
+// when the shard catalog leaf is memoized in proof. Reads pages 1..4 in one
+// pread64 (covering page 1 catalog, page 3 table root, page 4 index root) and
+// walks non-root pages through scratch_page. Returns 1 on live hit, 0 on miss
+// or deleted row, or -2 to fall back to the full Window path (including
+// overflow records or any anomaly).
+fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&,
+                     pages: i64, key: sqlite::IndexKey, out_blob: u8[:], out_len: i64&) -> i64 {
+    let roots = sqlite::root_count(sqlite::Target.Shard);
+    if !r.pinned || r.slot != 0 || binary::u32le(r.header[..],16) != 0
+        || proof.kind != sqlite::Target.Shard || pages < roots
+        || !sqlite::live_page(pages) || pages > WINDOW_LIMIT || key.arity != 3 { return -2; }
+    if !read_exact(r.db,0,batch_buf[..16384]) { return -2; }
+    let head = batch_buf[..4096];
+    let parsed,err = sqlite::parse_geometry(head,pages*4096,true);
+    if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
+        || binary::u32be(head,52) != 0 || binary::u32be(head,64) != 0
+        || !reader.equal_leaf(head[100..],proof.leaf[..]) { return -2; }
+    // Descend worker_kv index starting at root page 4.
+    var n: i64 = 4;
+    var rowid: i64 = 0;
+    var vals: sqlite::Value[4] = [sqlite::Value {}; 4];
+    for depth in 32 {
+        let data = if n == 4 { batch_buf[12288..16384] } else { scratch_page[..] };
+        if n != 4 {
+            if !sqlite::live_page(n) || n > pages || !read_exact(r.db,(n-1)*4096,scratch_page[..]) { return -2; }
+        }
+        if data[0] != 2 && data[0] != 10 { return -2; }
+        let leaf = data[0] == 10;
+        let count = node_count(data,leaf);
+        if count < 0 || (count == 0 && depth != 0) { return -2; }
+        var lo = 0;
+        var hi = count;
+        var found = false;
+        while lo < hi {
+            let mid = (lo+hi)/2;
+            let off = cell_offset(data,leaf,mid);
+            if off < 0 { return -2; }
+            var pos = off+(if leaf { 0 } else { 4 });
+            let size,ok = sqlite::read_varint(data,pos);
+            if !ok || size < 1 || size > min(1002,4096-pos) { return -2; }
+            let payload = data[pos..pos+size];
+            if sqlite::decode_fixed(payload,vals[..]) != 4 { return -2; }
+            for i in 3 { if vals[i].kind != sqlite::Kind.Text { return -2; } }
+            let id = vals[3];
+            if id.kind != sqlite::Kind.Integer || id.integer < 1 { return -2; }
+            let k = sqlite::pk(payload,vals[..],3,id.integer,0);
+            if sqlite::index_less(k,key) { lo = mid+1; }
+            else if sqlite::index_less(key,k) { hi = mid; }
+            else {
+                rowid = id.integer;
+                found = true;
+                break;
+            }
+        }
+        if found { break; }
+        if leaf { return 0; }
+        let ptr = if lo == count { 8 } else { cell_offset(data,false,lo) };
+        if ptr < 0 { return -2; }
+        n = binary::u32be(data,ptr);
+        if n <= roots { return -2; }
+    }
+    if rowid < 1 { return -2; }
+    // Descend worker_kv table starting at root page 3.
+    n = 3;
+    for depth in 32 {
+        let data = if n == 3 { batch_buf[8192..12288] } else { scratch_page[..] };
+        if n != 3 {
+            if !sqlite::live_page(n) || n > pages || !read_exact(r.db,(n-1)*4096,scratch_page[..]) { return -2; }
+        }
+        if data[0] != 5 && data[0] != 13 { return -2; }
+        let leaf = data[0] == 13;
+        let count = node_count(data,leaf);
+        if count < 0 || (count == 0 && depth != 0) { return -2; }
+        var lo = 0;
+        var hi = count;
+        while lo < hi {
+            let mid = (lo+hi)/2;
+            let id,ok = cell_rowid_limit(data,leaf,mid,sqlite::MAX_MUTABLE_RECORD);
+            if !ok { return -2; }
+            if id < rowid { lo = mid+1; } else { hi = mid; }
+        }
+        let slot = lo;
+        if leaf {
+            if slot == count { return -2; }
+            let id,ok = cell_rowid_limit(data,true,slot,sqlite::MAX_MUTABLE_RECORD);
+            if !ok || id != rowid { return -2; }
+            if slot > 0 {
+                let prev_id,pok = cell_rowid_limit(data,true,slot-1,sqlite::MAX_MUTABLE_RECORD);
+                if !pok || prev_id >= id { return -2; }
+            }
+            var pos = cell_offset(data,true,slot);
+            if pos < 0 { return -2; }
+            let size,sok = sqlite::read_varint(data,pos);
+            let cid,cok = sqlite::read_varint(data,pos);
+            if !sok || !cok || cid != rowid || size < 1 || size > sqlite::MAX_MUTABLE_RECORD { return -2; }
+            let local = sqlite::local_size(4096,size);
+            // Overflow records fall back to full Window path.
+            if size != local || size > 4096-pos { return -2; }
+            let payload = data[pos..pos+size];
+            var rvals: sqlite::Value[7] = [sqlite::Value {}; 7];
+            if sqlite::decode_fixed(payload,rvals[..]) != 7
+                || !sqlite::valid_record(3,rvals[..],9223372036854775807,false) { return -2; }
+            let blen = rvals[3].end - rvals[3].start;
+            if blen > sqlite::MAX_BLOB || blen > out_blob.len { return -2; }
+            for i in 3 {
+                if payload[rvals[i].start..rvals[i].end] != key.parts[i] { return -2; }
+            }
+            if rvals[5].integer != 0 { return 0; }
+            out_blob[..blen].move_from(payload[rvals[3].start..rvals[3].end]);
+            out_len = blen;
+            return 1;
+        }
+        if slot < count && slot > 0 {
+            let id,ok = cell_rowid_limit(data,false,slot,sqlite::MAX_MUTABLE_RECORD);
+            let prev_id,pok = cell_rowid_limit(data,false,slot-1,sqlite::MAX_MUTABLE_RECORD);
+            if !ok || !pok || prev_id >= id { return -2; }
+        }
+        let ptr = if slot == count { 8 } else { cell_offset(data,false,slot) };
+        if ptr < 0 { return -2; }
+        n = binary::u32be(data,ptr);
+        if n <= roots { return -2; }
+    }
+    return -2;
 }
 
 // Cache the validated serial layout for one table scan, never values from
@@ -724,6 +853,10 @@ root struct RevisionScan {
 
 inline fn same_prefix(a: const u8[:], b: const u8[:], n: i64) -> bool {
     var i: i64 = 0;
+    if n >= 8 {
+        if binary::u64le(a,0) != binary::u64le(b,0) { return false; }
+        i = 8;
+    }
     while i < n {
         if a[i] != b[i] { return false; }
         i += 1;
@@ -798,9 +931,9 @@ inline fn reuse_revision(s: RevisionScan&, data: const u8[:], root_page: i64, co
 inline fn ascii_keys(data: const u8[:]) -> bool {
     var pos = 0;
     let n = data.len;
-    while pos + 4 <= n {
-        if ((data[pos] | data[pos+1] | data[pos+2] | data[pos+3]) & 0x80) != 0 { return false; }
-        pos += 4;
+    while pos + 8 <= n {
+        if (binary::u64le(data,pos) & 0x8080808080808080) != 0 { return false; }
+        pos += 8;
     }
     while pos < n {
         if data[pos] >= 128 { return false; }
@@ -811,7 +944,7 @@ inline fn ascii_keys(data: const u8[:]) -> bool {
 
 // Batched direct pread for consecutive immutable base pages in a revision
 // scan, avoiding mmap/munmap page faults and TLB shootdowns.
-const SCAN_BATCH: i64 = 64;
+const SCAN_BATCH: i64 = 32;
 root struct RevisionMap {
     region: linux::Region = linux::Region {},
     first: i64 = 0,
@@ -819,35 +952,29 @@ root struct RevisionMap {
     disabled: bool = false,
     start: i64 = 0,
     stop: i64 = 0,
-    pages: u8[>..] = [],
 }
 
 fn revision_page(w: Window&, m: RevisionMap&, n: i64, parent: const u8[:], slot: i64, count: i64) -> const u8[:] {
+    let base_pages = w.size / 4096;
     if w.numbers.len != 0 || m.disabled || !sqlite::live_page(n) || n > w.pages
-        || n > w.size/4096 { return fetch(w,n); }
+        || n > base_pages || latest_frame(w,n) != 0 { return fetch(w,n); }
     if n >= m.start && n < m.stop {
-        let offset = (n-m.start)*4096;
-        return m.pages[offset..offset+4096];
+        let offset = (n - m.start) * 4096;
+        return batch_buf[offset..offset + 4096];
     }
-    if latest_frame(w,n) != 0 { return fetch(w,n); }
-    // Transfer only consecutive siblings seen in the current branch.
-    // Every page must be a base page in this immutable, pinned view.
-    var run = 1;
-    let limit = min(SCAN_BATCH,w.size/4096-n+1);
-    while run < limit && slot+run <= count {
-        let ptr = if slot+run == count { 8 } else { cell_offset(parent,false,slot+run) };
-        if ptr < 0 || binary::u32be(parent,ptr) != n+run || !sqlite::live_page(n+run)
-            || latest_frame(w,n+run) != 0 { break; }
-        run += 1;
-    }
-    zero_buffer(m.pages,run*4096);
-    if !read_exact(w.db,(n-1)*4096,m.pages[..run*4096]) {
+    // Read an aligned 128 KiB window of immutable base pages so interleaved
+    // table/index leaves still hit the batch in one pread64. Any WAL-overridden
+    // page was already routed to fetch(w, n) above.
+    let start = ((n - 1) & ~(SCAN_BATCH - 1)) + 1;
+    let run = min(SCAN_BATCH, base_pages - start + 1);
+    if !read_exact(w.db, (start - 1) * 4096, batch_buf[..run * 4096]) {
         m.disabled = true;
         return fetch(w,n);
     }
-    m.start = n;
-    m.stop = n+run;
-    return m.pages[..4096];
+    m.start = start;
+    m.stop = start + run;
+    let offset = (n - start) * 4096;
+    return batch_buf[offset..offset + 4096];
 }
 
 // DD's explicit MAX queries still require an ordered scan. Retain
@@ -997,7 +1124,7 @@ fn verify_base(w: Window&, through: i64) -> bool {
     for word in w.latest {
         if word%FRAME_UNIT > through { continue; }
         let n = word/FRAME_UNIT;
-        if !read_exact(w.db,(n-1)*4096,scratch_page[..]) || scratch_page[..] != fetch(w,n) { return false; }
+        if !read_exact(w.db,(n-1)*4096,scratch_page[..]) || !linux::memeq(scratch_page[..],fetch(w,n)) { return false; }
     }
     return true;
 }

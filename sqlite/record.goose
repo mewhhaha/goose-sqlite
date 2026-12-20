@@ -49,13 +49,13 @@ fn bytes(row: const Row&, v: Value) -> const u8[:] {
 }
 
 // Keep malformed text out of the UTF-8 output while preserving embedded NULs.
-// Fast 4-byte ASCII scan handles ordinary keys/encodings with 4x fewer loop steps.
+// Fast 8-byte ASCII scan handles ordinary keys/encodings with 8x fewer loop steps.
 fn valid_utf8(s: const u8[:]) -> bool {
     var i: i64 = 0;
     let n = s.len;
-    while i + 4 <= n {
-        if ((s[i] | s[i + 1] | s[i + 2] | s[i + 3]) & 0x80) != 0 { break; }
-        i += 4;
+    while i + 8 <= n {
+        if (binary::u64le(s, i) & 0x8080808080808080) != 0 { break; }
+        i += 8;
     }
     while i < n {
         let b = s[i];

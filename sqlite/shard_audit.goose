@@ -122,27 +122,64 @@ fn audit_row<S>(s: S&, a: Audit&, n: i64, slot: i64, row: Row&, visiting: bool) 
     return link == 0 && decode(row).len == 0;
 }
 
-fn audit_lookup<S>(s: S&, a: Audit&, id: i64, row: Row&) -> bool {
-    var lo = 0;
-    var hi = a.leaves.len;
-    while lo < hi {
-        let mid = (lo+hi)/2;
-        if a.leaves[mid].maximum < id { lo = mid+1; } else { hi = mid; }
+fn audit_lookup_match<S>(s: S&, a: Audit&, id: i64, arity: i64, idx_payload: const u8[:], idx_vals: const Value[:],
+                         tbl_page: u8[:], tbl_num: i64&, tbl_leaf_idx: i64&, row: Row&) -> bool {
+    var lo = -1;
+    if tbl_leaf_idx >= 0 && tbl_leaf_idx < a.leaves.len {
+        if id <= a.leaves[tbl_leaf_idx].maximum && (tbl_leaf_idx == 0 || id > a.leaves[tbl_leaf_idx - 1].maximum) {
+            lo = tbl_leaf_idx;
+        } else if tbl_leaf_idx + 1 < a.leaves.len
+            && id > a.leaves[tbl_leaf_idx].maximum && id <= a.leaves[tbl_leaf_idx + 1].maximum {
+            lo = tbl_leaf_idx + 1;
+        }
     }
-    if lo == a.leaves.len { return false; }
+    if lo < 0 {
+        lo = 0;
+        var hi = a.leaves.len;
+        while lo < hi {
+            let mid = (lo+hi)/2;
+            if a.leaves[mid].maximum < id { lo = mid+1; } else { hi = mid; }
+        }
+        if lo == a.leaves.len { return false; }
+    }
     let n = a.leaves[lo].number;
-    let data = s.fetch(n);
-    if data.len != PAGE_SIZE { return false; }
-    lo = 0;
-    hi = binary::u16be(data,3);
-    while lo < hi {
-        let mid = (lo+hi)/2;
+    if tbl_num != n {
+        let fetched = s.fetch(n);
+        if fetched.len != PAGE_SIZE { return false; }
+        tbl_page[..].move_from(fetched);
+        tbl_num = n;
+    }
+    tbl_leaf_idx = lo;
+    let data = tbl_page;
+    var blo = 0;
+    var bhi: i64 = binary::u16be(data,3);
+    while blo < bhi {
+        let mid = (blo+bhi)/2;
         var pos: i64 = binary::u16be(data,8+2*mid);
-        let _,ok = read_varint(data,pos);
+        let size,ok = read_varint(data,pos);
         let key,valid = read_varint(data,pos);
         if !ok || !valid { return false; }
-        if key == id { return audit_row(s,a,n,mid,row,false) && row.rowid == id; }
-        if key < id { lo = mid+1; } else { hi = mid; }
+        if key == id {
+            if size <= 0 || size > MAX_MUTABLE_RECORD { return false; }
+            let local = local_size(PAGE_SIZE,size);
+            if local == size && size <= PAGE_SIZE-pos {
+                var vals: Value[12] = [Value {}; 12];
+                let cnt = decode_fixed(data[pos..pos+size],vals[..]);
+                if cnt < arity { return false; }
+                for i in arity {
+                    if idx_vals[i].kind != Kind.Text || vals[i].kind != Kind.Text
+                        || idx_payload[idx_vals[i].start..idx_vals[i].end] != data[pos+vals[i].start..pos+vals[i].end] { return false; }
+                }
+                return true;
+            }
+            if !audit_row(s,a,n,mid,row,false) || row.rowid != id || row.values.len < arity { return false; }
+            for i in arity {
+                if idx_vals[i].kind != Kind.Text || row.values[i].kind != Kind.Text
+                    || idx_payload[idx_vals[i].start..idx_vals[i].end] != bytes(row,row.values[i]) { return false; }
+            }
+            return true;
+        }
+        if key < id { blo = mid+1; } else { bhi = mid; }
     }
     return false;
 }
@@ -157,8 +194,20 @@ fn audit_walk<S>(s: S&, a: Audit&, root_page: i64, table: bool) -> bool {
     var depth = 0;
     var level = -1;
     var row = Row {};
-    var idx = Row {};
-    var last = Row {};
+    var idx_page: u8[PAGE_SIZE] = [0; PAGE_SIZE];
+    var tbl_page: u8[PAGE_SIZE] = [0; PAGE_SIZE];
+    var tbl_num: i64 = 0;
+    var tbl_leaf_idx: i64 = -1;
+    var idx0: u8[1024] = [0; 1024];
+    var idx1: u8[1024] = [0; 1024];
+    var vals0: Value[6] = [Value {}; 6];
+    var vals1: Value[6] = [Value {}; 6];
+    var len0: i64 = 0;
+    var len1: i64 = 0;
+    var cnt0: i64 = 0;
+    var cnt1: i64 = 0;
+    var use_one = false;
+    var has_last = false;
     let arity = key_arity(root_page);
     while depth >= 0 {
         let n = pages[depth];
@@ -170,48 +219,109 @@ fn audit_walk<S>(s: S&, a: Audit&, root_page: i64, table: bool) -> bool {
         if leaf {
             if level < 0 { level = depth; }
             if depth != level { return false; }
+            if table {
+                var page = data;
+                var tvals: Value[12] = [Value {}; 12];
+                for s_idx in count {
+                    var pos: i64 = binary::u16be(page,8+2*s_idx);
+                    let size,ok = read_varint(page,pos);
+                    let id,valid = read_varint(page,pos);
+                    if !ok || !valid || id <= a.prior || size <= 0 || size > MAX_MUTABLE_RECORD { return false; }
+                    let local = local_size(PAGE_SIZE,size);
+                    if local == size && size <= PAGE_SIZE-pos {
+                        let tcnt = decode_fixed(page[pos..pos+size],tvals[..]);
+                        if tcnt < 0 || !valid_record(root_page,tvals[..tcnt],9223372036854775807,false) { return false; }
+                    } else {
+                        if !audit_row(s,a,n,s_idx,row,true) || row.rowid != id
+                            || !valid_record(root_page,row.values[..],9223372036854775807,false) { return false; }
+                        if s_idx + 1 < count {
+                            page = s.fetch(n);
+                            if page.len != PAGE_SIZE { return false; }
+                        }
+                    }
+                    a.prior = id;
+                    a.count += 1;
+                }
+                a.leaves.push(Child { n,a.prior });
+                depth -= 1;
+                continue;
+            }
+            idx_page[..].move_from(data);
+            for s_idx in count {
+                var pos: i64 = binary::u16be(idx_page[..],8+2*s_idx);
+                let size,ok = read_varint(idx_page[..],pos);
+                if !ok || size <= 0 || size > 1002 || size > PAGE_SIZE-pos || a.count <= 0 { return false; }
+                if !use_one {
+                    idx0[..size].move_from(idx_page[pos..pos+size]);
+                    len0 = size;
+                    cnt0 = decode_fixed(idx0[..size],vals0[..]);
+                    if cnt0 != arity+1 || vals0[arity].kind != Kind.Integer { return false; }
+                    let id = vals0[arity].integer;
+                    if id <= 0 || !audit_lookup_match(s,a,id,arity,idx0[..len0],vals0[..cnt0],tbl_page[..],tbl_num,tbl_leaf_idx,row) { return false; }
+                    if has_last && !index_less(pk(idx1[..len1],vals1[..cnt1],root_page,0,0),
+                        pk(idx0[..len0],vals0[..cnt0],root_page,0,0)) { return false; }
+                    has_last = true;
+                    use_one = true;
+                } else {
+                    idx1[..size].move_from(idx_page[pos..pos+size]);
+                    len1 = size;
+                    cnt1 = decode_fixed(idx1[..size],vals1[..]);
+                    if cnt1 != arity+1 || vals1[arity].kind != Kind.Integer { return false; }
+                    let id = vals1[arity].integer;
+                    if id <= 0 || !audit_lookup_match(s,a,id,arity,idx1[..len1],vals1[..cnt1],tbl_page[..],tbl_num,tbl_leaf_idx,row) { return false; }
+                    if !index_less(pk(idx0[..len0],vals0[..cnt0],root_page,0,0),
+                        pk(idx1[..len1],vals1[..cnt1],root_page,0,0)) { return false; }
+                    use_one = false;
+                }
+                a.count -= 1;
+            }
+            depth -= 1;
+            continue;
         }
-        let slot = if leaf { step } else { step/2 };
-        if (leaf && slot == count) || (!leaf && step > 2*count) {
-            if table && leaf { a.leaves.push(Child { n,a.prior }); }
+        let slot = step/2;
+        if step > 2*count {
             depth -= 1;
             continue;
         }
         slots[depth] += 1;
-        let off: i64 = if slot == count { 8 } else { binary::u16be(data,(if leaf { 8 } else { 12 })+2*slot) };
-        if !leaf && step%2 == 0 {
+        let off: i64 = if slot == count { 8 } else { binary::u16be(data,12+2*slot) };
+        if step%2 == 0 {
             let child: i64 = binary::u32be(data,off);
             if depth+1 >= pages.len || !own(a,child) { return false; }
             depth += 1;
             pages[depth] = child;
             slots[depth] = 0;
-        } else if table && !leaf {
+        } else if table {
             var pos = off+4;
             let bound,ok = read_varint(data,pos);
             if !ok || bound < a.prior { return false; }
             a.prior = bound;
-        } else if table {
-            if !audit_row(s,a,n,slot,row,true) || row.rowid <= a.prior
-                || !valid_record(root_page,row.values[..],9223372036854775807,false) { return false; }
-            a.prior = row.rowid;
-            a.count += 1;
         } else {
-            var pos = off+(if leaf { 0 } else { 4 });
+            var pos = off+4;
             let size,ok = read_varint(data,pos);
-            if !ok || size <= 0 || size > PAGE_SIZE-pos || a.count <= 0 { return false; }
-            idx.payload.clear();
-            idx.payload.append(data[pos..pos+size]);
-            if decode(idx).len != 0 || idx.values.len != arity+1 || idx.values[arity].kind != Kind.Integer { return false; }
-            let id = idx.values[arity].integer;
-            if id <= 0 || !audit_lookup(s,a,id,row) || row.values.len < arity { return false; }
-            for i in arity {
-                if idx.values[i].kind != Kind.Text || bytes(idx,idx.values[i]) != bytes(row,row.values[i]) { return false; }
+            if !ok || size <= 0 || size > 1002 || size > PAGE_SIZE-pos || a.count <= 0 { return false; }
+            if !use_one {
+                idx0[..size].move_from(data[pos..pos+size]);
+                len0 = size;
+                cnt0 = decode_fixed(idx0[..size],vals0[..]);
+                if cnt0 != arity+1 || vals0[arity].kind != Kind.Integer { return false; }
+                let id = vals0[arity].integer;
+                if id <= 0 || !audit_lookup_match(s,a,id,arity,idx0[..len0],vals0[..cnt0],tbl_page[..],tbl_num,tbl_leaf_idx,row) { return false; }
+                if has_last && !index_less(pk(idx1[..len1],vals1[..cnt1],root_page,0,0),
+                    pk(idx0[..len0],vals0[..cnt0],root_page,0,0)) { return false; }
+                has_last = true;
+                use_one = true;
+            } else {
+                idx1[..size].move_from(data[pos..pos+size]);
+                len1 = size;
+                cnt1 = decode_fixed(idx1[..size],vals1[..]);
+                if cnt1 != arity+1 || vals1[arity].kind != Kind.Integer { return false; }
+                let id = vals1[arity].integer;
+                if id <= 0 || !audit_lookup_match(s,a,id,arity,idx1[..len1],vals1[..cnt1],tbl_page[..],tbl_num,tbl_leaf_idx,row) { return false; }
+                if !index_less(pk(idx0[..len0],vals0[..cnt0],root_page,0,0),
+                    pk(idx1[..len1],vals1[..cnt1],root_page,0,0)) { return false; }
+                use_one = false;
             }
-            if last.payload.len > 0 && !index_less(pk(last.payload[..],last.values[..],root_page,0,0),
-                pk(idx.payload[..],idx.values[..],root_page,0,0)) { return false; }
-            last.payload.clear();
-            last.payload.append(idx.payload[..]);
-            if decode(last).len != 0 { return false; }
             a.count -= 1;
         }
     }
