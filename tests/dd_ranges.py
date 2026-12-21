@@ -11,6 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+from dd_oracle import STRACE
 from dd_sql import CMD
 from dd_storage import index, shard
 
@@ -24,7 +25,7 @@ class TestRanges(unittest.TestCase):
 
     def invoke(self,*args,trace=False,rc=0,mode="plain",full_bytes=None):
         log = self.root/"trace"
-        prefix = ["strace","-qq","-yy","-e","trace=pread64,pwrite64,mmap,munmap,write,writev","-o",log] if trace else []
+        prefix = [STRACE,"-qq","-yy","-e","trace=pread64,pwrite64,mmap,munmap,write,writev","-o",log] if trace else []
         p = subprocess.run([*prefix,*CMD,"disposable-storage",*args,mode],cwd=self.root,
                            env={},capture_output=True,timeout=45)
         self.assertEqual((p.returncode,p.stderr),(rc,b"measured\n"+(b"warm\n" if mode=="pair" else b"")))
@@ -361,7 +362,7 @@ class TestRanges(unittest.TestCase):
             if count:
                 self.assertEqual(pages,total)
             log=self.root/"lookup.trace"
-            trace=["strace","-qq","-yy","-e","trace=mmap","-o",log] if count==8 else []
+            trace=[STRACE,"-qq","-yy","-e","trace=mmap","-o",log] if count==8 else []
             result=subprocess.run([*trace,*cmd],cwd=self.root,env={},capture_output=True,timeout=30)
             self.assertEqual((result.returncode,result.stderr),(0,b""))
             expected=[count,total]+[v for pair in sorted(latest.items()) for v in pair]
@@ -465,7 +466,7 @@ class TestRanges(unittest.TestCase):
         self.assertIn(", 131072, PROT_READ, MAP_SHARED,",call)
         self.assertIn(f"munmap({call.split(' = ')[1]}, 131072)",'\n'.join(lines[maps[0]+1:]))
         n = sum(s.startswith("mmap(") for s in lines[:maps[0]+1])
-        p = subprocess.run(["strace","-qq","-yy","-o",log,"-e","trace=mmap,pread64,write",
+        p = subprocess.run([STRACE,"-qq","-yy","-o",log,"-e","trace=mmap,pread64,write",
             "-e",f"inject=mmap:error=ENOMEM:when={n}",*CMD,"disposable-storage",*self.point,"pair"],
             cwd=self.root,env={},timeout=20,capture_output=True)
         self.assertEqual((p.returncode,p.stdout),(0,self.stock_point(db)))

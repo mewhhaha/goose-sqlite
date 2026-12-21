@@ -40,6 +40,11 @@ fn gl_open(reg: i64, fd: i64, offset: i64, length: i64, write: i64) -> i64 {
         buffer_set(p+8,base);
         buffer_set(p+16,length);
         buffer_set(p+24,write);
+        let rwlen = length | (if write == 1 { length << 32 } else { 0 });
+        buffer_set(reg+24,0);
+        buffer_set(reg+16,base);
+        buffer_set(reg+8,token);
+        buffer_set(reg+24,rwlen);
         return token;
     }
     return -24;
@@ -58,6 +63,11 @@ fn gl_access(reg: i64, op: i64, token: i64, offset: i64, value: i64) -> i64 {
     let base = buffer_get(p+8);
     let length = buffer_get(p+16);
     if op == 1 {
+        if buffer_get(reg+8) == token {
+            buffer_set(reg+24,0);
+            buffer_set(reg+8,0);
+            buffer_set(reg+16,0);
+        }
         let rc = free_buffer(base,length);
         if rc == 0 { buffer_set(p+8,0); }
         return rc;

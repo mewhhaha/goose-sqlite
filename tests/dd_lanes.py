@@ -11,6 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import test_event as ev
+from dd_oracle import STRACE
 
 
 def snapshot(db):
@@ -44,7 +45,7 @@ def verify(elf,src,mode):
             after = [(101,101,b"stored")]
             assert snapshot(db)==before
             trace = Path(raw)/"calls"
-            prefix = ["strace","-qq","-o",trace,"-e","trace=fsync","-e","inject=fsync:error=EIO:when=1"] if mode=="sync" else []
+            prefix = [STRACE,"-qq","-o",trace,"-e","trace=fsync","-e","inject=fsync:error=EIO:when=1"] if mode=="sync" else []
             with ev.adopt_orphans(), subprocess.Popen([*prefix,elf,"--allow-files",".","--",mode],
                     cwd=raw,env={},start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,bufsize=0) as child:

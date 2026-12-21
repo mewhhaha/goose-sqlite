@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from dd_cache import payload
+from dd_oracle import STRACE
 from dd_sql import CMD
 from dd_storage import run, shard
 from dd_write import apply, batch
@@ -177,7 +178,7 @@ class TestTree(unittest.TestCase):
             dest.with_suffix(".db-wal").write_bytes(prefix)
             (folder/"control.db").write_bytes((self.root/"control.db").read_bytes())
             opts = ["-e","inject="+fault] if fault else []
-            p = subprocess.run(["strace","-qq","-yy","-o",folder/"trace","-e","trace=pwrite64,fsync",*opts,
+            p = subprocess.run([STRACE,"-qq","-yy","-o",folder/"trace","-e","trace=pwrite64,fsync",*opts,
                                 *CMD,*cmd],input=stdin,cwd=dest.parent,env={},capture_output=True,timeout=10)
             trace = (folder/"trace").read_text()
             if fault:
@@ -245,7 +246,7 @@ class TestTree(unittest.TestCase):
         for i in range(124,188):
             previous = self.wal.stat().st_size
             args = ("cache","put","ns",key(i,960),payload(b"x"*2400))
-            command = ["strace","-qq","-yy","-o",trace,"-e","trace=pread64,pwrite64"]
+            command = [STRACE,"-qq","-yy","-o",trace,"-e","trace=pread64,pwrite64"]
             self.assertEqual(run(self.root,*args,trace=command),b"1\n")
             lines = trace.read_text().splitlines()
             def total(op,path):

@@ -27,26 +27,26 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
     echo "This build script targets Linux x86-64." >&2
     exit 1
 fi
-pkg=goose-to-wasm-v2026.6-11-linux-x64
+pkg=goose-to-wasm-v2026.6-13-linux-x64
 if [[ -z "${GOOSEW:-}" ]]; then
     if [[ ! -x "toolchain/$pkg/bin/goosew" ]]; then
         if [[ -x "$HOME/.local/opt/$pkg/bin/goosew" ]]; then
             ln -sfn "$HOME/.local/opt/$pkg" "toolchain/$pkg"
         else
-            fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-11/$pkg.tar.gz" \
-                03bb4290216171d92a93bb64f0231bc86b3941b0fdc831951495f32c4c0a9b20 toolchain
+            fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-13/$pkg.tar.gz" \
+                45a83e203fb17405bcb92fba7d3a70066d9185286fd5cd20a0077dd0d89ac7b2 toolchain
         fi
     fi
     GOOSEW="toolchain/$pkg/bin/goosew"
 fi
 if [[ -z "${WTIME_AOT:-}" ]]; then
     if [[ ! -x "toolchain/wtime/wtime-aot" ]]; then
-        if [[ -x "$HOME/.local/opt/wtime-v0.18.4/wtime-aot" ]]; then
+        if [[ -x "$HOME/.local/opt/wtime-v0.18.21/wtime-aot" ]]; then
             mkdir -p toolchain/wtime
-            ln -sfn "$HOME/.local/opt/wtime-v0.18.4/wtime-aot" toolchain/wtime/wtime-aot
+            ln -sfn "$HOME/.local/opt/wtime-v0.18.21/wtime-aot" toolchain/wtime/wtime-aot
         else
-            fetch "https://github.com/mewhhaha/wtime/releases/download/v0.18.4/wtime-aot-v0.18.4-x86_64-unknown-linux-gnu.tar.gz" \
-                ba500fc871c266666832b08ac325ab6297c5c53a407a7fda4908eeb366d796ad toolchain/wtime
+            fetch "https://github.com/mewhhaha/wtime/releases/download/v0.18.21/wtime-aot-v0.18.21-x86_64-unknown-linux-gnu.tar.gz" \
+                757a72cb681f0adce8c250e70b7261c846803252e5706c0df805ec17ee0b5c26 toolchain/wtime
         fi
     fi
     WTIME_AOT=toolchain/wtime/wtime-aot

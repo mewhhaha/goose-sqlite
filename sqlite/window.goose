@@ -315,6 +315,16 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
     return batch_buf[bbase..bbase + 4096];
 }
 
+fn seed_page(w: Window&, n: i64, page: const u8[:]) {
+    if page.len != 4096 || w.used_slots != 0 { return; }
+    zero_buffer(w.data,4096);
+    w.data[..4096].move_from(page);
+    w.tags[0] = n;
+    w.clock = 1;
+    w.age[0] = 1;
+    w.used_slots = 1;
+}
+
 fn pinned_page(w: Window&, n: i64) -> const u8[:] {
     if !sqlite::live_page(n) || n > w.pages { return ""; }
     if w.audit_active && w.numbers.len == 0 && !w.audit_disabled
@@ -855,9 +865,9 @@ fn read_floor_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader:
 }
 
 // Zero-allocation worker_kv point read on an already-pinned mx == 0 snapshot
-// when the shard catalog leaf is memoized in proof. Reads pages 1..4 in one
-// pread64 (covering page 1 catalog, page 3 table root, page 4 index root) and
-// walks non-root pages through scratch_page. Returns 1 on live hit, 0 on miss
+// when the shard catalog leaf is memoized in proof. Uses 4 KiB page reads so
+// base-page I/O granularity matches the Window contract, walking index and
+// table pages directly through scratch_page. Returns 1 on live hit, 0 on miss
 // or deleted row, or -2 to fall back to the full Window path (including
 // overflow records or any anomaly).
 fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&,
@@ -872,16 +882,13 @@ fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&
     if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
         || binary::u32be(head,52) != 0 || binary::u32be(head,64) != 0
         || !reader.equal_leaf(head[100..],proof.leaf[..]) { return -2; }
-    if !read_exact(r.db,3*4096,batch_buf[4096..8192]) { return -2; }
     // Descend worker_kv index starting at root page 4.
     var n: i64 = 4;
     var rowid: i64 = 0;
     var vals: sqlite::Value[4] = [sqlite::Value {}; 4];
     for depth in 32 {
-        let data = if n == 4 { batch_buf[4096..8192] } else { scratch_page[..] };
-        if n != 4 {
-            if !sqlite::live_page(n) || n > pages || !read_exact(r.db,(n-1)*4096,scratch_page[..]) { return -2; }
-        }
+        if !sqlite::live_page(n) || n > pages || !read_exact(r.db,(n-1)*4096,scratch_page[..]) { return -2; }
+        let data = scratch_page[..];
         if data[0] != 2 && data[0] != 10 { return -2; }
         let leaf = data[0] == 10;
         let count = node_count(data,leaf);
@@ -918,14 +925,11 @@ fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&
         if n <= roots { return -2; }
     }
     if rowid < 1 { return -2; }
-    if !read_exact(r.db,2*4096,batch_buf[8192..12288]) { return -2; }
     // Descend worker_kv table starting at root page 3.
     n = 3;
     for depth in 32 {
-        let data = if n == 3 { batch_buf[8192..12288] } else { scratch_page[..] };
-        if n != 3 {
-            if !sqlite::live_page(n) || n > pages || !read_exact(r.db,(n-1)*4096,scratch_page[..]) { return -2; }
-        }
+        if !sqlite::live_page(n) || n > pages || !read_exact(r.db,(n-1)*4096,scratch_page[..]) { return -2; }
+        let data = scratch_page[..];
         if data[0] != 5 && data[0] != 13 { return -2; }
         let leaf = data[0] == 13;
         let count = node_count(data,leaf);

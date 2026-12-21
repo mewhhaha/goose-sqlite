@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from dd_storage import SHARD, shard
-from dd_oracle import ROOT
+from dd_oracle import ROOT, STRACE
 
 
 def queries():
@@ -204,7 +204,7 @@ class TestStartup(unittest.TestCase):
                 self.advance(count)
             for mode in ("plain","unit"):
                 trace=self.root/"log"
-                cmd=self.invoke(mode,["strace","-qq","-yy","-e","trace=pread64,mmap,fcntl,pwrite64,mkdirat,fsync","-o",trace])
+                cmd=self.invoke(mode,[STRACE,"-qq","-yy","-e","trace=pread64,mmap,fcntl,pwrite64,mkdirat,fsync","-o",trace])
                 p=subprocess.run(cmd,cwd=self.root,capture_output=True,timeout=15,check=True)
                 self.assertEqual(int(p.stdout),self.writer.execute(READS[0]).fetchone()[0])
                 calls=trace.read_text().splitlines()
@@ -289,7 +289,7 @@ class TestStartup(unittest.TestCase):
 
     def test_metadata(self):
         log=self.root/"identity"
-        trace=["strace","-qq","-yy","-e","trace=fcntl,openat2,fstat,close","-o",log]
+        trace=[STRACE,"-qq","-yy","-e","trace=fcntl,openat2,fstat,close","-o",log]
         subprocess.run(self.invoke("unit"),cwd=self.root,capture_output=True,timeout=10,check=True)
         dry=subprocess.run(self.invoke("unit",trace),cwd=self.root,capture_output=True,timeout=10,check=True)
         self.assertEqual(dry.stdout,b"33\n")
@@ -332,7 +332,7 @@ class TestStartup(unittest.TestCase):
 
     def test_unlock(self):
         log=self.root/"calls"
-        trace=["strace","-qq","-yy","-e","trace=fcntl","-o",log]
+        trace=[STRACE,"-qq","-yy","-e","trace=fcntl","-o",log]
         # First establish the same available read mark on both executions.
         subprocess.run(self.invoke("unit"),cwd=self.root,capture_output=True,timeout=10,check=True)
         dry=subprocess.run(self.invoke("unit",trace),cwd=self.root,capture_output=True,timeout=10,check=True)

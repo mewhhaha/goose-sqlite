@@ -49,7 +49,7 @@ for opt in -O0 -O2; do
     tar -xzf "$dd" --strip-components=1 -C "$oracle" "dd-$rev/src"
     build_stock_consumer "$oracle" "$oracle/out" "$opt"
     if [[ -n ${DD_OVERFLOW_STOCK:-} ]]; then
-        toolchain/goose-to-wasm-v2026.6-11-linux-x64/bin/goosew main.goose --target wasm-direct \
+        toolchain/goose-to-wasm-v2026.6-13-linux-x64/bin/goosew main.goose --target wasm-direct \
             --wasm-memory64 --wasm-max-pages 65536 "$opt" -o "$oracle/out/reader.wasm"
         toolchain/wtime/wtime-aot "$oracle/out/reader.wasm" --backend x64 -o "$oracle/out/reader"
     fi

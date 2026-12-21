@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/reference.sh
-goosew=toolchain/goose-to-wasm-v2026.6-11-linux-x64/bin/goosew
+goosew=toolchain/goose-to-wasm-v2026.6-13-linux-x64/bin/goosew
 aot=toolchain/wtime/wtime-aot
 rev=ca6dff2f2a5a09cafd2ce8e27f53ab5fccdcbeae
 archive=abc1b96ae7ce0fb84e089784c224b0df8a245bd7c0c85ed899104c989a560f67

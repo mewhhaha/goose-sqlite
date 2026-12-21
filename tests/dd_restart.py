@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import live_dd  # pinned goose-linux handoff, from scripts/dd-restart.sh
 from dd_deploy import arguments, RESTORE
 from dd_provision import SETTINGS, DDL
-from dd_oracle import result
+from dd_oracle import STRACE, result
 from dd_sql import CMD
 from wal_append import raw
 
@@ -48,7 +48,7 @@ def first_start(oracle,root,case):
     if case=="interrupted":
         # The full stock service must recognize a real hot SQLite creation
         # journal before attempting any DD initialization or deployment.
-        cmd = ["strace","-qq","-o",root/"trace","-e","trace=pwrite64",
+        cmd = [STRACE,"-qq","-o",root/"trace","-e","trace=pwrite64",
                "-e","inject=pwrite64:signal=SIGKILL:when=7",*arguments(path,"init")]
         p = subprocess.run(cmd,cwd=data,capture_output=True,timeout=10)
         assert (p.returncode,p.stdout,p.stderr)==(-9,b"",b"")

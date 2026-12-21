@@ -13,7 +13,7 @@ import unittest
 from dd_cache import READ, payload
 from dd_write import apply, batch
 from contextlib import closing
-from dd_oracle import result
+from dd_oracle import STRACE, result
 from dd_sql import CMD
 from dd_storage import SHARD, run, shard
 
@@ -50,7 +50,7 @@ class TestWindow(unittest.TestCase):
 
     def trace(self,path,*command,stdin=b""):
         trace = self.root/"trace"
-        proc = subprocess.run(["strace","-qq","-yy","-e","trace=pread64,pwrite64,mmap","-o",trace,
+        proc = subprocess.run([STRACE,"-qq","-yy","-e","trace=pread64,pwrite64,mmap","-o",trace,
                                *CMD,*command],cwd=path.parent,input=stdin,env={},capture_output=True,timeout=20)
         self.assertEqual((proc.returncode,proc.stderr),(0,b""))
         lines = trace.read_text().splitlines()
@@ -251,7 +251,7 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(),(0,0,0))
         log = self.root/"revision.trace"
         def read(fault=None):
-            cmd = ["strace","-qq","-yy","-s","0","-o",log,"-e","trace=pread64,mmap,munmap"]
+            cmd = [STRACE,"-qq","-yy","-s","0","-o",log,"-e","trace=pread64,mmap,munmap"]
             if fault:
                 cmd.extend(["-e",f"inject=mmap:error=ENOMEM:when={fault}"])
             self.assertEqual(run(self.root,"init","x",trace=cmd).split()[-1],b"95")
@@ -424,7 +424,7 @@ class TestWindow(unittest.TestCase):
                 leaf = db.execute("SELECT pageno FROM dbstat WHERE name='worker_kv' AND pagetype='leaf' "
                                   "ORDER BY path DESC LIMIT 1").fetchone()[0]
                 self.assertGreater(leaf,base//4096)
-            with Observed.actor(self,"strace","-qq","-yy","-s","0","-o",trace,"-e","trace=pread64",
+            with Observed.actor(self,STRACE,"-qq","-yy","-s","0","-o",trace,"-e","trace=pread64",
                                 mode="disposable-checkpoint") as (step,_):
                 step("floor",4082)
                 for action in ("rollback","close","commit","stamp","evict","damage"):
@@ -842,7 +842,7 @@ class TestWindow(unittest.TestCase):
                 (root/file.name).write_bytes(file.read_bytes())
             (root/"cache.db-wal").write_bytes(log)
             args = ["-e","inject="+fault] if fault else []
-            proc = subprocess.run(["strace","-qq","-yy","-o","trace","-e","trace=pwrite64,fsync,ftruncate",
+            proc = subprocess.run([STRACE,"-qq","-yy","-o","trace","-e","trace=pwrite64,fsync,ftruncate",
                 *args,*CMD,"disposable-storage",*command],env={},cwd=root,capture_output=True,timeout=10)
             lines = (root/"trace").read_text()
             if fault:

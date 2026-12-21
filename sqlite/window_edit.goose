@@ -328,7 +328,14 @@ fn publish_window<S>(w: Window&, r: WalReader&, dir: const linux::Directory&,
 }
 
 fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Directory&,
-                              observer: S&, reader: R&) -> sqlite::Outcome {
+                              observer: S&, reader: R&,
+                              known_wal_size: i64 = -1, known_shm_size: i64 = -1) -> sqlite::Outcome {
+    return publish_window_buf(w,r,dir,observer,reader,w.region,known_wal_size,known_shm_size);
+}
+
+fn publish_window_buf<S,R>(w: Window&, r: WalReader&, dir: const linux::Directory&,
+                           observer: S&, reader: R&, region_buf: u8[>..]&,
+                           known_wal_size: i64 = -1, known_shm_size: i64 = -1) -> sqlite::Outcome {
     if !seal_space(w) || w.numbers.len >= w.budget { return sqlite::Outcome.Rejected; }
     let db,err = sqlite::parse_geometry(fetch(w,1),w.pages*4096,true);
     if err.len != 0 { return sqlite::Outcome.Rejected; }
@@ -346,7 +353,11 @@ fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Direc
     if !confirm_slot(r) || w.mx != binary::u32le(r.header[..],16) { return sqlite::Outcome.Busy; }
     var physical: i64 = -1;
     if w.mx == 0 {
-        if r.slot != 0 || !empty_extent(r) || !separate_files(r.db,r.shm) { return sqlite::Outcome.RecoveryRequired; }
+        let empty = if known_wal_size >= 0 && known_shm_size >= 0 {
+            known_shm_size >= SHM_SIZE && known_shm_size <= sqlite::LIVE_INDEX_LIMIT
+                && known_shm_size%4096 == 0 && known_wal_size == 0
+        } else { empty_extent(r) };
+        if r.slot != 0 || !empty || !separate_files(r.db,r.shm) { return sqlite::Outcome.RecoveryRequired; }
         var salts: u8[8] = [0;8];
         if !random_bytes(salts[..]) || salts[..] == r.header[32..40] { return sqlite::Outcome.Failed; }
         sqlite::generation_header(w.head[..],salts[..]);
@@ -354,7 +365,13 @@ fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Direc
         w.b = binary::u32be(w.head[..],28);
     } else {
         let prior = linux::load_acquire(r.region,96);
-        physical = append_extent(r,w.mx);
+        let end = 32+w.mx*sqlite::FRAME_SIZE;
+        if known_wal_size == end && known_shm_size >= sqlite::index_bytes(w.mx)
+            && known_shm_size <= sqlite::LIVE_INDEX_LIMIT && known_shm_size%4096 == 0 {
+            physical = known_wal_size;
+        } else {
+            physical = append_extent(r,w.mx);
+        }
         if prior < 0 || prior > w.mx || linux::load_acquire(r.region,128) < prior
             || physical < 0 { return sqlite::Outcome.RecoveryRequired; }
     }
@@ -371,8 +388,8 @@ fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Direc
         sqlite::put32(frame,20,sum.b);
     }
     let old_mx = w.mx;
-    let outcome = if old_mx == 0 { publish_generation_reader(r,dir,w.head[..],w.frames[..],observer,w.region,reader) }
-        else { publish_suffix_reader(r,old_mx,w.frames[..],w.region,observer,reader,physical) };
+    let outcome = if old_mx == 0 { publish_generation_reader(r,dir,w.head[..],w.frames[..],observer,region_buf,reader) }
+        else { publish_suffix_reader(r,old_mx,w.frames[..],region_buf,observer,reader,physical,known_shm_size) };
     if outcome == sqlite::Outcome.Committed {
         if r.slot >= 0 {
             // Reflect committed frames in w so caller can refresh connection WAL cache.
@@ -384,7 +401,7 @@ fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Direc
             finish_map(w);
         } else {
             w.mx = 0;
-            w.region.clear();
+            region_buf.clear();
             w.latest.clear();
         }
     }

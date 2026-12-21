@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import threading
 import unittest
 
-from dd_oracle import ROOT, route
+from dd_oracle import ROOT, STRACE, route
 from dd_sql import CMD
 
 if not __debug__:
@@ -249,7 +249,7 @@ class TestStorage(unittest.TestCase):
 
     def cut(self,data,spec,*keys):
         trace = self.root/"trace"
-        args = ["strace","-qq","-o",trace,"-e","trace=fsync,pwrite64,unlinkat","-e","inject="+spec]
+        args = [STRACE,"-qq","-o",trace,"-e","trace=fsync,pwrite64,unlinkat","-e","inject="+spec]
         rc = -9 if "SIGKILL" in spec else (4 if keys else 3)
         run(data,"init",*keys,rc=rc,trace=args)
         self.assertIn("SIGKILL" if rc==-9 else "INJECTED",trace.read_text())

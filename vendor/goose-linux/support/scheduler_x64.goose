@@ -75,41 +75,46 @@ fn gl_dispatch(a: X64Asm&, m: const wdec::Module&, functions: const i64[:], fail
     let packet = gl_export(m,"goose.packet_alloc","i","w");
     let parent = x64_new_label(a);
     let empty = x64_new_label(a);
-    x64_mov_rm(a,true,RAX,R15,968);
+    x64_mov_rm(a,true,RAX,R15,976);
     x64_test_rr(a,true,RAX,RAX);
     x64_jcc(a,CC_E,parent);
-    x64_mov_rm(a,false,RAX,R15,976);
-    x64_push(a,RAX);
     x64_mov_rm(a,false,RAX,R15,984);
+    x64_push(a,RAX);
+    x64_mov_rm(a,false,RAX,R15,988);
     x64_test_rr(a,true,RAX,RAX);
     x64_jcc(a,CC_E,empty);
     x64_push(a,RAX);
     x64_call(a,functions[packet]);
     x64_pop(a,RDI);
-    x64_mov_rm(a,false,RCX,R15,984);
+    x64_mov_rm(a,false,RCX,R15,988);
     host_range(a,RDI,RCX,fail);
     x64_mov_rr(a,true,RAX,RDI);
     x64_add_rr(a,true,RDI,R12);
-    x64_mov_rm(a,true,RSI,R15,968);
+    x64_mov_rm(a,true,RSI,R15,976);
     a.code.append([0xf3,0xa4]);
     x64_bind(a,empty);
     x64_push(a,RAX);
-    x64_mov_rm(a,false,RAX,R15,984);
+    x64_mov_rm(a,false,RAX,R15,988);
     x64_push(a,RAX);
     x64_call(a,functions[entry]);
     // Mark worker slot+24 exiting and notify parent gl_wait via state+4080.
     let no_state = x64_new_label(a);
-    x64_mov_rm(a,true,RDI,R15,960);
+    x64_mov_rm(a,true,RDI,R15,968);
     x64_test_rr(a,true,RDI,RDI);
     x64_jcc(a,CC_E,no_state);
-    x64_mov_rm(a,true,RCX,R15,992); // worker index (1..32) from ctx+32
+    x64_mov_rm(a,true,RCX,R15,992); // worker index (1..32) from ctx+24
     x64_sub_ri(a,true,RCX,1);
     x64_shift_imm(a,true,4,RCX,5);  // (index-1)*32
     x64_add_rr(a,true,RCX,RDI);
     x64_mov_mi32(a,true,RCX,24,1);  // slot+24 = 1 (exiting cleanly)
+    x64_mov_rr(a,true,RCX,RDI);
     x64_add_ri(a,true,RDI,4080);
-    // lock add dword [rdi], 1 -> f0 83 07 01
+    // lock add dword [rdi], 1 -> f0 83 07 01 (also acts as full memory barrier before reading waiters)
     a.code.append([0xf0,0x83,0x07,0x01]);
+    // Skip futex_wake syscall if no parent waiter is registered at base+4088.
+    x64_mov_rm(a,true,RAX,RCX,4088);
+    x64_test_rr(a,true,RAX,RAX);
+    x64_jcc(a,CC_E,no_state);
     // futex(rdi, FUTEX_WAKE=1, INT32_MAX, 0, 0, 0)
     x64_mov_ri32(a,RSI,1);
     x64_mov_ri32(a,RDX,2147483647);

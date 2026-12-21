@@ -9,7 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from dd_oracle import route
+from dd_oracle import STRACE, route
 from dd_sql import CMD
 from dd_storage import index, run, shard
 from dd_write import apply, batch
@@ -279,7 +279,7 @@ class TestGroupedKV(unittest.TestCase):
             wal.write_bytes(prefix)
             (folder/"control.db").write_bytes((self.root/"control.db").read_bytes())
             trace = folder/"calls"
-            flags = ["strace","-qq","-yy","-s","0","-o",trace,"-e","trace=fcntl,pwrite64,fsync"]
+            flags = [STRACE,"-qq","-yy","-s","0","-o",trace,"-e","trace=fcntl,pwrite64,fsync"]
             cmd = list(self.cmd)
             if fault:
                 flags.extend(["-e","inject="+fault])
@@ -384,7 +384,7 @@ class TestGroupedKV(unittest.TestCase):
             db.execute("UPDATE worker_kv SET version=70,value=x'0102' WHERE rowid=1")
         ops = [(ACCOUNTS[0],b"",1,3),(INVOICES[0],b"test",0,0)]
         trace = self.root/"wait"
-        with subprocess.Popen(["strace","-qq","-o",trace,"-e","trace=fcntl",*self.cmd],
+        with subprocess.Popen([STRACE,"-qq","-o",trace,"-e","trace=fcntl",*self.cmd],
                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                               cwd=self.path.parent,env={}) as proc:
             try:

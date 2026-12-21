@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 
-from dd_oracle import result
+from dd_oracle import STRACE, result
 from dd_sql import CMD
 from dd_storage import CACHE, run
 
@@ -486,7 +486,7 @@ class TestCache(unittest.TestCase):
             for path in (self.path,self.log,self.data/"control.db"):
                 (root/path.name).write_bytes(path.read_bytes())
             args = ["-e","inject="+fault] if fault else []
-            p = subprocess.run(["strace","-qq","-o",trace,"-e","trace=pwrite64,fsync",*args,
+            p = subprocess.run([STRACE,"-qq","-o",trace,"-e","trace=pwrite64,fsync",*args,
                 *CMD,"disposable-storage","cache","put","ns","new",payload(b"new")],
                 cwd=root,env={},capture_output=True,timeout=10)
             return root,p

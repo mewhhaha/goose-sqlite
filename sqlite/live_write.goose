@@ -195,7 +195,7 @@ fn publish_suffix<S>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..]&, obser
     return publish_suffix_reader(r,mx,frames,buf,observer,reader);
 }
 
-fn publish_suffix_reader<S,R>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..]&, observer: S&, reader: R&, known_physical: i64 = -1) -> sqlite::Outcome {
+fn publish_suffix_reader<S,R>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..]&, observer: S&, reader: R&, known_physical: i64 = -1, known_shm_size: i64 = -1) -> sqlite::Outcome {
     if linux::load_acquire(r.region,96) == mx {
         if !r.may_backfill || r.slot <= 0 || frames.len > sqlite::FIRST_REGION_FRAMES*sqlite::FRAME_SIZE {
             return sqlite::Outcome.Rejected;
@@ -207,7 +207,7 @@ fn publish_suffix_reader<S,R>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..
     if last > sqlite::LIVE_FRAMES { return sqlite::Outcome.Rejected; }
     let active = sqlite::index_bytes(mx);
     buf.resize(sqlite::index_bytes(last),0);
-    if !map_index(r,buf.len,true,observer) { return sqlite::Outcome.Failed; }
+    if !map_index(r,buf.len,true,observer,known_shm_size) { return sqlite::Outcome.Failed; }
     if (known_physical < 0 && !confirm_slot(r)) || !lookup_matches_reader(r,buf[..active],reader) {
         return sqlite::Outcome.RecoveryRequired;
     }
@@ -304,12 +304,15 @@ fn append_wal<S>(dir: const linux::Directory&, name: const u8[:], expected: i64,
 // new 4 KiB page before mapping it so a failed allocation is an I/O error.
 // A kill leaves a page-aligned, reusable extent. Keep every existing byte
 // and all kernel locks. Only this handle's own mapping is ever replaced.
-fn map_index<S>(r: WalReader&, size: i64, grow: bool, observer: S&) -> bool {
+fn map_index<S>(r: WalReader&, size: i64, grow: bool, observer: S&, known_size: i64 = -1) -> bool {
     if size < SHM_SIZE || size > sqlite::LIVE_INDEX_LIMIT || size%SHM_SIZE != 0 { return false; }
-    var info = linux::FileStat {};
-    if linux::stat(r.shm,info) != 0 || info.size < 0 || info.size > sqlite::LIVE_INDEX_LIMIT
-        || info.size%4096 != 0 || (!grow && info.size < size) { return false; }
-    var pos = info.size;
+    var pos: i64 = known_size;
+    if pos < 0 {
+        var info = linux::FileStat {};
+        if linux::stat(r.shm,info) != 0 { return false; }
+        pos = info.size;
+    }
+    if pos < 0 || pos > sqlite::LIVE_INDEX_LIMIT || pos%4096 != 0 || (!grow && pos < size) { return false; }
     while pos < size {
         let n,rc = linux::write_at(r.shm,pos+4095,"\0");
         if n != 1 || rc != 0 { return false; }

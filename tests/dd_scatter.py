@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from dd_grouped_kv import INVOICES, invoices, profiled_write, routed, shape
-from dd_oracle import ROOT, execute, parameters, result
+from dd_oracle import ROOT, STRACE, execute, parameters, result
 from dd_sql import CMD
 from dd_storage import run, shard
 from dd_write import batch, field, RESERVE, UPSERT, FLOOR
@@ -81,7 +81,7 @@ class TestScatter(unittest.TestCase):
                 with closing(sqlite3.connect(dest)) as pin:
                     pin.execute("BEGIN")
                     self.assertEqual(pin.execute(FLOOR).fetchone(),db.execute(FLOOR).fetchone())
-                    p = subprocess.run(["strace","-qq","-o",trace,"-e","trace=pwrite64,fsync",
+                    p = subprocess.run([STRACE,"-qq","-o",trace,"-e","trace=pwrite64,fsync",
                                         "-e","inject="+fault,*cmd[:-1],"raw-uncertain"],
                                        input=payload,cwd=tmp,capture_output=True,env={},timeout=15)
                     self.assertEqual((p.returncode,p.stdout,p.stderr),(7,b"",b""))

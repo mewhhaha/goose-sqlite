@@ -79,6 +79,37 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         else { x64_mov_ri32(a, RAX, 0x7fc00000); }
         x64_bind(a, done);
         host_return(a, 3, true);
+        // Shared out-of-line slow fallback for gl_vreg_fma: inputs XMM0=x, XMM1=y, XMM2=z; output XMM0.
+        // Preserves all volatile GPRs (except none — preserves all 10!) and XMM1..XMM15.
+        let fma_slow_lbl = if is_f64 { a.gl_fma64_slow_lbl } else { a.gl_fma32_slow_lbl };
+        if fma_slow_lbl >= 0 {
+            x64_bind(a, fma_slow_lbl);
+            let save_regs: u8[10] = [RAX, RBX, RCX, RDX, RDI, RSI, R8, R9, R10, R11];
+            for r in save_regs { x64_push(a, r); }
+            x64_sub_ri(a, true, RSP, 15 * 16);
+            for xi in 1..16 {
+                x64_movdqu_mr(a, RSP, ((xi - 1) * 16) as! i32, xi as! u8);
+            }
+            if is_f64 { x64_movq_gpr_xmm(a, RAX, 0); } else { x64_movd_gpr_xmm(a, RAX, 0); }
+            x64_push(a, RAX);
+            if is_f64 { x64_movq_gpr_xmm(a, RAX, 1); } else { x64_movd_gpr_xmm(a, RAX, 1); }
+            x64_push(a, RAX);
+            if is_f64 { x64_movq_gpr_xmm(a, RAX, 2); } else { x64_movd_gpr_xmm(a, RAX, 2); }
+            x64_push(a, RAX);
+            x64_call(a, slow);
+            x64_pop(a, RAX);
+            for xi in 1..16 {
+                x64_movdqu_rm(a, xi as! u8, RSP, ((xi - 1) * 16) as! i32);
+            }
+            x64_add_ri(a, true, RSP, 15 * 16);
+            if is_f64 { x64_movq_xmm_gpr(a, 0, RAX); } else { x64_movd_xmm_gpr(a, 0, RAX); }
+            var ri: i64 = 9;
+            while ri >= 0 {
+                x64_pop(a, save_regs[ri]);
+                ri -= 1;
+            }
+            x64_ret(a);
+        }
         x64_bind(a, slow);
         return;
     }
@@ -159,6 +190,75 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_mov_ri64(a, RAX, 0xfffffffffffffff3); // -13
         x64_bind(a, done);
         host_return(a, 5, true);
+        if !a.gl_shared_slow_emitted && a.gl_sload_slow_lbl >= 0 {
+            a.gl_shared_slow_emitted = true;
+            // Shared out-of-line slow helpers for gl_vreg_shared (keeps hot loops compact & straight-line).
+            // Inputs: RDX=token, RCX=offset, R11=value (for store). Output: RAX.
+            // Preserves all pinned regs (RBX, R8..R10, RSI, R12..R15, XMM4..XMM15).
+            for is_st in 0..2 {
+                x64_bind(a, if is_st == 0 { a.gl_sload_slow_lbl } else { a.gl_sstore_slow_lbl });
+                let s_ebadf = x64_new_label(a);
+                let s_einval = x64_new_label(a);
+                let s_eacces = x64_new_label(a);
+                let s_cache_done = x64_new_label(a);
+                x64_mov_rm(a, true, RDI, R15, 1016);
+                x64_test_rr(a, true, RDI, RDI);
+                x64_jcc(a, CC_E, s_ebadf);
+                x64_test_rr(a, true, RDX, RDX);
+                x64_jcc(a, CC_LE, s_ebadf);
+                x64_mov_rr(a, true, RAX, RDX);
+                x64_alu_ri(a, true, 4, RAX, 127);
+                x64_jcc(a, CC_E, s_ebadf);
+                x64_shift_imm(a, true, 4, RAX, 5);
+                x64_add_rr(a, true, RDI, RAX);
+                x64_mov_rm(a, true, RAX, RDI, 0);
+                x64_cmp_rr(a, true, RAX, RDX);
+                x64_jcc(a, CC_NE, s_ebadf);
+                x64_mov_rm(a, true, RDX, RDI, 8);
+                x64_test_rr(a, true, RDX, RDX);
+                x64_jcc(a, CC_E, s_ebadf);
+                // Refill 1-slot active-region cache in reg slot 0 ([reg+8]=tok, [reg+16]=base, [reg+24]=rlen, [reg+28]=wlen).
+                x64_mov_rm(a, true, RAX, R15, 1016); // reg base
+                x64_mov_mi32(a, true, RAX, 24, 0);
+                x64_mov_mr(a, true, RAX, 16, RDX);   // base
+                x64_mov_rm(a, true, RDX, RDI, 0);    // token
+                x64_mov_mr(a, true, RAX, 8, RDX);    // token
+                x64_mov_rm(a, false, RDX, RDI, 16);  // length
+                x64_mov_mr(a, false, RAX, 24, RDX);  // r_len
+                x64_cmp_mi8(a, true, RDI, 24, 0);
+                x64_jcc(a, CC_E, s_cache_done);
+                x64_mov_mr(a, false, RAX, 28, RDX);  // w_len
+                x64_bind(a, s_cache_done);
+                x64_mov_rm(a, true, RDX, RDI, 8);    // restore base in RDX
+                x64_test_ri(a, false, RCX, 3);
+                x64_jcc(a, CC_NE, s_einval);
+                x64_mov_rm(a, true, RAX, RDI, 16);
+                x64_cmp_rr(a, true, RCX, RAX);
+                x64_jcc(a, CC_AE, s_einval);
+                if is_st == 0 {
+                    x64_load_idx32(a, RAX, RDX, RCX);
+                    x64_ret(a);
+                } else {
+                    x64_mov_rr(a, false, RAX, R11);
+                    x64_cmp_rr(a, true, RAX, R11);
+                    x64_jcc(a, CC_NE, s_einval);
+                    x64_cmp_mi8(a, true, RDI, 24, 0);
+                    x64_jcc(a, CC_E, s_eacces);
+                    x64_store_idx32(a, RDX, RCX, R11);
+                    x64_xor_rr(a, false, RAX, RAX);
+                    x64_ret(a);
+                }
+                x64_bind(a, s_ebadf);
+                x64_mov_ri64(a, RAX, 0xfffffffffffffff7);
+                x64_ret(a);
+                x64_bind(a, s_einval);
+                x64_mov_ri64(a, RAX, 0xffffffffffffffea);
+                x64_ret(a);
+                x64_bind(a, s_eacces);
+                x64_mov_ri64(a, RAX, 0xfffffffffffffff3);
+                x64_ret(a);
+            }
+        }
         x64_bind(a, slow);
         return;
     }
@@ -191,14 +291,137 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         let copy_qword = x64_new_label(a);
         let copy_tail = x64_new_label(a);
         let copy_byte = x64_new_label(a);
+        let rcopy_slow_tok = x64_new_label(a);
+        let rcopy_checked_tok = x64_new_label(a);
+        let rcopy_push = x64_new_label(a);
+        let rcopy_push_r0 = x64_new_label(a);
+        let rcopy_push_r0_tok = x64_new_label(a);
 
+        // Ultra-fast zero-push path for small reads (write==0, 1<=size<=128, active cache hit).
+        x64_test_rr(a, true, R11, R11);
+        x64_jcc(a, CC_NE, rcopy_push);
+        x64_cmp_ri(a, true, RCX, 128);
+        x64_jcc(a, CC_A, rcopy_push);
+        x64_test_rr(a, true, RCX, RCX);
+        x64_jcc(a, CC_E, rcopy_push);
+        x64_mov_rm(a, true, R11, R15, 1016); // reg table
+        x64_test_rr(a, true, R11, R11);
+        x64_jcc(a, CC_E, rcopy_push_r0);
+        x64_alu_rm(a, true, 0x3B, RDX, R11, 8); // cmp token, [reg+8]
+        x64_jcc(a, CC_NE, rcopy_push_r0);
+        x64_mov_rm(a, false, RDX, R11, 24); // r_len (0 if cache empty); token no longer needed on hit
+        x64_sub_rr(a, true, RDX, RCX);
+        x64_jcc(a, CC_B, rcopy_push_r0_tok);
+        x64_cmp_rr(a, true, RDI, RDX);
+        x64_jcc(a, CC_A, rcopy_push_r0_tok);
+        // Guest buffer bounds check [RAX, RAX+RCX] <= R13 (overflow-proof).
+        x64_mov_rr(a, true, RDX, R13);
+        x64_sub_rr(a, true, RDX, RCX);
+        x64_jcc(a, CC_B, rcopy_push_r0_tok);
+        x64_cmp_rr(a, true, RAX, RDX);
+        x64_jcc(a, CC_A, rcopy_push_r0_tok);
+        // RAX = guest dst, RDI = shm src, RCX = size (1..128). Zero pushes!
+        x64_add_rr(a, true, RAX, R12);
+        x64_alu_rm(a, true, 0x03, RDI, R11, 16); // offset + [reg+16] (base)
+        let z_64 = x64_new_label(a);
+        let z_32 = x64_new_label(a);
+        let z_16 = x64_new_label(a);
+        let z_8 = x64_new_label(a);
+        let z_1 = x64_new_label(a);
+        let z_done = x64_new_label(a);
+        x64_cmp_ri(a, true, RCX, 64);
+        x64_jcc(a, CC_B, z_32);
+        x64_bind(a, z_64);
+        x64_movdqu_rm(a, 0, RDI, 0);
+        x64_movdqu_rm(a, 1, RDI, 16);
+        x64_movdqu_rm(a, 2, RDI, 32);
+        x64_movdqu_rm(a, 3, RDI, 48);
+        x64_movdqu_mr(a, RAX, 0, 0);
+        x64_movdqu_mr(a, RAX, 16, 1);
+        x64_movdqu_mr(a, RAX, 32, 2);
+        x64_movdqu_mr(a, RAX, 48, 3);
+        x64_add_ri(a, true, RDI, 64);
+        x64_add_ri(a, true, RAX, 64);
+        x64_sub_ri(a, true, RCX, 64);
+        x64_jcc(a, CC_E, z_done);
+        x64_cmp_ri(a, true, RCX, 64);
+        x64_jcc(a, CC_AE, z_64);
+        x64_bind(a, z_32);
+        x64_cmp_ri(a, true, RCX, 32);
+        x64_jcc(a, CC_B, z_16);
+        x64_movdqu_rm(a, 0, RDI, 0);
+        x64_movdqu_rm(a, 1, RDI, 16);
+        x64_movdqu_mr(a, RAX, 0, 0);
+        x64_movdqu_mr(a, RAX, 16, 1);
+        x64_add_ri(a, true, RDI, 32);
+        x64_add_ri(a, true, RAX, 32);
+        x64_sub_ri(a, true, RCX, 32);
+        x64_jcc(a, CC_E, z_done);
+        x64_bind(a, z_16);
+        x64_cmp_ri(a, true, RCX, 16);
+        x64_jcc(a, CC_B, z_8);
+        x64_movdqu_rm(a, 0, RDI, 0);
+        x64_movdqu_mr(a, RAX, 0, 0);
+        x64_add_ri(a, true, RDI, 16);
+        x64_add_ri(a, true, RAX, 16);
+        x64_sub_ri(a, true, RCX, 16);
+        x64_jcc(a, CC_E, z_done);
+        x64_bind(a, z_8);
+        x64_cmp_ri(a, true, RCX, 8);
+        x64_jcc(a, CC_B, z_1);
+        x64_mov_rm(a, true, RDX, RDI, 0);
+        x64_mov_mr(a, true, RAX, 0, RDX);
+        x64_add_ri(a, true, RDI, 8);
+        x64_add_ri(a, true, RAX, 8);
+        x64_sub_ri(a, true, RCX, 8);
+        x64_jcc(a, CC_E, z_done);
+        x64_bind(a, z_1);
+        x64_load_disp8_zx(a, RDX, RDI, 0);
+        x64_store_disp8(a, RAX, 0, RDX);
+        x64_add_ri(a, true, RDI, 1);
+        x64_add_ri(a, true, RAX, 1);
+        x64_sub_ri(a, true, RCX, 1);
+        x64_jcc(a, CC_NE, z_1);
+        x64_bind(a, z_done);
+        x64_xor_rr(a, false, RAX, RAX);
+        x64_ret(a);
+
+        x64_bind(a, rcopy_push_r0_tok);
+        x64_mov_rm(a, true, RDX, R11, 8);    // restore token from [reg+8]
+        x64_bind(a, rcopy_push_r0);
+        x64_xor_rr(a, false, R11, R11);
+        x64_bind(a, rcopy_push);
+        // Full path for >128B, write==1, cache miss, or error/trap.
         x64_push(a, RSI);
         x64_push(a, R8);
         x64_mov_rr(a, true, R8, RAX);        // R8 = ptr
 
+        // Fast 1-slot cache check in [reg+8..31].
         x64_mov_rm(a, true, RSI, R15, 1016); // reg table
         x64_test_rr(a, true, RSI, RSI);
         x64_jcc(a, CC_E, ret_ebadf);
+        x64_alu_rm(a, true, 0x3B, RDX, RSI, 8);
+        x64_jcc(a, CC_NE, rcopy_slow_tok);
+        x64_cmp_ri(a, true, R11, 1);         // write in {0, 1}
+        x64_jcc(a, CC_A, ret_einval);
+        x64_mov_rm(a, false, RAX, RSI, 24);  // r_len (0 if cache empty)
+        let rcopy_chk_rw = x64_new_label(a);
+        x64_test_rr(a, true, R11, R11);
+        x64_jcc(a, CC_E, rcopy_chk_rw);
+        x64_mov_rm(a, false, RAX, RSI, 28);  // w_len (0 if read-only or cache empty)
+        x64_bind(a, rcopy_chk_rw);
+        x64_test_rr(a, true, RAX, RAX);
+        x64_jcc(a, CC_E, rcopy_slow_tok);
+        x64_cmp_ri(a, true, RCX, 65536);
+        x64_jcc(a, CC_A, ret_einval);
+        x64_sub_rr(a, true, RAX, RCX);       // len - size
+        x64_jcc(a, CC_B, ret_einval);
+        x64_cmp_rr(a, true, RDI, RAX);
+        x64_jcc(a, CC_A, ret_einval);
+        x64_mov_rm(a, true, RDX, RSI, 16);   // base
+        x64_jmp(a, do_read);
+
+        x64_bind(a, rcopy_slow_tok);
         x64_test_rr(a, true, RDX, RDX);      // token > 0
         x64_jcc(a, CC_LE, ret_ebadf);
         x64_mov_rr(a, true, RAX, RDX);
@@ -212,6 +435,20 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_mov_rm(a, true, RDX, RSI, 8);    // base (token no longer needed)
         x64_test_rr(a, true, RDX, RDX);
         x64_jcc(a, CC_E, ret_ebadf);
+
+        // Populate 1-slot cache at [reg+8..31]: RAX=token, RDX=base, [RSI+16]=length, [RSI+24]=writable.
+        x64_mov_rm(a, true, RAX, R15, 1016); // reg base
+        x64_mov_mi32(a, true, RAX, 24, 0);
+        x64_mov_mr(a, true, RAX, 16, RDX);   // base
+        x64_mov_rm(a, true, RDX, RSI, 0);    // token
+        x64_mov_mr(a, true, RAX, 8, RDX);    // token
+        x64_mov_rm(a, false, RDX, RSI, 16);  // length (<= 1 GiB)
+        x64_mov_mr(a, false, RAX, 24, RDX);  // r_len
+        x64_cmp_mi8(a, true, RSI, 24, 0);
+        x64_jcc(a, CC_E, rcopy_checked_tok);
+        x64_mov_mr(a, false, RAX, 28, RDX);  // w_len
+        x64_bind(a, rcopy_checked_tok);
+        x64_mov_rm(a, true, RDX, RSI, 8);    // restore base in RDX
 
         // Validate size (unsigned <= 65536), offset (unsigned <= length - size), write, writable.
         x64_cmp_ri(a, true, RCX, 65536);     // rejects size < 0 and size > 65536
@@ -914,29 +1151,21 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
     }
 }
 
-// Local copy of x64_vreg's float popper so support/fast_x64.goose builds cleanly
-// against both wtime v0.18.4 and the older pinned native_build.py wtime revision.
-fn gl_vs_pop_float(a: X64Asm&, vs: X64VState&, offsets: const i32[:], x: u8, wide: bool) {
-    let v = vs_pop_raw(a, vs, offsets);
-    let r, owned = vs_vval_to_readonly(a, vs, offsets, v, wide);
-    if wide { x64_movq_xmm_gpr(a, x, r); }
-    else { x64_movd_xmm_gpr(a, x, r); }
-    if owned { vs_free_reg(vs, r); }
-}
-
-// Inline CPUID-gated FMA3 directly inside x64_vreg for env::gs_mul_add / gs_mul_addf.
+// Inline CPUID-gated FMA3 directly inside x64_vreg for env::gs_mul_add / gs_mul_addf,
+// keeping operands and results natively in XMM (VK_F64/VK_F32) with zero GPR roundtrips.
 // Preserves exact IEEE-754 canonical quiet NaN and portable fallback when FMA3 is absent.
 fn gl_vreg_fma(
     a: X64Asm&,
     vs: X64VState&,
     m: const wdec::Module&,
+    ip: i64,
+    ins_end: i64,
     offsets: const i32[:],
     func_lbls: const i64[:],
     fidx: u32,
-) -> bool {
-    if vs.xmm_live_mask != 0 || vs.xmm_pinned_mask != 0 { return false; }
+) -> bool, i64 {
     let idx = fidx as i64;
-    if idx != a.gl_fma64_idx && idx != a.gl_fma32_idx { return false; }
+    if idx != a.gl_fma64_idx && idx != a.gl_fma32_idx { return false, ip; }
     // Verify the current module actually imports env::gs_mul_add[f] at fidx
     // so support modules (runner.wasm / numbers.wasm) compiled into the same
     // X64Asm are never matched by guest import indices.
@@ -951,135 +1180,130 @@ fn gl_vreg_fma(
             imp_fn += 1;
         }
     }
-    if !matched_fma { return false; }
+    if !matched_fma { return false, ip; }
     let is_f64 = idx == a.gl_fma64_idx;
-    // Pop z, y, x directly into XMM2, XMM1, XMM0 using the float popper.
-    gl_vs_pop_float(a, vs, offsets, 2, is_f64);
-    gl_vs_pop_float(a, vs, offsets, 1, is_f64);
-    gl_vs_pop_float(a, vs, offsets, 0, is_f64);
 
-    let dst = vs_alloc_reg(a, vs, offsets, 0);
+    let vz = vs_pop_float_raw(a, vs, offsets, is_f64);
+    let vy = vs_pop_float_raw(a, vs, offsets, is_f64);
+    let vx = vs_pop_float_raw(a, vs, offsets, is_f64);
+
+    // Fuse `c = mul_add(a, b, c)` directly into the pinned float local register
+    // when the next instruction is local.set/local.tee to the same local, removing
+    // both SSE<->VEX movaps roundtrips from the loop-carried FMA dependency chain.
+    var in_place = false;
+    var in_place_tee = false;
+    var in_place_local: u32 = 0;
+    if vz.kind == VK_LOCAL && (vz.local_idx as i64) < vs.flocal_reg.len
+        && vs.flocal_reg[vz.local_idx] >= 0 && ip + 1 < ins_end
+        && (m.insns[ip + 1].opcode == 0x21 || m.insns[ip + 1].opcode == 0x22)
+        && m.insns[ip + 1].a == vz.local_idx
+        && !vs_local_below(vs, vz.local_idx, vs.stack.len) {
+        in_place = true;
+        in_place_tee = m.insns[ip + 1].opcode == 0x22;
+        in_place_local = vz.local_idx;
+    }
+
+    let avoid_xy: u32 = (if vx.kind == VK_F32 || vx.kind == VK_F64 { vs_reg_bit(vx.reg) } else { 0 })
+        | (if vy.kind == VK_F32 || vy.kind == VK_F64 { vs_reg_bit(vy.reg) } else { 0 });
+    let dst_x = if in_place { vs.flocal_reg[in_place_local] as! u8 }
+        else { vs_fval_to_xmm_rw(a, vs, offsets, vz, is_f64, avoid_xy) };
+    let avoid_x: u32 = vs_reg_bit(dst_x) | (if vy.kind == VK_F32 || vy.kind == VK_F64 { vs_reg_bit(vy.reg) } else { 0 });
+    let rx, rx_own = vs_fval_to_xmm_ro(a, vs, offsets, vx, is_f64, avoid_x);
+    let ry, ry_own = vs_fval_to_xmm_ro(a, vs, offsets, vy, is_f64, vs_reg_bit(dst_x) | vs_reg_bit(rx));
+
+    let tmp = vs_alloc_reg(a, vs, offsets, 0);
     let slow = x64_new_label(a);
     let nan_lbl = x64_new_label(a);
     let done = x64_new_label(a);
 
-    x64_mov_rm(a, false, dst, R15, 1008);
-    x64_test_ri(a, false, dst, 1);
+    x64_mov_rm(a, false, tmp, R15, 1008);
+    x64_test_ri(a, false, tmp, 1);
     x64_jcc(a, CC_E, slow);
-    x64_vex_rrr(a, 2, 1, is_f64, 0xa9, 0, 1, 2); // vfmadd213s[d|s] xmm0, xmm1, xmm2
-    if is_f64 { x64_ucomisd(a, 0, 0); } else { x64_ucomiss(a, 0, 0); }
+    // vfmadd231s[d|s] dst_x, rx, ry  =>  dst_x = rx * ry + dst_x
+    x64_vex_rrr(a, 2, 1, is_f64, 0xb9, dst_x, rx, ry);
+    if is_f64 { x64_ucomisd(a, dst_x, dst_x); } else { x64_ucomiss(a, dst_x, dst_x); }
     x64_jcc(a, 0x0a, nan_lbl); // jp (NaN)
-    if is_f64 { x64_movq_gpr_xmm(a, dst, 0); } else { x64_movd_gpr_xmm(a, dst, 0); }
     x64_jmp(a, done);
 
     x64_bind(a, nan_lbl);
-    if is_f64 { x64_mov_ri64(a, dst, 0x7ff8000000000000); }
-    else { x64_mov_ri32(a, dst, 0x7fc00000); }
+    if is_f64 {
+        x64_movsd_rip(a, dst_x, x64_add_u64_rodata(a, 0x7ff8000000000000));
+    } else {
+        x64_movss_rip(a, dst_x, x64_add_u32_rodata(a, 0x7fc00000));
+    }
     x64_jmp(a, done);
 
-    // Cold fallback when host CPU lacks FMA3/OSXSAVE: preserve all volatile GPRs
-    // and any active write-back vcache XMM registers across the portable stub call.
+    // Cold fallback when host CPU lacks FMA3/OSXSAVE: pack (rx, ry, dst_x) into (XMM0, XMM1, XMM2)
+    // and call the shared out-of-line slow helper (keeps hot loops tiny & straight-line!).
+    let fma_slow_lbl = if is_f64 { a.gl_fma64_slow_lbl } else { a.gl_fma32_slow_lbl };
     x64_bind(a, slow);
-    let save_regs: u8[10] = [RAX, RBX, RCX, RDX, RDI, RSI, R8, R9, R10, R11];
-    for r in save_regs {
-        if r != dst { x64_push(a, r); }
-    }
-    var saved_vc: i32 = 0;
-    for vi in 0..vs.vcache_count {
-        if vs.vcache_locals[vi] >= 0 { saved_vc += 1; }
-    }
-    if saved_vc > 0 {
-        x64_sub_ri(a, true, RSP, saved_vc * 16);
-        var voff: i32 = 0;
-        for vi in 0..vs.vcache_count {
-            if vs.vcache_locals[vi] >= 0 {
-                x64_movdqu_mr(a, RSP, voff, vs.vcache_regs[vi] as! u8);
-                voff += 16;
+    if fma_slow_lbl >= 0 {
+        x64_sub_ri(a, true, RSP, 48);
+        x64_movdqu_mr(a, RSP, 0, 0);
+        x64_movdqu_mr(a, RSP, 16, 1);
+        x64_movdqu_mr(a, RSP, 32, 2);
+        // Move rx->XMM0, ry->XMM1, dst_x->XMM2 safely via stack temps (zero aliasing risk).
+        x64_sub_ri(a, true, RSP, 48);
+        x64_movdqu_mr(a, RSP, 0, rx);
+        x64_movdqu_mr(a, RSP, 16, ry);
+        x64_movdqu_mr(a, RSP, 32, dst_x);
+        x64_movdqu_rm(a, 0, RSP, 0);
+        x64_movdqu_rm(a, 1, RSP, 16);
+        x64_movdqu_rm(a, 2, RSP, 32);
+        x64_add_ri(a, true, RSP, 48);
+        x64_call(a, fma_slow_lbl);
+        if dst_x != 0 { x64_sse_op(a, 0, 0x28, dst_x, 0); }
+        if dst_x != 0 { x64_movdqu_rm(a, 0, RSP, 0); }
+        if dst_x != 1 { x64_movdqu_rm(a, 1, RSP, 16); }
+        if dst_x != 2 { x64_movdqu_rm(a, 2, RSP, 32); }
+        x64_add_ri(a, true, RSP, 48);
+    } else {
+        let save_regs: u8[10] = [RAX, RBX, RCX, RDX, RDI, RSI, R8, R9, R10, R11];
+        for r in save_regs { x64_push(a, r); }
+        x64_sub_ri(a, true, RSP, 16 * 16);
+        for xi in 0..16 {
+            x64_movdqu_mr(a, RSP, (xi * 16) as! i32, xi as! u8);
+        }
+        if is_f64 { x64_movq_gpr_xmm(a, RAX, rx); } else { x64_movd_gpr_xmm(a, RAX, rx); }
+        x64_push(a, RAX);
+        if is_f64 { x64_movq_gpr_xmm(a, RAX, ry); } else { x64_movd_gpr_xmm(a, RAX, ry); }
+        x64_push(a, RAX);
+        if is_f64 { x64_movq_gpr_xmm(a, RAX, dst_x); } else { x64_movd_gpr_xmm(a, RAX, dst_x); }
+        x64_push(a, RAX);
+        x64_call(a, func_lbls[fidx]);
+        x64_pop(a, RAX);
+        for xi in 0..16 {
+            if (xi as! u8) != dst_x {
+                x64_movdqu_rm(a, xi as! u8, RSP, (xi * 16) as! i32);
             }
         }
-    }
-    if is_f64 { x64_movq_gpr_xmm(a, RAX, 0); } else { x64_movd_gpr_xmm(a, RAX, 0); }
-    x64_push(a, RAX);
-    if is_f64 { x64_movq_gpr_xmm(a, RAX, 1); } else { x64_movd_gpr_xmm(a, RAX, 1); }
-    x64_push(a, RAX);
-    if is_f64 { x64_movq_gpr_xmm(a, RAX, 2); } else { x64_movd_gpr_xmm(a, RAX, 2); }
-    x64_push(a, RAX);
-    x64_call(a, func_lbls[fidx]);
-    x64_pop(a, dst);
-    if saved_vc > 0 {
-        var voff: i32 = 0;
-        for vi in 0..vs.vcache_count {
-            if vs.vcache_locals[vi] >= 0 {
-                x64_movdqu_rm(a, vs.vcache_regs[vi] as! u8, RSP, voff);
-                voff += 16;
-            }
+        x64_add_ri(a, true, RSP, 16 * 16);
+        if is_f64 { x64_movq_xmm_gpr(a, dst_x, RAX); } else { x64_movd_xmm_gpr(a, dst_x, RAX); }
+        var ri: i64 = 9;
+        while ri >= 0 {
+            x64_pop(a, save_regs[ri]);
+            ri -= 1;
         }
-        x64_add_ri(a, true, RSP, saved_vc * 16);
-    }
-    var ri: i64 = 9;
-    while ri >= 0 {
-        let r = save_regs[ri];
-        if r != dst { x64_pop(a, r); }
-        ri -= 1;
     }
 
     x64_bind(a, done);
-    vs.stack.push(VVal { kind: VK_REG, reg: dst, is64: is_f64, .. });
-    return true;
-}
-
-// Keep scalar float comparisons (f32/f64 eq/ne/lt/gt/le/ge) on the virtual stack,
-// avoiding legacy stack-flush + partial-store STLF stalls on f64.const literals.
-fn gl_vreg_fcmp(
-    a: X64Asm&,
-    vs: X64VState&,
-    m: const wdec::Module&,
-    ip: i64,
-    ins_end: i64,
-    offsets: const i32[:],
-) -> bool {
-    let op = m.insns[ip].opcode;
-    if vs.xmm_live_mask != 0 { return false; }
-    if !((op >= 0x5B && op <= 0x66)) { return false; }
-    let wide = op >= 0x61;
-    let k = if wide { op - 0x61 } else { op - 0x5B }; // 0=eq,1=ne,2=lt,3=gt,4=le,5=ge
-    // Let x64_vreg's built-in ordered fcmp + scalar select fusion handle select pairs.
-    if k >= 2 && ip + 1 < ins_end && m.insns[ip + 1].opcode == 0x1B && m.insns[ip + 1].aux != 1 {
-        return false;
+    vs_free_reg(vs, tmp);
+    if rx_own { vs_free_xmm(vs, rx); }
+    if ry_own { vs_free_xmm(vs, ry); }
+    if in_place {
+        if in_place_tee {
+            vs.stack.push(VVal { kind: VK_LOCAL, local_idx: in_place_local, is64: is_f64, .. });
+        }
+        return true, ip + 2;
     }
-    let swap = k == 2 || k == 4; // lt / le swap operands so unordered -> false under A / AE
-    gl_vs_pop_float(a, vs, offsets, if swap { 0 } else { 1 }, wide);
-    gl_vs_pop_float(a, vs, offsets, if swap { 1 } else { 0 }, wide);
-    let dst = vs_alloc_reg(a, vs, offsets, 0);
-    if k == 0 {
-        // eq: ZF=1 && PF=0
-        let done = x64_new_label(a);
-        x64_xor_rr(a, false, dst, dst);
-        if wide { x64_ucomisd(a, 0, 1); } else { x64_ucomiss(a, 0, 1); }
-        x64_jcc(a, 0x0a, done); // jp -> NaN stays 0
-        x64_setcc(a, CC_E, dst);
-        x64_bind(a, done);
-    } else if k == 1 {
-        // ne: ZF=0 || PF=1
-        let done = x64_new_label(a);
-        x64_mov_ri32(a, dst, 1);
-        if wide { x64_ucomisd(a, 0, 1); } else { x64_ucomiss(a, 0, 1); }
-        x64_jcc(a, 0x0a, done); // jp -> NaN stays 1
-        x64_setcc(a, CC_NE, dst);
-        x64_bind(a, done);
-    } else {
-        // ordered: lt/gt -> CC_A (CF=0 && ZF=0), le/ge -> CC_AE (CF=0)
-        if wide { x64_ucomisd(a, 0, 1); } else { x64_ucomiss(a, 0, 1); }
-        x64_setcc(a, if k == 2 || k == 3 { CC_A } else { CC_AE }, dst);
-        x64_movzx_r8(a, dst, dst);
-    }
-    vs.stack.push(VVal { kind: VK_REG, reg: dst, is64: false, .. });
-    return true;
+    vs.stack.push(VVal { kind: if is_f64 { VK_F64 } else { VK_F32 }, reg: dst_x, is64: is_f64, .. });
+    return true, ip + 1;
 }
 
 // Inline env::gl_shared for constant op 2 (load_acquire), 3 (store_release), 4 (barrier).
-// Uses only scratch GPRs (RAX, RCX, RDX, RDI, R11), preserving all pinned locals and XMM regs
-// and enforcing the exact same token, generation, alignment, bounds, and writable checks.
+// Uses the single-slot [R15+920/952/1000] active-region cache (maintained on map/unmap
+// and repopulated on cold miss) for a 6-instruction hot path while enforcing the exact
+// same token, generation, alignment, bounds, and writable checks.
 fn gl_vreg_shared(
     a: X64Asm&,
     vs: X64VState&,
@@ -1141,7 +1365,6 @@ fn gl_vreg_shared(
             done_m[i] = true;
         }
     }
-    // Resolve parallel register-to-register moves using RAX as cycle breaker.
     for _ in 0..6 {
         var all_done = true;
         for i in 0..n_args { if !done_m[i] { all_done = false; } }
@@ -1171,7 +1394,6 @@ fn gl_vreg_shared(
             }
         }
     }
-    // Load non-VK_REG (VK_IMM / VK_LOCAL) arguments directly into dsts[i].
     for i in 0..n_args {
         if args[i].kind == VK_IMM {
             if args[i].imm == 0 { x64_xor_rr(a, false, dsts[i], dsts[i]); }
@@ -1180,61 +1402,45 @@ fn gl_vreg_shared(
         } else if args[i].kind == VK_LOCAL {
             let lr = vs.local_reg[args[i].local_idx];
             if lr >= 0 { x64_mov_rr(a, true, dsts[i], lr as! u8); }
-            else { x64_mov_rm(a, true, dsts[i], RBP, vs_local_disp(offsets, args[i].local_idx)); }
+            else { x64_mov_rm(a, true, dsts[i], RBP, vs_ldisp(vs, offsets, args[i].local_idx)); }
         }
     }
     vs.live_mask = 0;
 
-    let ret_ebadf = x64_new_label(a);
-    let ret_einval = x64_new_label(a);
-    let ret_eacces = if op_imm == 3 { x64_new_label(a) } else { -1 };
+    // Fast-path straight-line fallthrough; only call out-of-line slow stub on cache miss/error.
+    // RDI is free here (inputs are RDX=token, RCX=offset, R11=value).
+    let slow = x64_new_label(a);
     let done = x64_new_label(a);
 
-    x64_mov_rm(a, true, RDI, R15, 1016); // reg table
+    x64_mov_rm(a, true, RDI, R15, 1016);
     x64_test_rr(a, true, RDI, RDI);
-    x64_jcc(a, CC_E, ret_ebadf);
-    x64_test_rr(a, true, RDX, RDX);      // token > 0
-    x64_jcc(a, CC_LE, ret_ebadf);
-    x64_mov_rr(a, true, RAX, RDX);
-    x64_alu_ri(a, true, 4, RAX, 127);    // idx = token & 127 (sets ZF)
-    x64_jcc(a, CC_E, ret_ebadf);
-    x64_shift_imm(a, true, 4, RAX, 5);   // idx * 32
-    x64_add_rr(a, true, RDI, RAX);       // p = reg + idx*32
-    x64_mov_rm(a, true, RAX, RDI, 0);    // stored token
-    x64_cmp_rr(a, true, RAX, RDX);
-    x64_jcc(a, CC_NE, ret_ebadf);
-    x64_mov_rm(a, true, RDX, RDI, 8);    // base (token no longer needed)
-    x64_test_rr(a, true, RDX, RDX);
-    x64_jcc(a, CC_E, ret_ebadf);
-    x64_test_ri(a, false, RCX, 3);       // (offset & 3) == 0
-    x64_jcc(a, CC_NE, ret_einval);
-    x64_mov_rm(a, true, RAX, RDI, 16);   // length (> 0, multiple of 4096)
-    x64_cmp_rr(a, true, RCX, RAX);       // rejects offset < 0 and offset >= length
-    x64_jcc(a, CC_AE, ret_einval);
-
+    x64_jcc(a, CC_E, slow);
+    x64_alu_rm(a, true, 0x3B, RDX, RDI, 8);
+    x64_jcc(a, CC_NE, slow);
+    x64_test_ri(a, false, RCX, 3);
+    x64_jcc(a, CC_NE, slow);
+    x64_mov_rm(a, false, RAX, RDI, if op_imm == 2 { 24 } else { 28 });
+    x64_cmp_rr(a, true, RCX, RAX);
+    x64_jcc(a, CC_AE, slow);
     if op_imm == 2 {
+        x64_mov_rm(a, true, RDX, RDI, 16);
         x64_load_idx32(a, RAX, RDX, RCX);
         x64_jmp(a, done);
+        x64_bind(a, slow);
+        x64_call(a, a.gl_sload_slow_lbl);
     } else {
-        x64_mov_rr(a, false, RAX, R11);  // zero-extend low 32 bits
-        x64_cmp_rr(a, true, RAX, R11);   // value >> 32 must be 0
-        x64_jcc(a, CC_NE, ret_einval);
-        x64_cmp_mi8(a, true, RDI, 24, 0);   // writable
-        x64_jcc(a, CC_E, ret_eacces);
+        let need_u32_chk = !(v_val.kind == VK_IMM && v_val.imm <= 0xffffffff);
+        if need_u32_chk {
+            x64_mov_rr(a, false, RAX, R11);
+            x64_cmp_rr(a, true, RAX, R11);
+            x64_jcc(a, CC_NE, slow);
+        }
+        x64_mov_rm(a, true, RDX, RDI, 16);
         x64_store_idx32(a, RDX, RCX, R11);
         x64_xor_rr(a, false, RAX, RAX);
         x64_jmp(a, done);
-    }
-
-    x64_bind(a, ret_ebadf);
-    x64_mov_ri64(a, RAX, 0xfffffffffffffff7); // -9
-    x64_jmp(a, done);
-    x64_bind(a, ret_einval);
-    x64_mov_ri64(a, RAX, 0xffffffffffffffea); // -22
-    if op_imm == 3 {
-        x64_jmp(a, done);
-        x64_bind(a, ret_eacces);
-        x64_mov_ri64(a, RAX, 0xfffffffffffffff3); // -13
+        x64_bind(a, slow);
+        x64_call(a, a.gl_sstore_slow_lbl);
     }
     x64_bind(a, done);
     vs.live_mask = vs_reg_bit(RAX);
@@ -1242,7 +1448,7 @@ fn gl_vreg_shared(
     return true;
 }
 
-// Fast register-ABI call to env::gl_region_copy inside x64_vreg.
+// Fast register-ABI call (and inline small <=128B copy) for env::gl_region_copy inside x64_vreg.
 // Avoids spilling pinned locals (R8, R9, R10, RSI) and Wasm stack pushes/pops.
 fn gl_vreg_region_copy(
     a: X64Asm&,
@@ -1291,7 +1497,6 @@ fn gl_vreg_region_copy(
             done_m[i] = true;
         }
     }
-    // Resolve any parallel move / permutation cycle over {RAX, RCX, RDX, RDI, R11} using xchg.
     for _ in 0..10 {
         var all_done = true;
         for i in 0..5 { if !done_m[i] { all_done = false; } }
@@ -1316,7 +1521,6 @@ fn gl_vreg_region_copy(
                 if done_m[i] { continue; }
                 let ra = src_r[i] as! u8;
                 let rb = dsts[i];
-                // xchg r64, r64 swaps ra and rb in place with zero temp registers.
                 x64_rex(a, true, ra, 0, rb);
                 a.code.push(0x87);
                 x64_modrm_reg(a, ra, rb);
@@ -1341,11 +1545,229 @@ fn gl_vreg_region_copy(
         } else if args[i].kind == VK_LOCAL {
             let lr = vs.local_reg[args[i].local_idx];
             if lr >= 0 { x64_mov_rr(a, true, dsts[i], lr as! u8); }
-            else { x64_mov_rm(a, true, dsts[i], RBP, vs_local_disp(offsets, args[i].local_idx)); }
+            else { x64_mov_rm(a, true, dsts[i], RBP, vs_ldisp(vs, offsets, args[i].local_idx)); }
         }
     }
     vs.live_mask = 0;
+
+    // Inline constant small copy (1..128 bytes) directly via active-region cache + SSE2 XMM0..XMM3
+    // with zero call/ret, push/pop, or vzeroupper overhead; any miss/error/trap falls back to gl_rcopy_lbl.
+    if v_size.kind == VK_IMM && v_size.imm >= 1 && v_size.imm <= 128
+        && v_write.kind == VK_IMM && (v_write.imm == 0 || v_write.imm == 1) {
+        let sz = v_size.imm as i32;
+        let is_wr = v_write.imm == 1;
+        let slow = x64_new_label(a);
+        let done = x64_new_label(a);
+        // RAX=ptr, RCX=size (const sz), RDX=token, RDI=offset, R11=write (const is_wr).
+        // Use RCX for reg table base on fast path; restore RCX=sz and R11=is_wr on slow fallback.
+        x64_mov_rm(a, true, RCX, R15, 1016);
+        x64_test_rr(a, true, RCX, RCX);
+        x64_jcc(a, CC_E, slow);
+        x64_alu_rm(a, true, 0x3B, RDX, RCX, 8);
+        x64_jcc(a, CC_NE, slow);
+        x64_mov_rm(a, false, R11, RCX, if is_wr { 28 } else { 24 });
+        x64_sub_ri(a, true, R11, sz);
+        x64_jcc(a, CC_B, slow);
+        x64_cmp_rr(a, true, RDI, R11);
+        x64_jcc(a, CC_A, slow);
+        // Overflow-proof guest buffer check: [RAX, RAX+sz] <= R13
+        x64_mov_rr(a, true, R11, R13);
+        x64_sub_ri(a, true, R11, sz);
+        x64_jcc(a, CC_B, slow);
+        x64_cmp_rr(a, true, RAX, R11);
+        x64_jcc(a, CC_A, slow);
+
+        // Compute addresses in scratch regs: RAX=guest_addr, RDI=shm_addr.
+        x64_add_rr(a, true, RAX, R12);
+        x64_alu_rm(a, true, 0x03, RDI, RCX, 16);
+        let src_reg = if is_wr { RAX } else { RDI };
+        let dst_reg = if is_wr { RDI } else { RAX };
+        var off: i32 = 0;
+        while off + 64 <= sz {
+            x64_movdqu_rm(a, 0, src_reg, off);
+            x64_movdqu_rm(a, 1, src_reg, off + 16);
+            x64_movdqu_rm(a, 2, src_reg, off + 32);
+            x64_movdqu_rm(a, 3, src_reg, off + 48);
+            x64_movdqu_mr(a, dst_reg, off, 0);
+            x64_movdqu_mr(a, dst_reg, off + 16, 1);
+            x64_movdqu_mr(a, dst_reg, off + 32, 2);
+            x64_movdqu_mr(a, dst_reg, off + 48, 3);
+            off += 64;
+        }
+        while off + 16 <= sz {
+            x64_movdqu_rm(a, 0, src_reg, off);
+            x64_movdqu_mr(a, dst_reg, off, 0);
+            off += 16;
+        }
+        if off + 8 <= sz {
+            x64_mov_rm(a, true, RCX, src_reg, off);
+            x64_mov_mr(a, true, dst_reg, off, RCX);
+            off += 8;
+        }
+        if off + 4 <= sz {
+            x64_mov_rm(a, false, RCX, src_reg, off);
+            x64_mov_mr(a, false, dst_reg, off, RCX);
+            off += 4;
+        }
+        while off < sz {
+            x64_load_disp8_zx(a, RCX, src_reg, off);
+            x64_store_disp8(a, dst_reg, off, RCX);
+            off += 1;
+        }
+        x64_xor_rr(a, false, RAX, RAX);
+        x64_jmp(a, done);
+
+        x64_bind(a, slow);
+        // Restore RCX=sz and R11=write (were used as scratch) before calling gl_rcopy_lbl.
+        x64_mov_ri32(a, RCX, sz as! u32);
+        if is_wr { x64_mov_ri32(a, R11, 1); } else { x64_xor_rr(a, false, R11, R11); }
+        x64_call(a, a.gl_rcopy_lbl);
+        x64_bind(a, done);
+        vs.live_mask = vs_reg_bit(RAX);
+        vs.stack.push(VVal { kind: VK_REG, reg: RAX, is64: true, .. });
+        return true;
+    }
+
     x64_call(a, a.gl_rcopy_lbl);
+    vs.live_mask = vs_reg_bit(RAX);
+    vs.stack.push(VVal { kind: VK_REG, reg: RAX, is64: true, .. });
+    return true;
+}
+
+// Inline env::wt_socket(POLL=9, fd, timeout_ms, ptr, size) directly inside x64_vreg.
+// Saves 5-arg Wasm stack frame + stub call/ret overhead on every poll syscall.
+fn gl_vreg_poll(
+    a: X64Asm&,
+    vs: X64VState&,
+    m: const wdec::Module&,
+    offsets: const i32[:],
+    func_lbls: const i64[:],
+    fidx: u32,
+) -> bool {
+    let idx = fidx as i64;
+    if idx != a.gl_socket_idx || vs.stack.len < 5 { return false; }
+    let op_v = vs.stack[vs.stack.len - 5];
+    if op_v.kind != VK_IMM || op_v.imm != 9 { return false; }
+    var imp_fn: i64 = 0;
+    var matched = false;
+    for imp in m.imports {
+        if imp.kind == wdec::ImportKindTag.Func || imp.kind == wdec::ImportKindTag.ExactFunc {
+            if imp_fn == idx {
+                matched = wdec::mod_slice(m, imp.module_span) == "env"
+                    && wdec::mod_slice(m, imp.name_span) == "wt_socket"
+                    && gl_signature(m, imp.type_idx, "wwwww", "w");
+                break;
+            }
+            imp_fn += 1;
+        }
+    }
+    if !matched { return false; }
+
+    if vs.stack.len > 5 { vs_spill_prefix(a, vs, offsets, vs.stack.len - 5); }
+    vs_gpcache_flush(a, vs, offsets);
+    vs_gpcache_clear(vs);
+
+    let v_size = vs.stack.pop();
+    let v_ptr = vs.stack.pop();
+    let v_timeout = vs.stack.pop();
+    let _ = vs.stack.pop(); // fd (unused by POLL)
+    let _ = vs.stack.pop(); // op == 9
+
+    var args: VVal[3] = [v_ptr, v_size, v_timeout];
+    let dsts: u8[3] = [RDI, RCX, RDX];
+    var src_r: i8[3] = [-1, -1, -1];
+    var done_m: bool[3] = [false, false, false];
+    for i in 0..3 {
+        if args[i].kind == VK_REG {
+            src_r[i] = args[i].reg as! i8;
+            if args[i].reg == dsts[i] { done_m[i] = true; }
+        } else {
+            done_m[i] = true;
+        }
+    }
+    for _ in 0..6 {
+        var all_done = true;
+        for i in 0..3 { if !done_m[i] { all_done = false; } }
+        if all_done { break; }
+        var moved = false;
+        for i in 0..3 {
+            if done_m[i] { continue; }
+            var busy = false;
+            for j in 0..3 {
+                if !done_m[j] && src_r[j] == (dsts[i] as! i8) { busy = true; break; }
+            }
+            if !busy {
+                x64_mov_rr(a, true, dsts[i], src_r[i] as! u8);
+                src_r[i] = dsts[i] as! i8;
+                done_m[i] = true;
+                moved = true;
+                break;
+            }
+        }
+        if !moved {
+            for i in 0..3 {
+                if !done_m[i] {
+                    x64_mov_rr(a, true, RAX, src_r[i] as! u8);
+                    src_r[i] = RAX as! i8;
+                    break;
+                }
+            }
+        }
+    }
+    for i in 0..3 {
+        if args[i].kind == VK_IMM {
+            if args[i].imm == 0 { x64_xor_rr(a, false, dsts[i], dsts[i]); }
+            else if args[i].imm <= 0x7fffffff { x64_mov_ri32(a, dsts[i], args[i].imm as! u32); }
+            else { x64_mov_ri64(a, dsts[i], args[i].imm); }
+        } else if args[i].kind == VK_LOCAL {
+            let lr = vs.local_reg[args[i].local_idx];
+            if lr >= 0 { x64_mov_rr(a, true, dsts[i], lr as! u8); }
+            else { x64_mov_rm(a, true, dsts[i], RBP, vs_ldisp(vs, offsets, args[i].local_idx)); }
+        }
+    }
+    vs.live_mask = 0;
+
+    let ret_einval = x64_new_label(a);
+    let trap_stub = x64_new_label(a);
+    let done = x64_new_label(a);
+
+    x64_test_rr(a, true, RCX, RCX);
+    x64_jcc(a, CC_L, ret_einval);
+    x64_test_ri(a, false, RCX, 7);
+    x64_jcc(a, CC_NE, ret_einval);
+    // Overflow-proof guest slice check: [RDI, RDI+RCX] <= R13.
+    x64_mov_rr(a, true, RAX, RDI);
+    x64_add_rr(a, true, RAX, RCX);
+    x64_jcc(a, CC_B, trap_stub);
+    x64_cmp_rr(a, true, RAX, R13);
+    x64_jcc(a, CC_A, trap_stub);
+
+    x64_push(a, RSI); // RSI is in VS_PIN_REGS!
+    x64_add_rr(a, true, RDI, R12);
+    x64_mov_rr(a, true, RSI, RCX);
+    x64_shift_imm(a, true, 5, RSI, 3); // nfds = size / 8
+    x64_mov_ri32(a, RAX, 7);           // poll
+    x64_syscall(a);
+    x64_pop(a, RSI);
+    x64_jmp(a, done);
+
+    x64_bind(a, ret_einval);
+    x64_mov_ri64(a, RAX, 0xffffffffffffffea);
+    x64_jmp(a, done);
+
+    // Delegate out-of-bounds trap cleanly to the standard wt_socket stub.
+    x64_bind(a, trap_stub);
+    x64_mov_ri32(a, RAX, 9);
+    x64_push(a, RAX);
+    x64_xor_rr(a, false, RAX, RAX);
+    x64_push(a, RAX);
+    x64_push(a, RDX);
+    x64_push(a, RDI);
+    x64_push(a, RCX);
+    x64_call(a, func_lbls[fidx]);
+    x64_pop(a, RAX);
+
+    x64_bind(a, done);
     vs.live_mask = vs_reg_bit(RAX);
     vs.stack.push(VVal { kind: VK_REG, reg: RAX, is64: true, .. });
     return true;
@@ -1359,13 +1781,14 @@ fn gl_vreg_step(
     ins_end: i64,
     offsets: const i32[:],
     func_lbls: const i64[:],
-) -> bool {
+) -> bool, i64 {
     let ins = m.insns[ip];
     if ins.opcode == 0x10 {
-        if gl_vreg_fma(a, vs, m, offsets, func_lbls, ins.a) { return true; }
-        if gl_vreg_shared(a, vs, m, offsets, ins.a) { return true; }
-        if gl_vreg_region_copy(a, vs, m, offsets, ins.a) { return true; }
-        return false;
+        let fma_ok, fma_next = gl_vreg_fma(a, vs, m, ip, ins_end, offsets, func_lbls, ins.a);
+        if fma_ok { return true, fma_next; }
+        if gl_vreg_shared(a, vs, m, offsets, ins.a) { return true, ip + 1; }
+        if gl_vreg_region_copy(a, vs, m, offsets, ins.a) { return true, ip + 1; }
+        if gl_vreg_poll(a, vs, m, offsets, func_lbls, ins.a) { return true, ip + 1; }
     }
-    return gl_vreg_fcmp(a, vs, m, ip, ins_end, offsets);
+    return false, ip;
 }

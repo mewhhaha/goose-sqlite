@@ -39,6 +39,9 @@ struct Connection {
     observer: Observer = Observer {},
     name: u8[247] = [0;247],
     name_len: i64 = 0,
+    db_id: u8[16] = [0;16],
+    wal_id: u8[16] = [0;16],
+    shm_id: u8[16] = [0;16],
     dir: linux::Directory = linux::Directory {},
     writable: bool = false,
     target: sqlite::Target = sqlite::Target.None,
@@ -54,6 +57,11 @@ struct Connection {
     proven_pages: i64 = 0,
     proven_floor: i64 = 0,
     proven_page1_change: u32 = 0,
+    shard_audited: bool = false,
+    audited_header: u8[48] = [0;48],
+    audited_db_size: i64 = 0,
+    audited_pages: i64 = 0,
+    audited_page1_change: u32 = 0,
     reader: pager_linux::WalReader = pager_linux::WalReader {},
     db: i64 = 0,
     stmt: i64 = 0,
@@ -102,27 +110,35 @@ fn borrower(id: i64) -> i64 {
 }
 
 // These are the three descriptors just acquired by attach_files.
-// Check all pairs in the same attempt, without repeated metadata reads.
-fn distinct_files(r: const pager_linux::WalReader&) -> bool {
-    var db = linux::FileStat {};
-    var wal = linux::FileStat {};
-    var shm = linux::FileStat {};
-    return linux::stat(r.db,db) == 0 && linux::stat(r.log,wal) == 0 && linux::stat(r.shm,shm) == 0
-        && (db.device != wal.device || db.inode != wal.inode)
-        && (db.device != shm.device || db.inode != shm.inode)
-        && (wal.device != shm.device || wal.inode != shm.inode);
+// Check all pairs in the same attempt, without repeated metadata reads,
+// and record each open descriptor's immutable (st_dev, st_ino) identity.
+fn distinct_files(c: Connection&) -> bool {
+    var db: u8[144] = [0;144];
+    var wal: u8[144] = [0;144];
+    var shm: u8[144] = [0;144];
+    let r .= c.reader;
+    if r.db.handle <= 0 || r.log.handle <= 0 || r.shm.handle <= 0
+        || linux::read_at_op(db[..],r.db.handle-1,0,3) != 144
+        || linux::read_at_op(wal[..],r.log.handle-1,0,3) != 144
+        || linux::read_at_op(shm[..],r.shm.handle-1,0,3) != 144
+        || db[..16] == wal[..16] || db[..16] == shm[..16] || wal[..16] == shm[..16] { return false; }
+    c.db_id[..].move_from(db[..16]);
+    c.wal_id[..].move_from(wal[..16]);
+    c.shm_id[..].move_from(shm[..16]);
+    return true;
 }
 
 struct Recovery {}
 fn phase(h: Recovery&, label: const u8[:], n: i64) {}
 
-fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const u8[:], writable: bool, target: sqlite::Target) -> bool {
+fn attach(c: Connection&, dir: const linux::Directory&, path: const u8[:], writable: bool, target: sqlite::Target) -> bool {
+    let r .= c.reader;
     let backfill = writable && allow_checkpoints;
     var wait = pager_linux::BusyWait {};
     loop {
         if pager_linux::attach_files(r, dir, path, true, writable, backfill) {
             r.may_backfill = backfill;
-            if !pager_linux::journal_absent(dir,path) || !distinct_files(r) { return false; }
+            if !pager_linux::journal_absent(dir,path) || !distinct_files(c) { return false; }
             if pager_linux::index_header(r.region,r.header[..]) { return true; }
             if backfill && (target == sqlite::Target.None || target == sqlite::Target.Shard) {
                 var repair = Recovery {};
@@ -134,7 +150,7 @@ fn attach(r: pager_linux::WalReader&, dir: const linux::Directory&, path: const 
         if !pager_linux::end_read(r) { return false; }
         var hook = Recovery {};
         let status = pager_linux::recover_live(r,dir,path,hook,backfill,writable,target);
-        if status == sqlite::Outcome.Recovered { return true; }
+        if status == sqlite::Outcome.Recovered { return distinct_files(c); }
         // A stock first opener can create SHM or take DMS between attach
         // and recovery. After recover_live drops every partial lease,
         // retry attachment to its newly published index, within the
@@ -187,7 +203,7 @@ fn open(request: const u8[:]) -> i64 {
         if linux::directory(".", pool[i].dir) != 0 { return -1; }
         if (!existing || pager_linux::enter_state(pool[i].dir,false))
             && (!provision || pager_linux::prepare_catalog(pool[i].dir,path,target))
-            && attach(pool[i].reader, pool[i].dir, path, pool[i].writable,target) {
+            && attach(pool[i], pool[i].dir, path, pool[i].writable,target) {
             pool[i].reader.allow_blank = provision;
             pool[i].name_len = path.len;
             pool[i].name[..path.len].move_from(path);
@@ -703,7 +719,20 @@ fn bound_key(c: const Connection&, cache: bool) -> sqlite::IndexKey {
 
 fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
     let cache = w.target == sqlite::Target.Cache;
-    if c.plan == Plan.Wal { return if pager_linux::admit_memory(w) { 1 } else { -1 }; }
+    if c.plan == Plan.Wal {
+        if !pager_linux::admit_memory(w) { return -1; }
+        if w.target == sqlite::Target.Shard {
+            let p1 = pager_linux::fetch(w,1);
+            if p1.len == 4096 {
+                c.audited_header[..].move_from(c.reader.header[..]);
+                c.audited_db_size = w.size;
+                c.audited_pages = w.pages;
+                c.audited_page1_change = binary::u32be(p1,24);
+                c.shard_audited = true;
+            }
+        }
+        return 1;
+    }
     // A real INSERT belongs to the write path. During the unit accept
     // ON CONFLICT DO NOTHING only on a verified existing singleton.
     if startup_db != 0 && c.plan == Plan.Seed && pager_linux::window_floor(w) < 0 { return -1; }
@@ -865,6 +894,7 @@ fn read(c: Connection&) -> i64 {
     // Never pass a retained mark into pin_image, migration or a writer.
     if startup_db != 0 { return read_window(c); }
     if c.plan == Plan.CacheRead || c.plan == Plan.KvValue || kv_projection(c.plan)
+        || (c.plan == Plan.Floor && c.catalog.kind == sqlite::Target.Shard && c.target == sqlite::Target.None)
         || c.plan == Plan.Point || c.plan == Plan.Get || c.plan == Plan.Prefix || c.plan == Plan.Snapshot || c.plan == Plan.Items || c.plan == Plan.MemoryVersion
         || linux::load_acquire(c.reader.region,20) > sqlite::MAX_PAGER_PAGES
         || pager_linux::large_base(c.reader.db) {

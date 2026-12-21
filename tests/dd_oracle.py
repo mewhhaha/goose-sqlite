@@ -4,6 +4,7 @@ from contextlib import closing
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -12,6 +13,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+STRACE = shutil.which("strace") or "strace"
 CLI = ROOT / "out/goose-sqlite"
 TABLES = ["state_floor", "worker_kv", "memory_state", "memory_meta",
           "memory_commands", "memory_outbox"]
