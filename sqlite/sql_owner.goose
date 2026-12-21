@@ -742,16 +742,18 @@ fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
             return if cache { -1 } else { 0 };
         }
     }
+    if !cache {
+        var blen: i64 = 0;
+        let hit = pager_linux::locate_kv_blob(w,bound_key(c,false),c.blob[..],blen);
+        if hit != 1 { return hit; }
+        c.blob_len = blen;
+        return 1;
+    }
     var row = sqlite::Row {};
     var loc = pager_linux::Location {};
-    let hit = pager_linux::locate(w,bound_key(c,cache),loc,row);
+    let hit = pager_linux::locate(w,bound_key(c,true),loc,row);
     if hit != 1 { return hit; }
-    if cache { return cache_columns(results[c.projection],row); }
-    if row.values[5].integer != 0 { return 0; }
-    let blob = sqlite::bytes(row,row.values[3]);
-    c.blob_len = blob.len;
-    c.blob[..blob.len].move_from(blob);
-    return 1;
+    return cache_columns(results[c.projection],row);
 }
 
 // Linux x64 stat layout and open flags match linux.file. Read each

@@ -906,6 +906,7 @@ fn observer_trace(path: const u8[:]) {
     var cache = KvRows {};
     init_points();
     var sibling: i64 = -1;
+    var out_line: u8[>..] = [];
     loop {
         line.clear();
         if !read_line(line) { break; }
@@ -1016,8 +1017,10 @@ fn observer_trace(path: const u8[:]) {
             g_storage.shard_dbs[shard] = db;
         }
         else { abort("unexpected schedule operation"); }
-        print(rc);
-        flush_stdout();
+        out_line.clear();
+        format_int(out_line,rc);
+        out_line.push(10);
+        write_stdout(out_line[..]);
     }
     stop_points();
     if sibling > 0 { dd_db_close(sibling); }
@@ -1062,13 +1065,15 @@ fn cached_read(cache: KvRows&, db: i64, shard: i64, key: const u8[:], op: const 
         remember_kv(cache,token,query[..],1,data[..]);
     }
     if found {
-        print(data.len);
-        write_stdout(data[..]);
+        var wire: u8[>..] = [];
+        format_int(wire,data.len);
+        wire.push(10);
+        wire.append(data[..]);
+        write_stdout(wire[..]);
     } else {
         if data.len != 0 { abort("bytes on miss"); }
-        print(-1);
+        write_stdout("-1\n");
     }
-    flush_stdout();
 }
 
 struct ResetCut { stop: const u8[:], final: bool = false }

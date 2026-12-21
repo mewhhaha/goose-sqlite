@@ -183,10 +183,10 @@ fn changed_header(r: const WalReader&, retry: bool, sampled: bool = true) -> Pin
 
 // Derive every byte address from the owned slot, including the conversion
 // after publishing. Never carry the scan's loop index across a host store.
-fn publish_mark(r: const WalReader&, retry: bool) -> Pin {
+fn publish_mark(r: const WalReader&, retry: bool, guarded: bool = false) -> Pin {
     if r.slot < 1 || r.slot > 4 { return Pin.Refused; }
     let mx = binary::u32le(r.header[..], 16);
-    if !consistent(r, mx) { return changed_header(r,retry); }
+    if !consistent(r, mx, guarded) { return changed_header(r,retry); }
     let current = linux::load_acquire(r.region, 100+r.slot*4);
     if current < 0 || (current > mx && current != 0xffffffff) { return Pin.Refused; }
     if current != mx && linux::store_release(r.region, 100+r.slot*4, mx) != 0 { return Pin.Refused; }
@@ -246,7 +246,7 @@ fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false, writer: bool = f
             if rc != 0 { return Pin.Refused; }
             r.slot = i;
             if assign {
-                let result = publish_mark(r,retry);
+                let result = publish_mark(r,retry,guarded);
                 if result != Pin.Pinned { return result; }
             }
             if !confirm_slot(r,guarded) { return changed_header(r,retry); }

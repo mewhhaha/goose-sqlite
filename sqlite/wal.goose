@@ -28,39 +28,28 @@ fn accumulate(sum: WalSum&, data: const u8[:]) {
     var p: i64 = 0;
     if !sum.big {
         while p + 32 <= n {
-            let s = data[p..p + 32];
-            assert(s.len == 32);
-            let x0 = (s[0] as i64) | ((s[1] as i64) << 8) | ((s[2] as i64) << 16) | ((s[3] as i64) << 24);
-            let y0 = (s[4] as i64) | ((s[5] as i64) << 8) | ((s[6] as i64) << 16) | ((s[7] as i64) << 24);
-            let x1 = (s[8] as i64) | ((s[9] as i64) << 8) | ((s[10] as i64) << 16) | ((s[11] as i64) << 24);
-            let y1 = (s[12] as i64) | ((s[13] as i64) << 8) | ((s[14] as i64) << 16) | ((s[15] as i64) << 24);
-            let x2 = (s[16] as i64) | ((s[17] as i64) << 8) | ((s[18] as i64) << 16) | ((s[19] as i64) << 24);
-            let y2 = (s[20] as i64) | ((s[21] as i64) << 8) | ((s[22] as i64) << 16) | ((s[23] as i64) << 24);
-            let x3 = (s[24] as i64) | ((s[25] as i64) << 8) | ((s[26] as i64) << 16) | ((s[27] as i64) << 24);
-            let y3 = (s[28] as i64) | ((s[29] as i64) << 8) | ((s[30] as i64) << 16) | ((s[31] as i64) << 24);
-            a += b + x0; b += a + y0;
-            a += b + x1; b += a + y1;
-            a += b + x2; b += a + y2;
-            a += b + x3; b += a + y3;
+            let w0 = binary::u64le(data, p);
+            let w1 = binary::u64le(data, p + 8);
+            let w2 = binary::u64le(data, p + 16);
+            let w3 = binary::u64le(data, p + 24);
+            a += b + ((w0 & 0xffffffff) as i64); b += a + ((w0 >> 32) as i64);
+            a += b + ((w1 & 0xffffffff) as i64); b += a + ((w1 >> 32) as i64);
+            a += b + ((w2 & 0xffffffff) as i64); b += a + ((w2 >> 32) as i64);
+            a += b + ((w3 & 0xffffffff) as i64); b += a + ((w3 >> 32) as i64);
             a &= 0xffffffff;
             b &= 0xffffffff;
             p += 32;
         }
         while p + 8 <= n {
-            let s = data[p..p + 8];
-            assert(s.len == 8);
-            let x = (s[0] as i64) | ((s[1] as i64) << 8) | ((s[2] as i64) << 16) | ((s[3] as i64) << 24);
-            let y = (s[4] as i64) | ((s[5] as i64) << 8) | ((s[6] as i64) << 16) | ((s[7] as i64) << 24);
-            a = (a + b + x) & 0xffffffff;
-            b = (b + a + y) & 0xffffffff;
+            let w = binary::u64le(data, p);
+            a = (a + b + ((w & 0xffffffff) as i64)) & 0xffffffff;
+            b = (b + a + ((w >> 32) as i64)) & 0xffffffff;
             p += 8;
         }
     } else {
         while p + 8 <= n {
-            let s = data[p..p + 8];
-            assert(s.len == 8);
-            let x = (s[3] as i64) | ((s[2] as i64) << 8) | ((s[1] as i64) << 16) | ((s[0] as i64) << 24);
-            let y = (s[7] as i64) | ((s[6] as i64) << 8) | ((s[5] as i64) << 16) | ((s[4] as i64) << 24);
+            let x = binary::u32be(data, p) as i64;
+            let y = binary::u32be(data, p + 4) as i64;
             a = (a + b + x) & 0xffffffff;
             b = (b + a + y) & 0xffffffff;
             p += 8;

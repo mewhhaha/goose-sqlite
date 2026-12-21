@@ -78,7 +78,20 @@ fn valid_utf8(s: const u8[:]) -> bool {
 }
 
 // Nonempty SQLite integer body of one to eight bytes.
-fn signed_integer(data: const u8[:]) -> i64 {
+inline fn signed_integer(data: const u8[:]) -> i64 {
+    let n = data.len;
+    if n == 1 {
+        let b: i64 = data[0];
+        return if b < 128 { b } else { b - 256 };
+    }
+    if n == 2 {
+        let v: i64 = ((data[0] as i64) << 8) | (data[1] as i64);
+        return if v < 32768 { v } else { v - 65536 };
+    }
+    if n == 4 {
+        let v: i64 = binary::u32be(data, 0);
+        return if v < 2147483648 { v } else { v - 4294967296 };
+    }
     var bits: u64 = if data[0] < 128 { 0 } else { (-1) as! u64 };
     for b in data { bits = (bits << 8) | b; }
     return bits as! i64;

@@ -68,7 +68,7 @@ fn init_leaf(page: u8[:], h: i64) {
 // SQLite file format §1.6. A table leaf keeps a prefix chosen to leave
 // whole overflow pages when possible. Each overflow page spends 4 bytes
 // on a link, including the final page whose link must be zero.
-fn local_size(usable: i64, size: i64) -> i64 {
+inline fn local_size(usable: i64, size: i64) -> i64 {
     let limit = usable - 35;
     if size <= limit { return size; }
     let minimum = (usable - 12) * 32 / 255 - 23;

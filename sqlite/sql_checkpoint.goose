@@ -79,7 +79,7 @@ fn attempt_reset<S>(c: Connection&, hook: S&, fast: bool = false) -> sqlite::Out
     var db_sz: i64 = 0;
     var wal_sz: i64 = 0;
     var shm_sz: i64 = 0;
-    if names_match_stat(c,db_sz,wal_sz,shm_sz) && pager_linux::index_header(c.reader.region,c.reader.header[..]) {
+    if names_match_stat(c,db_sz,wal_sz,shm_sz) && pager_linux::index_header(c.reader.region,c.reader.header[..],-1,true) {
         let mx: i64 = binary::u32le(c.reader.header[..],16);
         var extent = false;
         var known_phys: i64 = -1;
@@ -122,7 +122,7 @@ fn attempt_reset<S>(c: Connection&, hook: S&, fast: bool = false) -> sqlite::Out
         } else { result = pager_linux::lock_status(lock); }
     }
     if keep_floor {
-        if pager_linux::index_header(c.reader.region,c.proven_header[..]) {
+        if pager_linux::index_header(c.reader.region,c.proven_header[..],-1,true) {
             c.proven_db_size = c.proven_pages*4096;
         } else { c.floor_proven = false; }
     } else if result != sqlite::Outcome.Busy {

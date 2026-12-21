@@ -3,6 +3,7 @@
 namespace pager_linux;
 import sqlite.window;
 import sqlite.index;
+import linux.shared;
 import binary;
 import std;
 
@@ -33,7 +34,7 @@ fn stage_page(w: Window&, n: i64, data: const u8[:]) -> bool {
     if n <= w.pages {
         let before = pinned_page(w,n);
         if before.len != 4096 { return false; }
-        if before == data { return true; }
+        if linux::memeq(before,data) { return true; }
     }
     if w.numbers.len+1 >= w.budget { return false; }
     w.touched[w.numbers.len] = w.operation;

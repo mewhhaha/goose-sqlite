@@ -25,9 +25,10 @@ const ZERO_BLOCK: u8[65536] = [0;65536];
 var scratch_page: u8[4096] = [0;4096];
 var scan_branch: u8[4096] = [0;4096];
 // Single shared scratch buffer for mutually exclusive batched I/O paths
-// (scan_pages <= 34 frames = 140080B, revision_page <= 16 pages = 65536B,
-// read_kv_direct = 12288B, read_floor_direct = 8192B). Keeps RSS < 16 MiB.
-var batch_buf: u8[140080] = [0;140080];
+// (scan_pages <= 64 frames = 263680B, revision_page <= 32 pages = 131072B,
+// audit_base_page 4x16 pages = 262144B, read_kv_direct = 4096B,
+// read_floor_direct = 8192B). Keeps RSS < 16 MiB.
+var batch_buf: u8[263680] = [0;263680];
 // Process-local audit MAP_SHARED slots (serialized single-threaded worker).
 // Held at module scope so a failed linux::unmap preserves its token across
 // local Window lifetimes and retries cleanly before any future map_shared.
@@ -75,12 +76,11 @@ root struct Window {
     audit_active: bool = false,
     audit_first0: i64 = 0,
     audit_count0: i64 = 0,
-    audit_start0: i64 = 0,
-    audit_stop0: i64 = 0,
     audit_first1: i64 = 0,
     audit_count1: i64 = 0,
-    audit_start1: i64 = 0,
-    audit_stop1: i64 = 0,
+    audit_bstart: i64[4] = [0;4],
+    audit_bstop: i64[4] = [0;4],
+    audit_bnext: i64 = 0,
     audit_lru: i64 = 0,
     audit_disabled: bool = false,
 }
@@ -127,8 +127,6 @@ fn audit_release_slots(w: Window&) -> bool {
     }
     w.audit_first0 = 0;
     w.audit_count0 = 0;
-    w.audit_start0 = 0;
-    w.audit_stop0 = 0;
     var ok1 = true;
     if audit_reg1.token != 0 {
         if linux::unmap(audit_reg1) == 0 {
@@ -139,8 +137,11 @@ fn audit_release_slots(w: Window&) -> bool {
     }
     w.audit_first1 = 0;
     w.audit_count1 = 0;
-    w.audit_start1 = 0;
-    w.audit_stop1 = 0;
+    for bi in 4 {
+        w.audit_bstart[bi] = 0;
+        w.audit_bstop[bi] = 0;
+    }
+    w.audit_bnext = 0;
     return ok0 && ok1;
 }
 
@@ -226,15 +227,11 @@ fn fetch(w: Window&, n: i64) -> const u8[:] {
 
 fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
     let base_pages = w.size / 4096;
-    if n >= w.audit_start0 && n < w.audit_stop0 {
-        w.audit_lru = 1;
-        let off = (n - w.audit_start0) * 4096;
-        return batch_buf[off..off + 4096];
-    }
-    if n >= w.audit_start1 && n < w.audit_stop1 {
-        w.audit_lru = 0;
-        let off = 32768 + (n - w.audit_start1) * 4096;
-        return batch_buf[off..off + 4096];
+    for bi in 4 {
+        if n >= w.audit_bstart[bi] && n < w.audit_bstop[bi] {
+            let off = bi * 65536 + (n - w.audit_bstart[bi]) * 4096;
+            return batch_buf[off..off + 4096];
+        }
     }
     var use0 = false;
     if w.audit_count0 > 0 && n >= w.audit_first0 && n - w.audit_first0 < w.audit_count0 {
@@ -250,8 +247,6 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
             if audit_reg0.token != 0 {
                 if linux::unmap(audit_reg0) != 0 {
                     w.audit_count0 = 0;
-                    w.audit_start0 = 0;
-                    w.audit_stop0 = 0;
                     w.audit_disabled = true;
                     return "";
                 }
@@ -259,8 +254,6 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
             }
             w.audit_first0 = aligned;
             w.audit_count0 = cnt;
-            w.audit_start0 = 0;
-            w.audit_stop0 = 0;
             if linux::map_shared(w.db, (aligned - 1) * 4096, cnt * 4096, false, audit_reg0) != 0 {
                 w.audit_count0 = 0;
                 w.audit_disabled = true;
@@ -272,8 +265,6 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
             if audit_reg1.token != 0 {
                 if linux::unmap(audit_reg1) != 0 {
                     w.audit_count1 = 0;
-                    w.audit_start1 = 0;
-                    w.audit_stop1 = 0;
                     w.audit_disabled = true;
                     return "";
                 }
@@ -281,8 +272,6 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
             }
             w.audit_first1 = aligned;
             w.audit_count1 = cnt;
-            w.audit_start1 = 0;
-            w.audit_stop1 = 0;
             if linux::map_shared(w.db, (aligned - 1) * 4096, cnt * 4096, false, audit_reg1) != 0 {
                 w.audit_count1 = 0;
                 w.audit_disabled = true;
@@ -294,8 +283,12 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
     }
     let sfirst = if use0 { w.audit_first0 } else { w.audit_first1 };
     let scount = if use0 { w.audit_count0 } else { w.audit_count1 };
-    let run = min(8, sfirst + scount - n);
-    let bbase = if use0 { 0 } else { 32768 };
+    let run = min(16, sfirst + scount - n);
+    let bi = w.audit_bnext;
+    w.audit_bnext = (bi + 1) & 3;
+    w.audit_bstart[bi] = 0;
+    w.audit_bstop[bi] = 0;
+    let bbase = bi * 65536;
     let rc = if use0 {
         linux::read_region(audit_reg0, (n - sfirst) * 4096, batch_buf[bbase..bbase + run * 4096])
     } else {
@@ -305,13 +298,8 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
         w.audit_disabled = true;
         return "";
     }
-    if use0 {
-        w.audit_start0 = n;
-        w.audit_stop0 = n + run;
-    } else {
-        w.audit_start1 = n;
-        w.audit_stop1 = n + run;
-    }
+    w.audit_bstart[bi] = n;
+    w.audit_bstop[bi] = n + run;
     return batch_buf[bbase..bbase + 4096];
 }
 
@@ -332,6 +320,7 @@ fn pinned_page(w: Window&, n: i64) -> const u8[:] {
         let mapped = audit_base_page(w, n);
         if mapped.len == 4096 { return mapped; }
     }
+    let frame = latest_frame(w,n);
     w.clock += 1;
     var slot = 0;
     let used = w.used_slots;
@@ -348,7 +337,6 @@ fn pinned_page(w: Window&, n: i64) -> const u8[:] {
         zero_buffer(w.data,(slot+1)*4096);
     }
     w.tags[slot] = 0;
-    let frame = latest_frame(w,n);
     let data = w.data[slot*4096..(slot+1)*4096];
     let ok = if frame == 0 { read_exact(w.db,(n-1)*4096,data) }
         else { read_exact(w.wal,56+(frame-1)*sqlite::FRAME_SIZE,data) };
@@ -419,7 +407,7 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
         if !read_exact(w.wal,0,w.head[..]) || sqlite::scan_wal(w.head[..],end).len != 0 || end.width != 4096 { return false; }
         var sum = sqlite::WalSum {
             a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
-        let batch = if mapped > 0 { 15 } else { 34 };
+        let batch = 64;
         let chunk = batch_buf[..min(batch,mx)*sqlite::FRAME_SIZE];
         let skip = if w.pages < sqlite::LOCK_PAGE && w.pages+mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
         let limit = min(WINDOW_LIMIT,w.pages+mx+skip);
@@ -438,13 +426,18 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
             let bytes = count*sqlite::FRAME_SIZE;
             // A chunk may straddle either edge of the mapping. Refill
             // failed or uncovered portions before validating any frames.
+            // linux::read_region is bounded at 65536 bytes per call.
             var filled = 0;
             if mapped > 0 && start < 4096+mapped {
                 filled = min(bytes,max(0,4096-start));
                 if filled > 0 && !read_exact(w.wal,start,chunk[..filled]) { return false; }
                 let through = min(bytes,4096+mapped-start);
-                if through > filled && linux::read_region(region,start+filled-4096,chunk[filled..through]) == 0 {
-                    filled = through;
+                while filled < through {
+                    let take = min(through - filled, 65536);
+                    if linux::read_region(region, start + filled - 4096, chunk[filled..filled + take]) != 0 {
+                        break;
+                    }
+                    filled += take;
                 }
             }
             if filled < bytes && !read_exact(w.wal,start+filled,chunk[filled..bytes]) { return false; }
@@ -609,11 +602,83 @@ inline fn cell_offset(data: const u8[:], leaf: bool, slot: i64) -> i64 {
     return ptr;
 }
 
+// Direct single-pass validation and BINARY comparison of an index record
+// against key. Validates exact arity Text fields (valid UTF-8) plus one
+// positive Integer rowid. Returns -2 on malformed record, -1 if record < key,
+// 0 on exact match (writing rowid_out), +1 if record > key.
+inline fn cmp_index_record(rec: const u8[:], key: sqlite::IndexKey, rowid_out: i64&) -> i64 {
+    var pos = 0;
+    let header, ok = sqlite::read_varint(rec, pos);
+    if !ok || header < pos || header > rec.len { return -2; }
+    var body = header;
+    var cmp: i64 = 0;
+    for i in key.arity {
+        if pos >= header { return -2; }
+        var code: i64 = rec[pos];
+        if code < 128 { pos += 1; }
+        else {
+            let wide, complete = sqlite::read_varint(rec[..header], pos);
+            if !complete || wide < 0 { return -2; }
+            code = wide;
+        }
+        if code < 13 || (code & 1) == 0 { return -2; }
+        let flen = (code - 13) >> 1;
+        if flen > rec.len - body { return -2; }
+        let field = rec[body..body + flen];
+        if !ascii_keys(field) && !sqlite::valid_utf8(field) { return -2; }
+        if cmp == 0 {
+            let target = key.parts[i];
+            let n = min(flen, target.len);
+            var k = 0;
+            while k + 8 <= n && binary::u64le(field, k) == binary::u64le(target, k) {
+                k += 8;
+            }
+            while k < n {
+                if field[k] != target[k] {
+                    cmp = if field[k] < target[k] { -1 } else { 1 };
+                    break;
+                }
+                k += 1;
+            }
+            if cmp == 0 && flen != target.len {
+                cmp = if flen < target.len { -1 } else { 1 };
+            }
+        }
+        body += flen;
+    }
+    if pos >= header { return -2; }
+    var rcode: i64 = rec[pos];
+    if rcode < 128 { pos += 1; }
+    else {
+        let wide, complete = sqlite::read_varint(rec[..header], pos);
+        if !complete || wide < 0 { return -2; }
+        rcode = wide;
+    }
+    if pos != header { return -2; }
+    var id: i64 = 0;
+    if rcode == 8 || rcode == 9 {
+        id = rcode - 8;
+    } else if rcode >= 1 && rcode <= 6 {
+        let rlen = if rcode <= 4 { rcode } else if rcode == 5 { 6 } else { 8 };
+        if rlen > rec.len - body { return -2; }
+        id = sqlite::signed_integer(rec[body..body + rlen]);
+        body += rlen;
+    } else {
+        return -2;
+    }
+    if body != rec.len || id < 1 { return -2; }
+    if cmp == 0 && key.rowid != 0 {
+        if id < key.rowid { cmp = -1; }
+        else if id > key.rowid { cmp = 1; }
+    }
+    if cmp == 0 { rowid_out = id; }
+    return cmp;
+}
+
 fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
     let roots = sqlite::root_count(w.target);
     if loc.table == 0 { loc.table = if w.target == sqlite::Target.Cache { 2 } else { 3 }; }
     var n = loc.table+1;
-    var vals: sqlite::Value[8] = [sqlite::Value {}; 8];
     for depth in 32 {
         let data = fetch(w,n);
         if data.len != 4096 || (data[0] != 2 && data[0] != 10) { return -1; }
@@ -631,19 +696,16 @@ fn index_seek(w: Window&, key: sqlite::IndexKey, loc: Location&) -> i64 {
             var pos = off+(if leaf { 0 } else { 4 });
             let size,ok = sqlite::read_varint(data,pos);
             if !ok || size < 1 || size > min(1002,4096-pos) { return -1; }
-            let payload = data[pos..pos+size];
-            if sqlite::decode_fixed(payload,vals[..]) != key.arity+1 { return -1; }
-            for i in key.arity { if vals[i].kind != sqlite::Kind.Text { return -1; } }
-            let id = vals[key.arity];
-            if id.kind != sqlite::Kind.Integer || id.integer < 1 { return -1; }
-            let k = sqlite::pk(payload,vals[..],loc.table,id.integer,0);
-            if sqlite::index_less(k,key) { lo = mid+1; }
-            else if sqlite::index_less(key,k) { hi = mid; }
+            var id: i64 = 0;
+            let cmp = cmp_index_record(data[pos..pos+size], key, id);
+            if cmp == -2 { return -1; }
+            if cmp < 0 { lo = mid+1; }
+            else if cmp > 0 { hi = mid; }
             else {
                 loc.keys.slots[depth] = mid;
                 loc.index = n;
                 loc.key_slot = mid;
-                loc.id = id.integer;
+                loc.id = id;
                 return 1;
             }
         }
@@ -813,6 +875,48 @@ fn locate(w: Window&, key: sqlite::IndexKey, loc: Location&, row: sqlite::Row&) 
     return 1;
 }
 
+// Fast zero-allocation worker_kv value lookup on a validated Window when the
+// row fits locally on its table leaf. Falls back to full locate() for overflow.
+fn locate_kv_blob(w: Window&, key: sqlite::IndexKey, out_blob: u8[:], out_len: i64&) -> i64 {
+    var loc = Location { table: 3, .. };
+    let hit = index_seek(w,key,loc);
+    if hit != 1 { return hit; }
+    if !table_seek(w,loc,false) { return -1; }
+    let data = fetch(w,loc.leaf);
+    if loc.slot < 0 || loc.slot >= node_count(data,true) || data[0] != 13 { return -1; }
+    var pos = cell_offset(data,true,loc.slot);
+    if pos < 0 { return -1; }
+    let size,ok = sqlite::read_varint(data,pos);
+    let id,complete = sqlite::read_varint(data,pos);
+    if !ok || !complete || id != loc.id || size < 1 || size > record_limit(w) { return -1; }
+    let local = sqlite::local_size(4096,size);
+    if size == local && size <= 4096 - pos {
+        let payload = data[pos..pos+size];
+        var vals: sqlite::Value[7] = [sqlite::Value {}; 7];
+        if sqlite::decode_fixed(payload,vals[..]) != 7
+            || !sqlite::valid_record(3,vals[..],9223372036854775807,false) { return -1; }
+        let blen = vals[3].end - vals[3].start;
+        if blen > sqlite::MAX_BLOB || blen > out_blob.len { return -1; }
+        for i in 3 {
+            if payload[vals[i].start..vals[i].end] != key.parts[i] { return -1; }
+        }
+        if vals[5].integer != 0 { return 0; }
+        if blen > 0 { out_blob[..blen].move_from(payload[vals[3].start..vals[3].end]); }
+        out_len = blen;
+        return 1;
+    }
+    var row = sqlite::Row {};
+    if !window_row(w,loc.leaf,loc.slot,row) || row.rowid != loc.id
+        || !sqlite::valid_record(3,row.values[..],9223372036854775807,false) { return -1; }
+    let blob = sqlite::bytes(row,row.values[3]);
+    if blob.len > sqlite::MAX_BLOB || blob.len > out_blob.len { return -1; }
+    for i in 3 { if sqlite::bytes(row,row.values[i]) != key.parts[i] { return -1; } }
+    if row.values[5].integer != 0 { return 0; }
+    if blob.len > 0 { out_blob[..blob.len].move_from(blob); }
+    out_len = blob.len;
+    return 1;
+}
+
 fn window_floor(w: Window&) -> i64 {
     let data = fetch(w,2);
     if node_count(data,true) != 1 || data[0] != 13 { return -1; }
@@ -885,7 +989,6 @@ fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&
     // Descend worker_kv index starting at root page 4.
     var n: i64 = 4;
     var rowid: i64 = 0;
-    var vals: sqlite::Value[4] = [sqlite::Value {}; 4];
     for depth in 32 {
         if !sqlite::live_page(n) || n > pages || !read_exact(r.db,(n-1)*4096,scratch_page[..]) { return -2; }
         let data = scratch_page[..];
@@ -903,16 +1006,11 @@ fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&
             var pos = off+(if leaf { 0 } else { 4 });
             let size,ok = sqlite::read_varint(data,pos);
             if !ok || size < 1 || size > min(1002,4096-pos) { return -2; }
-            let payload = data[pos..pos+size];
-            if sqlite::decode_fixed(payload,vals[..]) != 4 { return -2; }
-            for i in 3 { if vals[i].kind != sqlite::Kind.Text { return -2; } }
-            let id = vals[3];
-            if id.kind != sqlite::Kind.Integer || id.integer < 1 { return -2; }
-            let k = sqlite::pk(payload,vals[..],3,id.integer,0);
-            if sqlite::index_less(k,key) { lo = mid+1; }
-            else if sqlite::index_less(key,k) { hi = mid; }
+            let cmp = cmp_index_record(data[pos..pos+size], key, rowid);
+            if cmp == -2 { return -2; }
+            if cmp < 0 { lo = mid+1; }
+            else if cmp > 0 { hi = mid; }
             else {
-                rowid = id.integer;
                 found = true;
                 break;
             }
@@ -1004,9 +1102,13 @@ root struct RevisionScan {
 
 inline fn same_prefix(a: const u8[:], b: const u8[:], n: i64) -> bool {
     var i: i64 = 0;
-    if n >= 8 {
-        if binary::u64le(a,0) != binary::u64le(b,0) { return false; }
-        i = 8;
+    while i + 8 <= n {
+        if binary::u64le(a,i) != binary::u64le(b,i) { return false; }
+        i += 8;
+    }
+    if i + 4 <= n {
+        if binary::u32le(a,i) != binary::u32le(b,i) { return false; }
+        i += 4;
     }
     while i < n {
         if a[i] != b[i] { return false; }
@@ -1086,6 +1188,10 @@ inline fn ascii_keys(data: const u8[:]) -> bool {
         if (binary::u64le(data,pos) & 0x8080808080808080) != 0 { return false; }
         pos += 8;
     }
+    if pos + 4 <= n {
+        if (binary::u32le(data,pos) & 0x80808080) != 0 { return false; }
+        pos += 4;
+    }
     while pos < n {
         if data[pos] >= 128 { return false; }
         pos += 1;
@@ -1126,16 +1232,22 @@ fn revision_page(w: Window&, m: RevisionMap&, n: i64, parent: const u8[:], slot:
     // Transfer only consecutive siblings seen in the current branch.
     // Every page must be a base page in this immutable, pinned view.
     var run = 1;
-    let limit = min(16, m.first + m.count - n);
+    let limit = min(32, m.first + m.count - n);
     while run < limit && slot + run <= count {
         let ptr = if slot + run == count { 8 } else { cell_offset(parent, false, slot + run) };
         if ptr < 0 || binary::u32be(parent, ptr) != n + run || !sqlite::live_page(n + run)
             || latest_frame(w, n + run) != 0 { break; }
         run += 1;
     }
-    if linux::read_region(m.region, (n - m.first) * 4096, batch_buf[..run * 4096]) != 0 {
-        m.disabled = true;
-        return fetch(w, n);
+    var done_bytes = 0;
+    let total_bytes = run * 4096;
+    while done_bytes < total_bytes {
+        let take = min(total_bytes - done_bytes, 65536);
+        if linux::read_region(m.region, (n - m.first) * 4096 + done_bytes, batch_buf[done_bytes..done_bytes + take]) != 0 {
+            m.disabled = true;
+            return fetch(w, n);
+        }
+        done_bytes += take;
     }
     m.start = n;
     m.stop = n + run;
@@ -1187,9 +1299,28 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
             for i in count {
                 var pos: i64 = binary::u16be(page,8+2*i);
                 if pos < first || pos >= 4096 { return -1; }
-                let size,ok = sqlite::read_varint(page,pos);
-                let id,complete = sqlite::read_varint(page,pos);
-                if !ok || !complete || size <= 0 || size > sqlite::MAX_MUTABLE_RECORD || id <= previous { return -1; }
+                var size: i64 = page[pos];
+                if size < 128 { pos += 1; }
+                else if pos + 1 < 4096 && page[pos + 1] < 128 {
+                    size = ((size & 127) << 7) | (page[pos + 1] as i64);
+                    pos += 2;
+                } else {
+                    let sv,ok = sqlite::read_varint(page,pos);
+                    if !ok { return -1; }
+                    size = sv;
+                }
+                if pos >= 4096 { return -1; }
+                var id: i64 = page[pos];
+                if id < 128 { pos += 1; }
+                else if pos + 1 < 4096 && page[pos + 1] < 128 {
+                    id = ((id & 127) << 7) | (page[pos + 1] as i64);
+                    pos += 2;
+                } else {
+                    let iv,complete = sqlite::read_varint(page,pos);
+                    if !complete { return -1; }
+                    id = iv;
+                }
+                if size <= 0 || size > sqlite::MAX_MUTABLE_RECORD || id <= previous { return -1; }
                 previous = id;
                 if size <= 4061 {
                     if size > 4096-pos { return -1; }

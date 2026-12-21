@@ -15,15 +15,15 @@ ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("BUILD_OUT", ROOT / "build")).resolve()
 OPT = os.getenv("GOOSE_OPT", "-O2")
 GOOSE = "goose-to-wasm-v2026.6-13-linux-x64"
-REV = "887beeb6a6188c3a74da523b608930b897b1fa35"
+REV = "16e3051db9fd187644200c4d74f563ba85a9a4e9"
 ARCHIVES = [
     (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-13/{GOOSE}.tar.gz",
      "45a83e203fb17405bcb92fba7d3a70066d9185286fd5cd20a0077dd0d89ac7b2"),
-    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.21/"
-     "wtime-aot-v0.18.21-x86_64-unknown-linux-gnu.tar.gz",
-     "757a72cb681f0adce8c250e70b7261c846803252e5706c0df805ec17ee0b5c26"),
+    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.27/"
+     "wtime-aot-v0.18.27-x86_64-unknown-linux-gnu.tar.gz",
+     "6337a7ea40b8da4477c5f42514715c0cfaba51b3f3486d19f4056c9f7c74bf9b"),
     (f"https://codeload.github.com/mewhhaha/wtime/tar.gz/{REV}",
-     "ce208685b924e4c087ef0e30033c579c1b3f92c602212cb786983777380631fb"),
+     "61b25cdb1b9ae1466e51a9d405567146acc54d3675dadae6304c3285aab3b96a"),
 ]
 
 
@@ -173,7 +173,13 @@ def install_runner_bindings(wtime_root):
             ('if wdec::mod_slice(m, imp.module_span) != "env" || wdec::mod_slice(m, imp.name_span) != name { continue; }',
              'if gl_binding(m, imp) != name && (name == "gl_expire" || name == "gl_pin_cpu" || name == "gl_fma64" || name == "gl_fma32" || wdec::mod_slice(m, imp.module_span) != "env" || wdec::mod_slice(m, imp.name_span) != name) { continue; }'),
     ]
-    if "implicit_guards" in (aot / "x64_codegen.goose").read_text():
+    cg_text = (aot / "x64_codegen.goose").read_text()
+    if "if a.implicit_guards || a.implicit_guards64 { x64_install_guard_sigsegv(a, trap_lbl, guard_window); }" in cg_text:
+        cg_edits.append(
+            ('if a.implicit_guards || a.implicit_guards64 { x64_install_guard_sigsegv(a, trap_lbl, guard_window); }',
+             'if a.implicit_guards || a.implicit_guards64 {\n        let skip_sig = x64_new_label(a);\n        x64_mov_rm(a,true,RAX,R15,976);\n        x64_test_rr(a,true,RAX,RAX);\n        x64_jcc(a,CC_NE,skip_sig);\n        x64_install_guard_sigsegv(a, trap_lbl, guard_window);\n        x64_bind(a,skip_sig);\n    }'),
+        )
+    elif "implicit_guards" in cg_text:
         cg_edits.append(
             ('if a.implicit_guards { x64_install_guard_sigsegv(a, trap_lbl); }',
              'if a.implicit_guards {\n        let skip_sig = x64_new_label(a);\n        x64_mov_rm(a,true,RAX,R15,976);\n        x64_test_rr(a,true,RAX,RAX);\n        x64_jcc(a,CC_NE,skip_sig);\n        x64_install_guard_sigsegv(a, trap_lbl);\n        x64_bind(a,skip_sig);\n    }'),
@@ -243,7 +249,7 @@ def build(stage, sources, native_runner=False, large_host=False, *, lower=None):
         flags = ["--target", "wasm-direct", "--wasm-memory64", "--wasm-max-pages",
                  pages, "--cache-dir", str(cache), OPT, "-o", str(wasm)]
         if native_runner:
-            wtime.build_linux_host(goosew, flags, memory_views=True)
+            wtime.build_linux_host(goosew, ["--reachable-program", *flags], memory_views=True)
         else:
             subprocess.run([goosew, source.resolve(), *flags], check=True)
         if lower is not None:

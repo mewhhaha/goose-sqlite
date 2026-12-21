@@ -236,6 +236,50 @@ fn edit_index(w: Window&, loc: Location&, key: sqlite::IndexKey, adding: bool) -
     return repair(w,loc.keys,loc.keys.depth,node,!adding,replacement);
 }
 
+var edit_rec_buf: u8[4096] = [0;4096];
+
+inline fn put_varint(buf: u8[:], pos: i64&, value: i64) {
+    var v = value as! u64;
+    if v < 128 {
+        buf[pos] = v as! u8;
+        pos += 1;
+        return;
+    }
+    if v < 16384 {
+        buf[pos] = ((v >> 7) | 128) as! u8;
+        buf[pos + 1] = (v & 127) as! u8;
+        pos += 2;
+        return;
+    }
+    var tmp: u8[9] = [0; 9];
+    var n = 0;
+    if (v >> 56) != 0 {
+        tmp[0] = (v & 255) as! u8;
+        v >>= 8;
+        n = 1;
+        for _ in 8 {
+            tmp[n] = ((v & 127) | 128) as! u8;
+            v >>= 7;
+            n += 1;
+        }
+    } else {
+        tmp[0] = (v & 127) as! u8;
+        v >>= 7;
+        n = 1;
+        while v != 0 {
+            tmp[n] = ((v & 127) | 128) as! u8;
+            v >>= 7;
+            n += 1;
+        }
+    }
+    var k = n - 1;
+    while k >= 0 {
+        buf[pos] = tmp[k];
+        pos += 1;
+        k -= 1;
+    }
+}
+
 // Fast path for single-leaf non-overflow UPDATEs: overwrite exact-size
 // cell in place or repack only this leaf when no sibling merge is needed.
 // Returns 1 on success, 0 to fall back to balance(), -1 on error.
@@ -253,13 +297,16 @@ fn update_leaf_fast(w: Window&, loc: Location, record: const u8[:]) -> i64 {
     if old_local != old_size { return 0; }
     let end = pos + old_local;
     if end > 4096 { return -1; }
-    var encoded: u8[>..] = [];
-    sqlite::write_varint(encoded,record.len);
-    sqlite::write_varint(encoded,loc.id);
-    encoded.append(record);
+    if record.len > 4061 { return 0; }
+    var elen = 0;
+    put_varint(edit_rec_buf[..], elen, record.len);
+    put_varint(edit_rec_buf[..], elen, loc.id);
+    edit_rec_buf[elen..elen + record.len].move_from(record);
+    elen += record.len;
+    let encoded = edit_rec_buf[..elen];
     if encoded.len == end - off {
         scratch_page[..].move_from(data);
-        scratch_page[off..end].move_from(encoded[..]);
+        scratch_page[off..end].move_from(encoded);
         return if stage_page(w,loc.leaf,scratch_page[..]) { 1 } else { -1 };
     }
     // Only skip sibling rebalancing when not shrinking a non-root leaf below half full.
@@ -273,7 +320,7 @@ fn update_leaf_fast(w: Window&, loc: Location, record: const u8[:]) -> i64 {
             if loc.id <= prev { return -1; }
             prev = loc.id;
             total_cell_bytes += encoded.len;
-            if sqlite::insert_encoded(scratch_page[..],0,i,encoded[..],"").len != 0 { return 0; }
+            if sqlite::insert_encoded(scratch_page[..],0,i,encoded,"").len != 0 { return 0; }
         } else {
             let coff = cell_offset(data,true,i);
             if coff < 0 { return -1; }
@@ -297,6 +344,50 @@ fn mutate_window(w: Window&, key: sqlite::IndexKey, record: const u8[:],
                  expiry: bool, cutoff: i64) -> i64 {
     w.operation += 1;
     var loc = Location {};
+    // Zero-allocation fast path for local non-overflow worker_kv UPDATEs.
+    if w.target == sqlite::Target.Shard && record.len > 0 && record.len <= 4061 && key.arity == 3 {
+        let hit = index_seek(w,key,loc);
+        if hit < 0 { return -1; }
+        if hit == 1 {
+            if !table_seek(w,loc,false) { return -1; }
+            let data = fetch(w,loc.leaf);
+            let count = node_count(data,true);
+            if count < 1 || data[0] != 13 || loc.slot < 0 || loc.slot >= count { return -1; }
+            let off = cell_offset(data,true,loc.slot);
+            if off < 0 { return -1; }
+            var pos = off;
+            let old_size,ok = sqlite::read_varint(data,pos);
+            let old_id,valid = sqlite::read_varint(data,pos);
+            if !ok || !valid || old_id != loc.id || old_size <= 0 || old_size > record_limit(w) { return -1; }
+            let old_local = sqlite::local_size(4096,old_size);
+            if old_local == old_size && pos + old_local <= 4096 {
+                let payload = data[pos..pos+old_size];
+                var vals: sqlite::Value[7] = [sqlite::Value {}; 7];
+                if sqlite::decode_fixed(payload,vals[..]) != 7
+                    || !sqlite::valid_record(3,vals[..],9223372036854775807,false)
+                    || vals[3].end - vals[3].start > sqlite::MAX_BLOB { return -1; }
+                for i in 3 {
+                    if payload[vals[i].start..vals[i].end] != key.parts[i] { return -1; }
+                }
+                let fast = update_leaf_fast(w,loc,record);
+                if fast < 0 { return -1; }
+                if fast == 1 { return 1; }
+                return if balance(w,loc,record,false,0) { 1 } else { -1 };
+            }
+            // Existing row has overflow; validate via full window_row before updating.
+            var orow = sqlite::Row {};
+            if !window_row(w,loc.leaf,loc.slot,orow) || orow.rowid != loc.id
+                || !sqlite::valid_record(3,orow.values[..],9223372036854775807,false)
+                || sqlite::bytes(orow,orow.values[3]).len > sqlite::MAX_BLOB { return -1; }
+            for i in 3 { if sqlite::bytes(orow,orow.values[i]) != key.parts[i] { return -1; } }
+            return if balance(w,loc,record,false,0) { 1 } else { -1 };
+        }
+        // Key absent: insert path.
+        if !table_seek(w,loc,true) { return -1; }
+        if !balance(w,loc,record,true,0) { return -1; }
+        if !edit_index(w,loc,key,true) { return -1; }
+        return 1;
+    }
     var row = sqlite::Row {};
     let hit = locate(w,key,loc,row);
     if hit < 0 { return -1; }
@@ -350,7 +441,7 @@ fn publish_window_buf<S,R>(w: Window&, r: WalReader&, dir: const linux::Director
     }
     let pages = sqlite::prepared_extent(db,w.added,w.numbers[..],w.frames[..],24,w.target == sqlite::Target.Cache);
     if pages == 0 { return sqlite::Outcome.Rejected; }
-    if !confirm_slot(r) || w.mx != binary::u32le(r.header[..],16) { return sqlite::Outcome.Busy; }
+    if !confirm_slot(r,true) || w.mx != binary::u32le(r.header[..],16) { return sqlite::Outcome.Busy; }
     var physical: i64 = -1;
     if w.mx == 0 {
         let empty = if known_wal_size >= 0 && known_shm_size >= 0 {

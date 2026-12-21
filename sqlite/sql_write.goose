@@ -126,7 +126,7 @@ fn commit_window(c: Connection&, w: pager_linux::Window&, use_writer_region: boo
             let size = writer_zero_size;
             let has_p1 = writer_has_page1;
             let same = c.reader.slot == 0 && c.reader.header[..] == writer_zero_header[..]
-                && pager_linux::confirm_slot(c.reader);
+                && pager_linux::confirm_slot(c.reader,true);
             forget_writer(c.db);
             if same {
                 w.size = size;
@@ -204,8 +204,8 @@ fn acquire(c: Connection&) -> i64 {
         if linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,1) != 0 { close(c.db); return -1; }
         return if linux::lock_busy(ckpt) { -2 } else { -1 };
     }
-    if pager_linux::index_header(c.reader.region,c.reader.header[..]) {
-        let pin = pager_linux::pin_slot(c.reader,true,false,c.reader.may_backfill);
+    if pager_linux::index_header(c.reader.region,c.reader.header[..],-1,true) {
+        let pin = pager_linux::pin_slot(c.reader,true,false,c.reader.may_backfill,true);
         if pin == pager_linux::Pin.Pinned {
             c.reader.pinned = true;
             c.active = true;
@@ -394,6 +394,9 @@ fn put(c: Connection&, tx: Pending&) -> i64 {
     return 0;
 }
 
+var commit_rec_buf: u8[>..] = [];
+var commit_floor_buf: u8[>..] = [];
+
 fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqlite::Mutation[:], hook: S&) -> sqlite::Outcome {
     var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
     w.budget = sqlite::WINDOW_DIRTY;
@@ -430,21 +433,24 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
             if highest < 0 || highest > pending.floor-pending.count { forget_writer(c.db); return sqlite::Outcome.Rejected; }
         }
     }
-    var floor: u8[>..] = [3,0,sqlite::positive_type(pending.floor)];
-    sqlite::positive_body(floor,pending.floor);
+    commit_floor_buf.clear();
+    commit_floor_buf.push(3);
+    commit_floor_buf.push(0);
+    commit_floor_buf.push(sqlite::positive_type(pending.floor));
+    sqlite::positive_body(commit_floor_buf,pending.floor);
+    var fprefix: u8[2] = [commit_floor_buf.len as! u8, 1];
     pager_linux::scratch_page[..].move_from(pager_linux::ZERO_BLOCK[..4096]);
     sqlite::clear_leaf(pager_linux::scratch_page[..],13);
-    if sqlite::insert_leaf(pager_linux::scratch_page[..],0,1,floor[..]).len != 0
+    if sqlite::insert_encoded(pager_linux::scratch_page[..],0,0,fprefix[..],commit_floor_buf[..]).len != 0
         || !pager_linux::stage_page(w,2,pager_linux::scratch_page[..]) { forget_writer(c.db); return sqlite::Outcome.Rejected; }
-    var record: u8[>..] = [];
     let base = pending.floor-pending.count;
     for op,i in ops {
         // DD may coalesce commands but reserves all revision positions.
-        record.clear();
-        sqlite::kv_record(record,op,base+pending.positions[i]);
+        commit_rec_buf.clear();
+        sqlite::kv_record(commit_rec_buf,op,base+pending.positions[i]);
         let k = op.identity;
         let key = sqlite::IndexKey { parts: [k.worker,k.binding,k.key,""], arity: 3, rowid: 0, slot: 0 };
-        if pager_linux::mutate_window(w,key,record[..],false,0) != 1 { forget_writer(c.db); return sqlite::Outcome.Rejected; }
+        if pager_linux::mutate_window(w,key,commit_rec_buf[..],false,0) != 1 { forget_writer(c.db); return sqlite::Outcome.Rejected; }
     }
     let outcome = if use_writer_region {
         pager_linux::publish_window_buf(w,c.reader,c.dir,hook,word_reader,writer_region,wal_sz,shm_sz)
@@ -454,7 +460,7 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
     forget_writer(c.db);
     if outcome == sqlite::Outcome.Committed {
         var next_hdr: u8[48] = [0;48];
-        if pager_linux::index_header(c.reader.region,next_hdr[..]) && w.numbers.len > 0 {
+        if pager_linux::index_header(c.reader.region,next_hdr[..],-1,true) && w.numbers.len > 0 {
             let p1 = pager_linux::staged_payload(w,w.numbers.len-1);
             let next_change = binary::u32be(p1,24);
             c.proven_header[..].move_from(next_hdr[..]);

@@ -208,7 +208,7 @@ fn publish_suffix_reader<S,R>(r: WalReader&, mx: i64, frames: u8[:], buf: u8[>..
     let active = sqlite::index_bytes(mx);
     buf.resize(sqlite::index_bytes(last),0);
     if !map_index(r,buf.len,true,observer,known_shm_size) { return sqlite::Outcome.Failed; }
-    if (known_physical < 0 && !confirm_slot(r)) || !lookup_matches_reader(r,buf[..active],reader) {
+    if (known_physical < 0 && !confirm_slot(r,true)) || !lookup_matches_reader(r,buf[..active],reader) {
         return sqlite::Outcome.RecoveryRequired;
     }
     // Old index capacity survives TRUNCATE. Only clear newly entered
@@ -268,7 +268,7 @@ fn publish_frames<S>(r: const WalReader&, mx: i64, start: i64, frames: const u8[
         return sqlite::Outcome.Uncertain;
     }
     var check: u8[48] = [0; 48];
-    if !index_header(r.region,check[..]) || check[..] != header[..] { return sqlite::Outcome.Uncertain; }
+    if !index_header(r.region,check[..],-1,true) || check[..] != header[..] { return sqlite::Outcome.Uncertain; }
     return sqlite::Outcome.Committed;
 }
 
@@ -459,7 +459,7 @@ fn publish_generation_reader<S,R>(r: WalReader&, dir: const linux::Directory&, p
     let readers = linux::lock_exclusive(r.shm,WAL_READ+1,4);
     if linux::lock_busy(readers) { return sqlite::Outcome.Busy; }
     if readers != 0 { return sqlite::Outcome.Failed; }
-    let cleared = confirm_slot(r) && clear_generation_reader(r,observer,reader);
+    let cleared = confirm_slot(r,true) && clear_generation_reader(r,observer,reader);
     if linux::unlock(r.shm,WAL_READ+1,4) != 0 || !cleared { return sqlite::Outcome.Failed; }
     observer.phase("locked",0);
     if !write_header(r,prefix,observer) { return sqlite::Outcome.Uncertain; }
