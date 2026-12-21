@@ -39,15 +39,23 @@ if [[ -z "${GOOSEW:-}" ]]; then
     fi
     GOOSEW="toolchain/$pkg/bin/goosew"
 fi
+wtime_ver=v0.18.28
+wtime_archive_sha=2268bc231bd9d533cbc9d847989a634e01f35b783f7be395add390feeb71ffff
+wtime_bin_sha=ab9706ebf145542633a289c489e10a5e0f400505020668605b8865613c991ab0
 if [[ -z "${WTIME_AOT:-}" ]]; then
-    if [[ ! -x "toolchain/wtime/wtime-aot" ]]; then
-        if [[ -x "$HOME/.local/opt/wtime-v0.18.27/wtime-aot" ]]; then
+    if [[ ! -x "toolchain/wtime/wtime-aot" ]] || ! echo "$wtime_bin_sha  toolchain/wtime/wtime-aot" | sha256sum --check --status; then
+        rm -f toolchain/wtime/wtime-aot
+        if [[ -x "$HOME/.local/opt/wtime-$wtime_ver/wtime-aot" ]] && echo "$wtime_bin_sha  $HOME/.local/opt/wtime-$wtime_ver/wtime-aot" | sha256sum --check --status; then
             mkdir -p toolchain/wtime
-            ln -sfn "$HOME/.local/opt/wtime-v0.18.27/wtime-aot" toolchain/wtime/wtime-aot
+            ln -sfn "$HOME/.local/opt/wtime-$wtime_ver/wtime-aot" toolchain/wtime/wtime-aot
         else
-            fetch "https://github.com/mewhhaha/wtime/releases/download/v0.18.27/wtime-aot-v0.18.27-x86_64-unknown-linux-gnu.tar.gz" \
-                6337a7ea40b8da4477c5f42514715c0cfaba51b3f3486d19f4056c9f7c74bf9b toolchain/wtime
+            fetch "https://github.com/mewhhaha/wtime/releases/download/$wtime_ver/wtime-aot-$wtime_ver-x86_64-unknown-linux-gnu.tar.gz" \
+                "$wtime_archive_sha" toolchain/wtime
         fi
+        echo "$wtime_bin_sha  toolchain/wtime/wtime-aot" | sha256sum --check --status || {
+            echo "Checksum mismatch for toolchain/wtime/wtime-aot" >&2
+            exit 1
+        }
     fi
     WTIME_AOT=toolchain/wtime/wtime-aot
 fi
