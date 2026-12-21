@@ -2,6 +2,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset GOOSEW WTIME_AOT
+if grep -q '\[always\]' /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null; then
+    /usr/bin/python3 -c 'import ctypes, sys; sys.exit(0 if ctypes.CDLL(None).prctl(42, 0, 0, 0, 0) == 1 else 1)' || {
+        echo 'error: transparent_hugepage/enabled is [always]; qualification requires madvise/never (Debian 13 default) or PR_SET_THP_DISABLE=1' >&2
+        exit 2
+    }
+fi
 case "${1:-release}" in
     fast) opt=-O0; flags=(-O0 --debug) ;;
     release) opt=-O2; flags=(-O2) ;;

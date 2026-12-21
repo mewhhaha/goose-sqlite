@@ -28,6 +28,11 @@ var scan_branch: u8[4096] = [0;4096];
 // (scan_pages <= 34 frames = 140080B, revision_page <= 16 pages = 65536B,
 // read_kv_direct = 12288B, read_floor_direct = 8192B). Keeps RSS < 16 MiB.
 var batch_buf: u8[140080] = [0;140080];
+// Process-local audit MAP_SHARED slots (serialized single-threaded worker).
+// Held at module scope so a failed linux::unmap preserves its token across
+// local Window lifetimes and retries cleanly before any future map_shared.
+var audit_reg0: linux::Region = linux::Region {};
+var audit_reg1: linux::Region = linux::Region {};
 
 fn zero_buffer(buf: u8[>..]&, length: i64) {
     while buf.len < length {
@@ -68,12 +73,10 @@ root struct Window {
     a: i64 = 0,
     b: i64 = 0,
     audit_active: bool = false,
-    audit_reg0: linux::Region = linux::Region {},
     audit_first0: i64 = 0,
     audit_count0: i64 = 0,
     audit_start0: i64 = 0,
     audit_stop0: i64 = 0,
-    audit_reg1: linux::Region = linux::Region {},
     audit_first1: i64 = 0,
     audit_count1: i64 = 0,
     audit_start1: i64 = 0,
@@ -106,18 +109,39 @@ fn clear_window(w: Window&) {
     w.a = 0;
     w.b = 0;
     w.audit_active = false;
-    w.audit_reg0 = linux::Region {};
+    let _ = audit_release_slots(w);
+    w.audit_lru = 0;
+    w.audit_disabled = false;
+}
+
+// Attempt to unmap both audit MAP_SHARED slots independently, preserving each
+// Region token if linux::unmap fails so no shared-region slot is leaked.
+fn audit_release_slots(w: Window&) -> bool {
+    var ok0 = true;
+    if audit_reg0.token != 0 {
+        if linux::unmap(audit_reg0) == 0 {
+            audit_reg0 = linux::Region {};
+        } else {
+            ok0 = false;
+        }
+    }
     w.audit_first0 = 0;
     w.audit_count0 = 0;
     w.audit_start0 = 0;
     w.audit_stop0 = 0;
-    w.audit_reg1 = linux::Region {};
+    var ok1 = true;
+    if audit_reg1.token != 0 {
+        if linux::unmap(audit_reg1) == 0 {
+            audit_reg1 = linux::Region {};
+        } else {
+            ok1 = false;
+        }
+    }
     w.audit_first1 = 0;
     w.audit_count1 = 0;
     w.audit_start1 = 0;
     w.audit_stop1 = 0;
-    w.audit_lru = 0;
-    w.audit_disabled = false;
+    return ok0 && ok1;
 }
 
 fn large_base(file: const linux::File&) -> bool {
@@ -203,10 +227,12 @@ fn fetch(w: Window&, n: i64) -> const u8[:] {
 fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
     let base_pages = w.size / 4096;
     if n >= w.audit_start0 && n < w.audit_stop0 {
+        w.audit_lru = 1;
         let off = (n - w.audit_start0) * 4096;
         return batch_buf[off..off + 4096];
     }
     if n >= w.audit_start1 && n < w.audit_stop1 {
+        w.audit_lru = 0;
         let off = 32768 + (n - w.audit_start1) * 4096;
         return batch_buf[off..off + 4096];
     }
@@ -221,15 +247,21 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
         let aligned = 1 + ((n - 1) / SCAN_PAGES) * SCAN_PAGES;
         let cnt = min(SCAN_PAGES, base_pages - aligned + 1);
         if w.audit_lru == 0 {
-            if w.audit_reg0.token != 0 && linux::unmap(w.audit_reg0) != 0 {
-                w.audit_disabled = true;
-                return "";
+            if audit_reg0.token != 0 {
+                if linux::unmap(audit_reg0) != 0 {
+                    w.audit_count0 = 0;
+                    w.audit_start0 = 0;
+                    w.audit_stop0 = 0;
+                    w.audit_disabled = true;
+                    return "";
+                }
+                audit_reg0 = linux::Region {};
             }
             w.audit_first0 = aligned;
             w.audit_count0 = cnt;
             w.audit_start0 = 0;
             w.audit_stop0 = 0;
-            if linux::map_shared(w.db, (aligned - 1) * 4096, cnt * 4096, false, w.audit_reg0) != 0 {
+            if linux::map_shared(w.db, (aligned - 1) * 4096, cnt * 4096, false, audit_reg0) != 0 {
                 w.audit_count0 = 0;
                 w.audit_disabled = true;
                 return "";
@@ -237,15 +269,21 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
             use0 = true;
             w.audit_lru = 1;
         } else {
-            if w.audit_reg1.token != 0 && linux::unmap(w.audit_reg1) != 0 {
-                w.audit_disabled = true;
-                return "";
+            if audit_reg1.token != 0 {
+                if linux::unmap(audit_reg1) != 0 {
+                    w.audit_count1 = 0;
+                    w.audit_start1 = 0;
+                    w.audit_stop1 = 0;
+                    w.audit_disabled = true;
+                    return "";
+                }
+                audit_reg1 = linux::Region {};
             }
             w.audit_first1 = aligned;
             w.audit_count1 = cnt;
             w.audit_start1 = 0;
             w.audit_stop1 = 0;
-            if linux::map_shared(w.db, (aligned - 1) * 4096, cnt * 4096, false, w.audit_reg1) != 0 {
+            if linux::map_shared(w.db, (aligned - 1) * 4096, cnt * 4096, false, audit_reg1) != 0 {
                 w.audit_count1 = 0;
                 w.audit_disabled = true;
                 return "";
@@ -259,9 +297,9 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
     let run = min(8, sfirst + scount - n);
     let bbase = if use0 { 0 } else { 32768 };
     let rc = if use0 {
-        linux::read_region(w.audit_reg0, (n - sfirst) * 4096, batch_buf[bbase..bbase + run * 4096])
+        linux::read_region(audit_reg0, (n - sfirst) * 4096, batch_buf[bbase..bbase + run * 4096])
     } else {
-        linux::read_region(w.audit_reg1, (n - sfirst) * 4096, batch_buf[bbase..bbase + run * 4096])
+        linux::read_region(audit_reg1, (n - sfirst) * 4096, batch_buf[bbase..bbase + run * 4096])
     };
     if rc != 0 {
         w.audit_disabled = true;
@@ -1228,39 +1266,19 @@ fn next_key(w: Window&, path: Path&, arity: i64, row: sqlite::Row&) -> i64 {
 }
 
 // Run complete shard audit over an already-pinned immutable Window using a
-// bounded 1 MiB read-only MAP_SHARED window for unshadowed base pages,
-// always unmapping before return.
+// bounded 2 x 1 MiB read-only MAP_SHARED window for unshadowed base pages,
+// always preserving failed unmap tokens for subsequent retry.
 fn audit_window_shard(w: Window&) -> bool {
-    w.audit_reg0 = linux::Region {};
-    w.audit_first0 = 0;
-    w.audit_count0 = 0;
-    w.audit_start0 = 0;
-    w.audit_stop0 = 0;
-    w.audit_reg1 = linux::Region {};
-    w.audit_first1 = 0;
-    w.audit_count1 = 0;
-    w.audit_start1 = 0;
-    w.audit_stop1 = 0;
+    let pre_clean = audit_release_slots(w);
     w.audit_lru = 0;
-    w.audit_disabled = false;
+    w.audit_disabled = !pre_clean;
     w.audit_active = true;
     let ok = sqlite::audit_shard(w, w.pages);
     w.audit_active = false;
-    let u0 = w.audit_reg0.token == 0 || linux::unmap(w.audit_reg0) == 0;
-    let u1 = w.audit_reg1.token == 0 || linux::unmap(w.audit_reg1) == 0;
-    w.audit_reg0 = linux::Region {};
-    w.audit_first0 = 0;
-    w.audit_count0 = 0;
-    w.audit_start0 = 0;
-    w.audit_stop0 = 0;
-    w.audit_reg1 = linux::Region {};
-    w.audit_first1 = 0;
-    w.audit_count1 = 0;
-    w.audit_start1 = 0;
-    w.audit_stop1 = 0;
+    let post_clean = audit_release_slots(w);
     w.audit_lru = 0;
-    w.audit_disabled = false;
-    return ok && u0 && u1;
+    w.audit_disabled = !post_clean;
+    return ok && post_clean;
 }
 
 // Only on admission and recovery. Preserve the page window and avoid
