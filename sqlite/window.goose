@@ -67,6 +67,19 @@ root struct Window {
     mx: i64 = 0,
     a: i64 = 0,
     b: i64 = 0,
+    audit_active: bool = false,
+    audit_reg0: linux::Region = linux::Region {},
+    audit_first0: i64 = 0,
+    audit_count0: i64 = 0,
+    audit_start0: i64 = 0,
+    audit_stop0: i64 = 0,
+    audit_reg1: linux::Region = linux::Region {},
+    audit_first1: i64 = 0,
+    audit_count1: i64 = 0,
+    audit_start1: i64 = 0,
+    audit_stop1: i64 = 0,
+    audit_lru: i64 = 0,
+    audit_disabled: bool = false,
 }
 
 fn clear_window(w: Window&) {
@@ -92,6 +105,19 @@ fn clear_window(w: Window&) {
     w.mx = 0;
     w.a = 0;
     w.b = 0;
+    w.audit_active = false;
+    w.audit_reg0 = linux::Region {};
+    w.audit_first0 = 0;
+    w.audit_count0 = 0;
+    w.audit_start0 = 0;
+    w.audit_stop0 = 0;
+    w.audit_reg1 = linux::Region {};
+    w.audit_first1 = 0;
+    w.audit_count1 = 0;
+    w.audit_start1 = 0;
+    w.audit_stop1 = 0;
+    w.audit_lru = 0;
+    w.audit_disabled = false;
 }
 
 fn large_base(file: const linux::File&) -> bool {
@@ -174,8 +200,90 @@ fn fetch(w: Window&, n: i64) -> const u8[:] {
     return pinned_page(w,n);
 }
 
+fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
+    let base_pages = w.size / 4096;
+    if n >= w.audit_start0 && n < w.audit_stop0 {
+        let off = (n - w.audit_start0) * 4096;
+        return batch_buf[off..off + 4096];
+    }
+    if n >= w.audit_start1 && n < w.audit_stop1 {
+        let off = 32768 + (n - w.audit_start1) * 4096;
+        return batch_buf[off..off + 4096];
+    }
+    var use0 = false;
+    if w.audit_count0 > 0 && n >= w.audit_first0 && n - w.audit_first0 < w.audit_count0 {
+        use0 = true;
+        w.audit_lru = 1;
+    } else if w.audit_count1 > 0 && n >= w.audit_first1 && n - w.audit_first1 < w.audit_count1 {
+        use0 = false;
+        w.audit_lru = 0;
+    } else {
+        let aligned = 1 + ((n - 1) / SCAN_PAGES) * SCAN_PAGES;
+        let cnt = min(SCAN_PAGES, base_pages - aligned + 1);
+        if w.audit_lru == 0 {
+            if w.audit_reg0.token != 0 && linux::unmap(w.audit_reg0) != 0 {
+                w.audit_disabled = true;
+                return "";
+            }
+            w.audit_first0 = aligned;
+            w.audit_count0 = cnt;
+            w.audit_start0 = 0;
+            w.audit_stop0 = 0;
+            if linux::map_shared(w.db, (aligned - 1) * 4096, cnt * 4096, false, w.audit_reg0) != 0 {
+                w.audit_count0 = 0;
+                w.audit_disabled = true;
+                return "";
+            }
+            use0 = true;
+            w.audit_lru = 1;
+        } else {
+            if w.audit_reg1.token != 0 && linux::unmap(w.audit_reg1) != 0 {
+                w.audit_disabled = true;
+                return "";
+            }
+            w.audit_first1 = aligned;
+            w.audit_count1 = cnt;
+            w.audit_start1 = 0;
+            w.audit_stop1 = 0;
+            if linux::map_shared(w.db, (aligned - 1) * 4096, cnt * 4096, false, w.audit_reg1) != 0 {
+                w.audit_count1 = 0;
+                w.audit_disabled = true;
+                return "";
+            }
+            use0 = false;
+            w.audit_lru = 0;
+        }
+    }
+    let sfirst = if use0 { w.audit_first0 } else { w.audit_first1 };
+    let scount = if use0 { w.audit_count0 } else { w.audit_count1 };
+    let run = min(8, sfirst + scount - n);
+    let bbase = if use0 { 0 } else { 32768 };
+    let rc = if use0 {
+        linux::read_region(w.audit_reg0, (n - sfirst) * 4096, batch_buf[bbase..bbase + run * 4096])
+    } else {
+        linux::read_region(w.audit_reg1, (n - sfirst) * 4096, batch_buf[bbase..bbase + run * 4096])
+    };
+    if rc != 0 {
+        w.audit_disabled = true;
+        return "";
+    }
+    if use0 {
+        w.audit_start0 = n;
+        w.audit_stop0 = n + run;
+    } else {
+        w.audit_start1 = n;
+        w.audit_stop1 = n + run;
+    }
+    return batch_buf[bbase..bbase + 4096];
+}
+
 fn pinned_page(w: Window&, n: i64) -> const u8[:] {
     if !sqlite::live_page(n) || n > w.pages { return ""; }
+    if w.audit_active && w.numbers.len == 0 && !w.audit_disabled
+        && n <= w.size / 4096 && latest_frame(w, n) == 0 {
+        let mapped = audit_base_page(w, n);
+        if mapped.len == 4096 { return mapped; }
+    }
     w.clock += 1;
     var slot = 0;
     let used = w.used_slots;
@@ -1119,6 +1227,42 @@ fn next_key(w: Window&, path: Path&, arity: i64, row: sqlite::Row&) -> i64 {
     return 0;
 }
 
+// Run complete shard audit over an already-pinned immutable Window using a
+// bounded 1 MiB read-only MAP_SHARED window for unshadowed base pages,
+// always unmapping before return.
+fn audit_window_shard(w: Window&) -> bool {
+    w.audit_reg0 = linux::Region {};
+    w.audit_first0 = 0;
+    w.audit_count0 = 0;
+    w.audit_start0 = 0;
+    w.audit_stop0 = 0;
+    w.audit_reg1 = linux::Region {};
+    w.audit_first1 = 0;
+    w.audit_count1 = 0;
+    w.audit_start1 = 0;
+    w.audit_stop1 = 0;
+    w.audit_lru = 0;
+    w.audit_disabled = false;
+    w.audit_active = true;
+    let ok = sqlite::audit_shard(w, w.pages);
+    w.audit_active = false;
+    let u0 = w.audit_reg0.token == 0 || linux::unmap(w.audit_reg0) == 0;
+    let u1 = w.audit_reg1.token == 0 || linux::unmap(w.audit_reg1) == 0;
+    w.audit_reg0 = linux::Region {};
+    w.audit_first0 = 0;
+    w.audit_count0 = 0;
+    w.audit_start0 = 0;
+    w.audit_stop0 = 0;
+    w.audit_reg1 = linux::Region {};
+    w.audit_first1 = 0;
+    w.audit_count1 = 0;
+    w.audit_start1 = 0;
+    w.audit_stop1 = 0;
+    w.audit_lru = 0;
+    w.audit_disabled = false;
+    return ok && u0 && u1;
+}
+
 // Only on admission and recovery. Preserve the page window and avoid
 // rechecking unrelated rows on every subsequent indexed statement.
 fn admit_memory(w: Window&) -> bool {
@@ -1129,7 +1273,7 @@ fn admit_memory(w: Window&) -> bool {
     let index = fetch(w,6);
     if index.len != 4096 { return false; }
     if !split && index[0] == 10 { return true; }
-    return sqlite::audit_shard(w,w.pages) && window_floor(w) >= 0;
+    return audit_window_shard(w) && window_floor(w) >= 0;
 }
 
 // With the complete reset lock set, backfill directly from last frames.

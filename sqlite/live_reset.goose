@@ -359,7 +359,7 @@ fn repair_locked<S>(r: WalReader&, observer: S&) -> sqlite::Outcome {
 // before the first file change or repair of a shared header.
 fn verified_shard(w: Window&, prior: i64) -> bool {
     if prior < 0 || prior > w.mx || !window_catalog(w,sqlite::Target.Shard)
-        || window_floor(w) < 0 || !sqlite::audit_shard(w,w.pages) { return false; }
+        || window_floor(w) < 0 || !audit_window_shard(w) { return false; }
     if prior == 0 { return true; }
     var word: u8[4] = [0;4];
     return read_exact(w.wal,36+(prior-1)*sqlite::FRAME_SIZE,word[..])

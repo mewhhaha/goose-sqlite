@@ -124,16 +124,15 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_mov_rm(a, true, R9, RDI, 0);
         x64_cmp_rr(a, true, R9, RCX);
         x64_jcc(a, CC_NE, ret_ebadf);
-        // Validate offset: >= 0, (offset & 3) == 0, offset <= length - 4
+        // Validate offset: (offset & 3) == 0 and unsigned offset < length
+        // (gl_open enforces length > 0 and length % 4096 == 0, so this is
+        // equivalent to 0 <= offset <= length - 4 && (offset & 3) == 0).
         x64_mov_rm(a, true, RCX, RSP, 24); // offset
-        x64_test_rr(a, true, RCX, RCX);
-        x64_jcc(a, CC_L, ret_einval);
         x64_test_ri(a, false, RCX, 3);
         x64_jcc(a, CC_NE, ret_einval);
         x64_mov_rm(a, true, R9, RDI, 16);  // length
-        x64_sub_ri(a, true, R9, 4);
         x64_cmp_rr(a, true, RCX, R9);
-        x64_jcc(a, CC_G, ret_einval);
+        x64_jcc(a, CC_AE, ret_einval);
         x64_cmp_ri(a, true, RAX, 3);
         x64_jcc(a, CC_E, do_store);
         // op == 2: TSO aligned 32-bit acquire load (zero-extended into RAX)
@@ -142,9 +141,8 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         // op == 3: TSO aligned 32-bit release store
         x64_bind(a, do_store);
         x64_mov_rm(a, true, RDX, RSP, 8);  // value
-        x64_mov_rr(a, true, R9, RDX);
-        x64_shift_imm(a, true, 5, R9, 32); // value >> 32 must be 0
-        x64_test_rr(a, true, R9, R9);
+        x64_mov_rr(a, false, R9, RDX);     // zero-extend low 32 bits
+        x64_cmp_rr(a, true, R9, RDX);      // value >> 32 must be 0
         x64_jcc(a, CC_NE, ret_einval);
         x64_cmp_mi8(a, true, RDI, 24, 0);  // writable flag
         x64_jcc(a, CC_E, ret_eacces);
@@ -215,17 +213,14 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_test_rr(a, true, RDX, RDX);
         x64_jcc(a, CC_E, ret_ebadf);
 
-        // Validate size, offset, write, writable
-        x64_test_rr(a, true, RCX, RCX);      // size >= 0
-        x64_jcc(a, CC_L, ret_einval);
-        x64_cmp_ri(a, true, RCX, 65536);     // size <= 65536
-        x64_jcc(a, CC_G, ret_einval);
-        x64_test_rr(a, true, RDI, RDI);      // offset >= 0
-        x64_jcc(a, CC_L, ret_einval);
-        x64_mov_rm(a, true, RAX, RSI, 16);   // length
+        // Validate size (unsigned <= 65536), offset (unsigned <= length - size), write, writable.
+        x64_cmp_ri(a, true, RCX, 65536);     // rejects size < 0 and size > 65536
+        x64_jcc(a, CC_A, ret_einval);
+        x64_mov_rm(a, true, RAX, RSI, 16);   // length (> 0)
         x64_sub_rr(a, true, RAX, RCX);       // length - size
-        x64_cmp_rr(a, true, RDI, RAX);       // offset <= length - size
-        x64_jcc(a, CC_G, ret_einval);
+        x64_jcc(a, CC_B, ret_einval);        // size > length
+        x64_cmp_rr(a, true, RDI, RAX);       // rejects offset < 0 and offset > length - size
+        x64_jcc(a, CC_A, ret_einval);
 
         x64_cmp_ri(a, true, R11, 1);         // write in {0, 1}
         x64_jcc(a, CC_A, ret_einval);
@@ -254,20 +249,20 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_mov_rr(a, true, RSI, R8);        // src = guest
 
         x64_bind(a, copy_ready);
-        // If AVX2 is verified via CPUID (bit 1 of ctx[1008]) and size >= 32:
-        // align destination to 32 bytes for >= 128B (avoiding Zen 2 cache-line
-        // split stores), run 128B/iter + 32B/iter vmovdqu loops, then vzeroupper.
+        // For < 128B skip CPUID load and vzeroupper completely: use non-overlapping
+        // SSE2 64B/32B/16B/8B/1B steps with early exit when RCX reaches 0.
+        // For >= 128B with CPUID AVX2 (bit 1 of ctx[1008]): align RDI to 32B,
+        // run 128B/iter + 32B/iter vmovdqu loops, vzeroupper, then early-exit on 0.
         let copy_64 = x64_new_label(a);
+        let copy_32 = x64_new_label(a);
         let copy_avx2_128 = x64_new_label(a);
         let copy_avx2_32 = x64_new_label(a);
         let copy_avx2_done = x64_new_label(a);
-        x64_cmp_ri(a, true, RCX, 32);
+        x64_cmp_ri(a, true, RCX, 128);
         x64_jcc(a, CC_B, copy_64);
         x64_mov_rm(a, false, RAX, R15, 1008);
         x64_test_ri(a, false, RAX, 2);
         x64_jcc(a, CC_E, copy_64);
-        x64_cmp_ri(a, true, RCX, 128);
-        x64_jcc(a, CC_B, copy_avx2_32);
         // Copy initial 32 bytes unaligned, then advance to 32-byte aligned RDI.
         // Guest linear memory and MAP_SHARED regions are disjoint mappings.
         a.code.append([0xc5, 0xfe, 0x6f, 0x06]); // vmovdqu ymm0, [rsi]
@@ -306,12 +301,13 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_jmp(a, copy_avx2_32);
         x64_bind(a, copy_avx2_done);
         a.code.append([0xc5, 0xf8, 0x77]);             // vzeroupper
+        x64_test_rr(a, true, RCX, RCX);
+        x64_jcc(a, CC_E, ret_ok);
 
-        // Fast 64-byte unrolled XMM copy loop (4x movdqu load/store per iter),
-        // then 16-byte, 8-byte, and 1-byte tails.
+        // Fast non-overlapping SSE2 copy: 64B loop, 32B, 16B, 8B, 1B tails.
         x64_bind(a, copy_64);
         x64_cmp_ri(a, true, RCX, 64);
-        x64_jcc(a, CC_B, copy_small);
+        x64_jcc(a, CC_B, copy_32);
         x64_movdqu_rm(a, 0, RSI, 0);
         x64_movdqu_rm(a, 1, RSI, 16);
         x64_movdqu_rm(a, 2, RSI, 32);
@@ -323,11 +319,23 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_add_ri(a, true, RSI, 64);
         x64_add_ri(a, true, RDI, 64);
         x64_sub_ri(a, true, RCX, 64);
-        x64_jmp(a, copy_64);
+        x64_jcc(a, CC_E, ret_ok);
+        x64_cmp_ri(a, true, RCX, 64);
+        x64_jcc(a, CC_AE, copy_64);
+
+        x64_bind(a, copy_32);
+        x64_cmp_ri(a, true, RCX, 32);
+        x64_jcc(a, CC_B, copy_small);
+        x64_movdqu_rm(a, 0, RSI, 0);
+        x64_movdqu_rm(a, 1, RSI, 16);
+        x64_movdqu_mr(a, RDI, 0, 0);
+        x64_movdqu_mr(a, RDI, 16, 1);
+        x64_add_ri(a, true, RSI, 32);
+        x64_add_ri(a, true, RDI, 32);
+        x64_sub_ri(a, true, RCX, 32);
+        x64_jcc(a, CC_E, ret_ok);
 
         x64_bind(a, copy_small);
-        let copy_xmm = x64_new_label(a);
-        x64_bind(a, copy_xmm);
         x64_cmp_ri(a, true, RCX, 16);
         x64_jcc(a, CC_B, copy_qword);
         x64_movdqu_rm(a, 0, RSI, 0);
@@ -335,7 +343,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_add_ri(a, true, RSI, 16);
         x64_add_ri(a, true, RDI, 16);
         x64_sub_ri(a, true, RCX, 16);
-        x64_jmp(a, copy_xmm);
+        x64_jcc(a, CC_E, ret_ok);
 
         x64_bind(a, copy_qword);
         x64_cmp_ri(a, true, RCX, 8);
@@ -345,7 +353,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_add_ri(a, true, RSI, 8);
         x64_add_ri(a, true, RDI, 8);
         x64_sub_ri(a, true, RCX, 8);
-        x64_jmp(a, copy_qword);
+        x64_jcc(a, CC_E, ret_ok);
 
         x64_bind(a, copy_tail);
         x64_test_rr(a, true, RCX, RCX);
@@ -1198,22 +1206,18 @@ fn gl_vreg_shared(
     x64_mov_rm(a, true, RDX, RDI, 8);    // base (token no longer needed)
     x64_test_rr(a, true, RDX, RDX);
     x64_jcc(a, CC_E, ret_ebadf);
-    x64_test_rr(a, true, RCX, RCX);      // offset >= 0
-    x64_jcc(a, CC_L, ret_einval);
     x64_test_ri(a, false, RCX, 3);       // (offset & 3) == 0
     x64_jcc(a, CC_NE, ret_einval);
-    x64_mov_rm(a, true, RAX, RDI, 16);   // length
-    x64_sub_ri(a, true, RAX, 4);         // length - 4
-    x64_cmp_rr(a, true, RCX, RAX);       // offset <= length - 4
-    x64_jcc(a, CC_G, ret_einval);
+    x64_mov_rm(a, true, RAX, RDI, 16);   // length (> 0, multiple of 4096)
+    x64_cmp_rr(a, true, RCX, RAX);       // rejects offset < 0 and offset >= length
+    x64_jcc(a, CC_AE, ret_einval);
 
     if op_imm == 2 {
         x64_load_idx32(a, RAX, RDX, RCX);
         x64_jmp(a, done);
     } else {
-        x64_mov_rr(a, true, RAX, R11);
-        x64_shift_imm(a, true, 5, RAX, 32); // value >> 32 must be 0
-        x64_test_rr(a, true, RAX, RAX);
+        x64_mov_rr(a, false, RAX, R11);  // zero-extend low 32 bits
+        x64_cmp_rr(a, true, RAX, R11);   // value >> 32 must be 0
         x64_jcc(a, CC_NE, ret_einval);
         x64_cmp_mi8(a, true, RDI, 24, 0);   // writable
         x64_jcc(a, CC_E, ret_eacces);

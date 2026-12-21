@@ -222,8 +222,12 @@ fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false, writer: bool = f
         if rc != 0 { return Pin.Refused; }
         r.slot = 0;
         linux::shared_barrier();
+        var check: u8[48] = [0; 48];
         if linux::load_acquire(r.region, 96) != mx || linux::load_acquire(r.region, 100) != 0
-            || linux::load_acquire(r.region, 128) != mx || !consistent(r,mx,guarded) { return changed_header(r,retry); }
+            || linux::load_acquire(r.region, 128) != mx
+            || !index_header(r.region, check[..], -1, guarded) || check[..] != r.header[..] {
+            return changed_header(r,retry);
+        }
         return Pin.Pinned;
     }
     var busy = false;
