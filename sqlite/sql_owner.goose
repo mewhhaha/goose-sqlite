@@ -57,11 +57,6 @@ struct Connection {
     proven_pages: i64 = 0,
     proven_floor: i64 = 0,
     proven_page1_change: u32 = 0,
-    shard_audited: bool = false,
-    audited_header: u8[48] = [0;48],
-    audited_db_size: i64 = 0,
-    audited_pages: i64 = 0,
-    audited_page1_change: u32 = 0,
     reader: pager_linux::WalReader = pager_linux::WalReader {},
     db: i64 = 0,
     stmt: i64 = 0,
@@ -719,20 +714,7 @@ fn bound_key(c: const Connection&, cache: bool) -> sqlite::IndexKey {
 
 fn window_query(c: Connection&, w: pager_linux::Window&) -> i64 {
     let cache = w.target == sqlite::Target.Cache;
-    if c.plan == Plan.Wal {
-        if !pager_linux::admit_memory(w) { return -1; }
-        if w.target == sqlite::Target.Shard {
-            let p1 = pager_linux::fetch(w,1);
-            if p1.len == 4096 {
-                c.audited_header[..].move_from(c.reader.header[..]);
-                c.audited_db_size = w.size;
-                c.audited_pages = w.pages;
-                c.audited_page1_change = binary::u32be(p1,24);
-                c.shard_audited = true;
-            }
-        }
-        return 1;
-    }
+    if c.plan == Plan.Wal { return if pager_linux::admit_memory(w) { 1 } else { -1 }; }
     // A real INSERT belongs to the write path. During the unit accept
     // ON CONFLICT DO NOTHING only on a verified existing singleton.
     if startup_db != 0 && c.plan == Plan.Seed && pager_linux::window_floor(w) < 0 { return -1; }

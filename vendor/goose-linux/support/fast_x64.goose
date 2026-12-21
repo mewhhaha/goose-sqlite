@@ -1301,9 +1301,11 @@ fn gl_vreg_fma(
 }
 
 // Inline env::gl_shared for constant op 2 (load_acquire), 3 (store_release), 4 (barrier).
-// Uses the single-slot [R15+920/952/1000] active-region cache (maintained on map/unmap
-// and repopulated on cold miss) for a 6-instruction hot path while enforcing the exact
-// same token, generation, alignment, bounds, and writable checks.
+// Uses the private mapping registry at [R15+1016] (with active-slot cache at reg+8..31,
+// maintained on map/unmap and repopulated on cold miss) for a short hot path while
+// enforcing the exact same token, generation, alignment, bounds, and writable checks.
+// Context slots [R15+968..999] belong to gl_runtime() (disjoint from wtime MEM0_LEN_SLOT=968
+// because wtime's free_r13_r14 excludes support-enabled and memory64 modules).
 fn gl_vreg_shared(
     a: X64Asm&,
     vs: X64VState&,

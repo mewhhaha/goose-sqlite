@@ -76,9 +76,6 @@ fn attempt_reset<S>(c: Connection&, hook: S&, fast: bool = false) -> sqlite::Out
     if control != 0 { return pager_linux::lock_status(control); }
     var result = sqlite::Outcome.Rejected;
     var keep_floor = false;
-    var audited_ok = false;
-    var audited_pages: i64 = 0;
-    var audited_change: u32 = 0;
     var db_sz: i64 = 0;
     var wal_sz: i64 = 0;
     var shm_sz: i64 = 0;
@@ -107,15 +104,13 @@ fn attempt_reset<S>(c: Connection&, hook: S&, fast: bool = false) -> sqlite::Out
         let lock = linux::lock_exclusive(c.reader.shm,start,5-first);
         if lock == 0 {
             let trusted = fast && c.floor_proven && c.reader.header[..] == c.proven_header[..];
-            let audited = fast && c.shard_audited && c.reader.header[..] == c.audited_header[..];
             if extent {
                 if fast {
-                    result = pager_linux::backfill_and_reset_fast(c.reader,hook,c.target,word_reader,c.catalog,audited,c.audited_db_size,c.audited_pages,c.audited_page1_change,db_sz,shm_sz,known_phys,audited_pages,audited_change);
+                    result = pager_linux::backfill_and_reset_fast(c.reader,hook,c.target,word_reader,c.catalog,db_sz,shm_sz,known_phys);
                 } else {
                     result = pager_linux::backfill_and_reset(c.reader,hook,c.target);
                 }
                 keep_floor = trusted && result == sqlite::Outcome.Committed;
-                audited_ok = fast && result == sqlite::Outcome.Committed && audited_pages > sqlite::MAX_PAGER_PAGES;
             } else if c.target == sqlite::Target.None || c.target == sqlite::Target.Shard {
                 result = pager_linux::settle_shard(c.reader,mx,hook);
                 if result == sqlite::Outcome.Recovered {
@@ -123,7 +118,7 @@ fn attempt_reset<S>(c: Connection&, hook: S&, fast: bool = false) -> sqlite::Out
                     if result == sqlite::Outcome.Rejected { result = sqlite::Outcome.Uncertain; }
                 }
             }
-            if linux::unlock(c.reader.shm,start,5-first) != 0 { result = sqlite::Outcome.Uncertain; keep_floor = false; audited_ok = false; }
+            if linux::unlock(c.reader.shm,start,5-first) != 0 { result = sqlite::Outcome.Uncertain; keep_floor = false; }
         } else { result = pager_linux::lock_status(lock); }
     }
     if keep_floor {
@@ -132,16 +127,6 @@ fn attempt_reset<S>(c: Connection&, hook: S&, fast: bool = false) -> sqlite::Out
         } else { c.floor_proven = false; }
     } else if result != sqlite::Outcome.Busy {
         c.floor_proven = false;
-    }
-    if audited_ok {
-        if pager_linux::index_header(c.reader.region,c.audited_header[..]) {
-            c.audited_db_size = audited_pages*4096;
-            c.audited_pages = audited_pages;
-            c.audited_page1_change = audited_change;
-            c.shard_audited = true;
-        } else { c.shard_audited = false; }
-    } else if result != sqlite::Outcome.Busy {
-        c.shard_audited = false;
     }
     if linux::unlock(c.reader.shm,pager_linux::WAL_WRITE,3) != 0 { return sqlite::Outcome.Uncertain; }
     return result;

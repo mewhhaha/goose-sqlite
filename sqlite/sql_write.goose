@@ -417,9 +417,6 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
     let page1 = pager_linux::fetch(w,1);
     if page1.len != 4096 { forget_writer(c.db); return sqlite::Outcome.Rejected; }
     let change = binary::u32be(page1,24);
-    let was_audited = c.shard_audited && c.reader.header[..] == c.audited_header[..]
-        && w.size == c.audited_db_size && w.pages == c.audited_pages
-        && change == c.audited_page1_change;
     let proven = c.floor_proven && c.reader.header[..] == c.proven_header[..]
         && w.size == c.proven_db_size && w.pages == c.proven_pages
         && pending.initial == c.proven_floor && change == c.proven_page1_change;
@@ -466,22 +463,11 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
             c.proven_floor = pending.floor;
             c.proven_page1_change = next_change;
             c.floor_proven = true;
-            if was_audited {
-                c.audited_header[..].move_from(next_hdr[..]);
-                c.audited_db_size = w.size;
-                c.audited_pages = w.pages;
-                c.audited_page1_change = next_change;
-                c.shard_audited = true;
-            } else {
-                c.shard_audited = false;
-            }
         } else {
             c.floor_proven = false;
-            c.shard_audited = false;
         }
     } else {
         c.floor_proven = false;
-        c.shard_audited = false;
     }
     return outcome;
 }

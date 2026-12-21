@@ -88,20 +88,13 @@ fn reset_backfilled<S>(dir: const linux::Directory&, name: const u8[:], observer
 fn backfill_and_reset<S>(r: WalReader&, observer: S&, target: sqlite::Target) -> sqlite::Outcome {
     var reader = ByteChecksum {};
     var proof = CatalogProof {};
-    var out_pages: i64 = 0;
-    var out_change: u32 = 0;
-    return backfill_and_reset_fast(r,observer,target,reader,proof,false,0,0,0,-1,-1,-1,out_pages,out_change);
+    return backfill_and_reset_fast(r,observer,target,reader,proof,-1,-1,-1);
 }
 
 fn backfill_and_reset_fast<S,R>(r: WalReader&, observer: S&, target: sqlite::Target,
                                 reader: R&, proof: CatalogProof&,
-                                audited: bool, expected_size: i64, expected_pages: i64,
-                                expected_change: u32,
                                 known_db_size: i64, known_shm_size: i64,
-                                known_phys: i64,
-                                out_pages: i64&, out_change: u32&) -> sqlite::Outcome {
-    out_pages = 0;
-    out_change = 0;
+                                known_phys: i64) -> sqlite::Outcome {
     if !r.may_backfill || r.pinned || r.slot >= 0 || !index_header(r.region,r.header[..]) {
         return sqlite::Outcome.Rejected;
     }
@@ -115,7 +108,7 @@ fn backfill_and_reset_fast<S,R>(r: WalReader&, observer: S&, target: sqlite::Tar
     let is_large = binary::u32le(r.header[..],20) > sqlite::MAX_PAGER_PAGES
         || (if known_db_size >= 0 { known_db_size > sqlite::MAX_PAGER_PAGES*4096 } else { large_base(r.db) });
     if is_large || mx > sqlite::MAX_PAGER_PAGES {
-        return reset_window_fast(r,mx,target,observer,reader,proof,audited,expected_size,expected_pages,expected_change,known_shm_size,out_pages,out_change);
+        return reset_window_fast(r,mx,target,observer,reader,proof,known_shm_size);
     }
     var base: u8[>..] = [];
     var log: u8[>..] = [];
@@ -144,38 +137,21 @@ fn backfill_and_reset_fast<S,R>(r: WalReader&, observer: S&, target: sqlite::Tar
 
 fn reset_window_fast<S,R>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&,
                           reader: R&, proof: CatalogProof&,
-                          audited: bool, expected_size: i64, expected_pages: i64,
-                          expected_change: u32, known_shm_size: i64,
-                          out_pages: i64&, out_change: u32&) -> sqlite::Outcome {
+                          known_shm_size: i64) -> sqlite::Outcome {
     var w = Window { db: r.db, wal: r.log, .. };
     let kind = if target == sqlite::Target.None { sqlite::Target.Shard } else { target };
     var empty = linux::Region {};
     if !scan_pages(w,mx,r.header[..],empty,0,reader,mx > 0) { return sqlite::Outcome.Rejected; }
-    var p1_change: u32 = 0;
     if w.pages <= sqlite::MAX_PAGER_PAGES {
         var image: u8[>..] = [];
         if !compact_image(w,r.allow_blank,image) || !backfill_size(w.size,image[..],r.allow_blank)
             || !observer.accept(image[..]) { return sqlite::Outcome.Rejected; }
-    } else {
-        if !verify_catalog(w,kind,proof,reader) { return sqlite::Outcome.Rejected; }
-        let p1 = fetch(w,1);
-        if p1.len != 4096 { return sqlite::Outcome.Rejected; }
-        p1_change = binary::u32be(p1,24);
-        let audit_ok = audited && kind == sqlite::Target.Shard
-            && w.size == expected_size && w.pages == expected_pages && p1_change == expected_change;
-        if audit_ok {
-            if window_floor(w) < 0 { return sqlite::Outcome.Rejected; }
-        } else if !admit_memory(w) || (kind == sqlite::Target.Shard && window_floor(w) < 0) {
-            return sqlite::Outcome.Rejected;
-        }
+    } else if !verify_catalog(w,kind,proof,reader)
+        || !admit_memory(w)
+        || (kind == sqlite::Target.Shard && window_floor(w) < 0) {
+        return sqlite::Outcome.Rejected;
     }
-    if mx == 0 {
-        if w.pages > sqlite::MAX_PAGER_PAGES && kind == sqlite::Target.Shard {
-            out_pages = w.pages;
-            out_change = p1_change;
-        }
-        return sqlite::Outcome.Committed;
-    }
+    if mx == 0 { return sqlite::Outcome.Committed; }
     let prior = linux::load_acquire(r.region,96);
     var commit: u8[4] = [0;4];
     if prior < 0 || prior > mx || (prior > 0 && (!read_exact(r.log,36+(prior-1)*sqlite::FRAME_SIZE,commit[..])
@@ -204,22 +180,14 @@ fn reset_window_fast<S,R>(r: WalReader&, mx: i64, target: sqlite::Target, observ
         if linux::sync(r.db) != 0 { return sqlite::Outcome.Failed; }
         observer.phase("dbsync",0);
     }
-    // Re-read both persisted base and WAL frames directly from disk before
+    // Re-read the persisted base and complete WAL checksum chain before
     // publishing backfill and retiring the WAL under uninterrupted exclusive locks.
-    for i in w.used_slots { w.tags[i] = 0; w.age[i] = 0; }
-    w.used_slots = 0;
-    w.data.clear();
-    var db_info = linux::FileStat {};
-    if linux::stat(r.db,db_info) != 0 || db_info.size != w.pages*4096
-        || !verify_base(w,mx) || !consistent(r,mx) || append_extent(r,mx) < 0 { return sqlite::Outcome.Failed; }
+    var check = Window { db: r.db, wal: r.log, .. };
+    if !scan_pages(check,mx,r.header[..],empty,0,reader,true) || check.size != w.pages*4096
+        || !verify_base(check,mx) || !consistent(r,mx) || append_extent(r,mx) < 0 { return sqlite::Outcome.Failed; }
     if prior < mx && !publish_word(r,96,mx as u32) { return sqlite::Outcome.Failed; }
-    w.region[..48].move_from(r.header[..]);
-    let res = finish_reset(r,w.region[..],observer,true,reg_len,known_shm_size);
-    if res == sqlite::Outcome.Committed && w.pages > sqlite::MAX_PAGER_PAGES && kind == sqlite::Target.Shard {
-        out_pages = w.pages;
-        out_change = p1_change;
-    }
-    return res;
+    check.region[..48].move_from(r.header[..]);
+    return finish_reset(r,check.region[..],observer,true,reg_len,known_shm_size);
 }
 
 // Valid double headers define the live snapshot, even after a writer

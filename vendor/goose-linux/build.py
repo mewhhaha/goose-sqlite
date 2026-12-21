@@ -120,12 +120,22 @@ def install_runner_bindings(wtime_root):
     # workers (keeping 952 free for HTTPS vDSO, 960 for wtime FAST_DISP_SLOT,
     # 1000 for HTTPS file_equal), 1008 for CPUID flags, and 1016 for private
     # mapping metadata (active cache at reg+8..31). Assert the layout on each build.
+    # Also verify that wtime's conditional MEM0_LEN_SLOT=968 (used only when
+    # free_r13_r14 is enabled) cannot activate on support-enabled or memory64 modules.
     host = (aot / "x64_host.goose").read_text()
     tables = (aot / "x64_tables.goose").read_text()
+    asm_src = (aot / "x64_asm.goose").read_text()
+    cg_src = (aot / "x64_codegen.goose").read_text()
     if "OWNER_CONTROL: i32 = 944;" not in host \
         or ("FAST_DISP_SLOT" in tables and "FAST_DISP_SLOT: i32 = 960;" not in tables) \
         or any(f"= {s};" in host or f"= {s};" in tables for s in ("952", "968", "976", "984", "992", "1000", "1008", "1016")):
         raise SystemExit("unexpected private context layout")
+    if "MEM0_LEN_SLOT" in asm_src:
+        if "MEM0_LEN_SLOT: i32 = 968;" not in asm_src or "a.free_r13_r14 =" not in cg_src:
+            raise SystemExit("unexpected MEM0_LEN_SLOT layout")
+        free_stmt = cg_src.split("a.free_r13_r14 =", 1)[1].split(";", 1)[0]
+        if "!needs_sup" not in free_stmt or "wtype::IndexType.I32" not in free_stmt:
+            raise SystemExit("unexpected free_r13_r14 eligibility for MEM0_LEN_SLOT=968")
     # Match the same signature at admission, support selection and binding.
     cg_edits = [
             ('let entry_lbl = x64_new_label(a);', """let entry_lbl = x64_new_label(a);
