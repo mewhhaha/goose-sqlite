@@ -107,33 +107,27 @@ def install_runner_bindings(wtime_root):
         if text.count(old) != 1:
             raise SystemExit("unexpected x64 process call ABI")
         text = text.replace(old, new)
+    vreg = (aot / "x64_vreg.goose").read_text()
+    has_vreg_v18_21 = "fn vs_ldisp(" in vreg
+    fast_x64 = (ROOT / "support/fast_x64.goose").read_text()
+    if not has_vreg_v18_21:
+        fast_x64 = fast_x64[:fast_x64.index("fn gl_vreg_fma(")]
     backend.write_text(text + (ROOT / "support/fma_x64.goose").read_text()
                        + (ROOT / "support/affinity.goose").read_text()
                        + (ROOT / "support/scheduler_x64.goose").read_text()
-                       + (ROOT / "support/fast_x64.goose").read_text())
+                       + fast_x64)
     # The pinned x64 launcher's context is 1024 bytes. Reserve 968..999 for
     # workers (keeping 952 free for HTTPS vDSO, 960 for wtime FAST_DISP_SLOT,
     # 1000 for HTTPS file_equal), 1008 for CPUID flags, and 1016 for private
     # mapping metadata (active cache at reg+8..31). Assert the layout on each build.
     host = (aot / "x64_host.goose").read_text()
     tables = (aot / "x64_tables.goose").read_text()
-    if "OWNER_CONTROL: i32 = 944;" not in host or "FAST_DISP_SLOT: i32 = 960;" not in tables \
-        or any(f"= {s};" in host for s in ("952", "968", "976", "984", "992", "1000", "1008", "1016")):
+    if "OWNER_CONTROL: i32 = 944;" not in host \
+        or ("FAST_DISP_SLOT" in tables and "FAST_DISP_SLOT: i32 = 960;" not in tables) \
+        or any(f"= {s};" in host or f"= {s};" in tables for s in ("952", "968", "976", "984", "992", "1000", "1008", "1016")):
         raise SystemExit("unexpected private context layout")
     # Match the same signature at admission, support selection and binding.
-    for file, edits in {
-        "standalone_imports.goose": [
-            ('if group == "env" && process_import(name) {',
-             'if (group == "env" && process_import(name)) || gl_binding(m, imp).len != 0 {'),
-        ],
-        "x64_vreg.goose": [
-            ('    let cs = cold_stubs;',
-             '    let gl_ok, gl_next = gl_vreg_step(a, vs, m, ip, ins_end, offsets, func_lbls);\n    if gl_ok { return true, gl_next; }\n    let cs = cold_stubs;'),
-        ],
-        "x64_asm.goose": [
-            ('platform_call: i64 = -1,', 'platform_call: i64 = -1, gl_restart: i64 = -1, gl_fma64_idx: i64 = -1, gl_fma32_idx: i64 = -1, gl_shared_idx: i64 = -1, gl_socket_idx: i64 = -1, gl_rcopy_lbl: i64 = -1, gl_rcopy_emitted: bool = false, gl_sload_slow_lbl: i64 = -1, gl_sstore_slow_lbl: i64 = -1, gl_shared_slow_emitted: bool = false, gl_fma64_slow_lbl: i64 = -1, gl_fma32_slow_lbl: i64 = -1,'),
-        ],
-        "x64_codegen.goose": [
+    cg_edits = [
             ('let entry_lbl = x64_new_label(a);', """let entry_lbl = x64_new_label(a);
     if !cdylib {
         var gl_fn_idx: i64 = 0;
@@ -162,16 +156,34 @@ def install_runner_bindings(wtime_root):
              'if command >= 0 { x64_ret(a); x64_bind(a,command); }\n    gl_dispatch(a,m,func_lbls,trap_lbl,exit_lbl);'),
             ('x64_add_ri(a, true, R14, 1024);      // globals at R14',
              'x64_add_ri(a, true, R14, 1024);      // globals at R14\n    x64_mov_mi32(a,true,R15,1016,0);\n    gl_probe_fma(a);'),
-            ('if a.implicit_guards { x64_install_guard_sigsegv(a, trap_lbl); }',
-             'if a.implicit_guards {\n        let skip_sig = x64_new_label(a);\n        x64_mov_rm(a,true,RAX,R15,976);\n        x64_test_rr(a,true,RAX,RAX);\n        x64_jcc(a,CC_NE,skip_sig);\n        x64_install_guard_sigsegv(a, trap_lbl);\n        x64_bind(a,skip_sig);\n    }'),
             ('&& mod_name == "env" && process_import(name) { return true; }',
              '&& ((mod_name == "env" && process_import(name)) || gl_binding(m, imp).len != 0) { return true; }'),
             ('if wdec::mod_slice(m, imp.module_span) == "env" && process_import(wdec::mod_slice(m, imp.name_span)) {',
              'if (wdec::mod_slice(m, imp.module_span) == "env" && process_import(wdec::mod_slice(m, imp.name_span))) || gl_binding(m, imp).len != 0 {'),
             ('if wdec::mod_slice(m, imp.module_span) != "env" || wdec::mod_slice(m, imp.name_span) != name { continue; }',
              'if gl_binding(m, imp) != name && (name == "gl_expire" || name == "gl_pin_cpu" || name == "gl_fma64" || name == "gl_fma32" || wdec::mod_slice(m, imp.module_span) != "env" || wdec::mod_slice(m, imp.name_span) != name) { continue; }'),
+    ]
+    if "implicit_guards" in (aot / "x64_codegen.goose").read_text():
+        cg_edits.append(
+            ('if a.implicit_guards { x64_install_guard_sigsegv(a, trap_lbl); }',
+             'if a.implicit_guards {\n        let skip_sig = x64_new_label(a);\n        x64_mov_rm(a,true,RAX,R15,976);\n        x64_test_rr(a,true,RAX,RAX);\n        x64_jcc(a,CC_NE,skip_sig);\n        x64_install_guard_sigsegv(a, trap_lbl);\n        x64_bind(a,skip_sig);\n    }'),
+        )
+    file_edits = {
+        "standalone_imports.goose": [
+            ('if group == "env" && process_import(name) {',
+             'if (group == "env" && process_import(name)) || gl_binding(m, imp).len != 0 {'),
         ],
-    }.items():
+        "x64_asm.goose": [
+            ('platform_call: i64 = -1,', 'platform_call: i64 = -1, gl_restart: i64 = -1, gl_fma64_idx: i64 = -1, gl_fma32_idx: i64 = -1, gl_shared_idx: i64 = -1, gl_socket_idx: i64 = -1, gl_rcopy_lbl: i64 = -1, gl_rcopy_emitted: bool = false, gl_sload_slow_lbl: i64 = -1, gl_sstore_slow_lbl: i64 = -1, gl_shared_slow_emitted: bool = false, gl_fma64_slow_lbl: i64 = -1, gl_fma32_slow_lbl: i64 = -1,'),
+        ],
+        "x64_codegen.goose": cg_edits,
+    }
+    if has_vreg_v18_21:
+        file_edits["x64_vreg.goose"] = [
+            ('    let cs = cold_stubs;',
+             '    let gl_ok, gl_next = gl_vreg_step(a, vs, m, ip, ins_end, offsets, func_lbls);\n    if gl_ok { return true, gl_next; }\n    let cs = cold_stubs;'),
+        ]
+    for file, edits in file_edits.items():
         path = aot / file
         source = path.read_text()
         for marker, replacement in edits:
