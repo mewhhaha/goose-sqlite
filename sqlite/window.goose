@@ -25,7 +25,7 @@ const ZERO_BLOCK: u8[65536] = [0;65536];
 var scratch_page: u8[4096] = [0;4096];
 var scan_branch: u8[4096] = [0;4096];
 // Single shared scratch buffer for mutually exclusive batched I/O paths
-// (scan_pages <= 64 frames = 263680B, revision_page <= 32 pages = 131072B,
+// (scan_pages <= 64 frames = 263680B, revision_page <= 64 pages = 262144B,
 // audit_base_page 4x16 pages = 262144B, read_kv_direct = 4096B,
 // read_floor_direct = 8192B). Keeps RSS < 16 MiB.
 var batch_buf: u8[263680] = [0;263680];
@@ -409,6 +409,7 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
             a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
         let batch = 64;
         let chunk = batch_buf[..min(batch,mx)*sqlite::FRAME_SIZE];
+        let salt64 = binary::u64le(w.head[..],16);
         let skip = if w.pages < sqlite::LOCK_PAGE && w.pages+mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
         let limit = min(WINDOW_LIMIT,w.pages+mx+skip);
         w.latest.resize(mx,0);
@@ -445,8 +446,17 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
                 let frame = chunk[j*sqlite::FRAME_SIZE..(j+1)*sqlite::FRAME_SIZE];
                 let n: i64 = binary::u32be(frame,0);
                 let pages: i64 = binary::u32be(frame,4);
-                if !sqlite::live_page(n) || n > limit || frame[8..16] != w.head[16..24] { return false; }
-                sqlite::accumulate(sum,frame[..8]);
+                if !sqlite::live_page(n) || n > limit || binary::u64le(frame,8) != salt64 { return false; }
+                if !sum.big {
+                    let w0 = binary::u64le(frame,0);
+                    let sa = ((sum.a as u64) + (sum.b as u64) + (w0 & 0xffffffff)) & 0xffffffff;
+                    sum.a = sa as! u32;
+                    sum.b = (((sum.b as u64) + sa + (w0 >> 32)) & 0xffffffff) as! u32;
+                } else {
+                    let sa = ((sum.a as u64) + (sum.b as u64) + (n as! u64)) & 0xffffffff;
+                    sum.a = sa as! u32;
+                    sum.b = (((sum.b as u64) + sa + (pages as! u64)) & 0xffffffff) as! u32;
+                }
                 reader.checksum_page(sum,frame[24..]);
                 if !sqlite::matches_sum(sum,frame,16) { return false; }
                 end.frames += 1;
@@ -1232,7 +1242,7 @@ fn revision_page(w: Window&, m: RevisionMap&, n: i64, parent: const u8[:], slot:
     // Transfer only consecutive siblings seen in the current branch.
     // Every page must be a base page in this immutable, pinned view.
     var run = 1;
-    let limit = min(32, m.first + m.count - n);
+    let limit = min(64, m.first + m.count - n);
     while run < limit && slot + run <= count {
         let ptr = if slot + run == count { 8 } else { cell_offset(parent, false, slot + run) };
         if ptr < 0 || binary::u32be(parent, ptr) != n + run || !sqlite::live_page(n + run)
@@ -1278,6 +1288,17 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
     var entries = 0;
     var highest = 0;
     var previous = 0;
+    // Scalar-hoisted cache of RevisionScan's validated fixed-width layout so
+    // matching rows avoid sub-slice creation and struct reloads. Every text
+    // field byte is still checked for ASCII/UTF-8 on THIS row.
+    var fast_size: i64 = -1;
+    var fast_hlen: i64 = 0;
+    var fast_hdr0: u64 = 0;
+    var fast_hdr1: u64 = 0;
+    var fast_key_end: i64 = 0;
+    var fast_enc: i64 = 0;
+    var fast_enc_end: i64 = 0;
+    var fast_lit: i64 = -1;
     while top >= 0 {
         let n = nodes[top];
         if slots[top] == 0 {
@@ -1324,9 +1345,64 @@ fn scan_revisions(w: Window&, root_page: i64, column: i64, mapping: RevisionMap&
                 previous = id;
                 if size <= 4061 {
                     if size > 4096-pos { return -1; }
+                    if size == fast_size && fast_hlen >= 8 && fast_hlen <= 16
+                        && binary::u64le(page,pos) == fast_hdr0
+                        && binary::u64le(page,pos+fast_hlen-8) == fast_hdr1 {
+                        var ascii_ok = true;
+                        let ks = pos + fast_hlen;
+                        let ke = pos + fast_key_end;
+                        let klen = ke - ks;
+                        if klen >= 8 && klen <= 16 {
+                            if ((binary::u64le(page,ks) | binary::u64le(page,ke-8)) & 0x8080808080808080) != 0 { ascii_ok = false; }
+                        } else {
+                            var p = ks;
+                            while p + 8 <= ke {
+                                if (binary::u64le(page,p) & 0x8080808080808080) != 0 { ascii_ok = false; break; }
+                                p += 8;
+                            }
+                            while ascii_ok && p < ke {
+                                if page[p] >= 128 { ascii_ok = false; break; }
+                                p += 1;
+                            }
+                        }
+                        if ascii_ok {
+                            let es = pos + fast_enc;
+                            let ee = pos + fast_enc_end;
+                            let elen = ee - es;
+                            if elen == 4 {
+                                if (binary::u32le(page,es) & 0x80808080) != 0 { ascii_ok = false; }
+                            } else if elen >= 8 && elen <= 16 {
+                                if ((binary::u64le(page,es) | binary::u64le(page,ee-8)) & 0x8080808080808080) != 0 { ascii_ok = false; }
+                            } else {
+                                var p = es;
+                                while p < ee {
+                                    if page[p] >= 128 { ascii_ok = false; break; }
+                                    p += 1;
+                                }
+                            }
+                        }
+                        if ascii_ok {
+                            let rev = if fast_lit >= 0 { fast_lit } else { projected_integer(page[pos..pos+size],scan.layout[column]) };
+                            if rev < 0 { return -1; }
+                            if rev > highest { highest = rev; }
+                            continue;
+                        }
+                    }
                     let revision = local_revision(scan,page[pos..pos+size],root_page,column);
                     if revision < 0 { return -1; }
-                    highest = max(highest,revision);
+                    if revision > highest { highest = revision; }
+                    if scan.deleted_fixed && scan.length >= 8 && scan.length <= 16 {
+                        fast_size = scan.size;
+                        fast_hlen = scan.length;
+                        fast_hdr0 = binary::u64le(scan.header[..],0);
+                        fast_hdr1 = binary::u64le(scan.header[..],scan.length-8);
+                        fast_key_end = scan.key_end;
+                        fast_enc = scan.encoding;
+                        fast_enc_end = scan.encoding_end;
+                        fast_lit = scan.literal;
+                    } else {
+                        fast_size = -1;
+                    }
                 } else {
                     if !window_row(w,n,i,row) || row.rowid != id
                         || !sqlite::valid_record(root_page,row.values[..],9223372036854775807,false) { return -1; }

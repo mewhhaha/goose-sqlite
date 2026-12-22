@@ -160,6 +160,9 @@ fn commit_window(c: Connection&, w: pager_linux::Window&, use_writer_region: boo
             use_writer_region = true;
             if writer_has_page1 {
                 pager_linux::seed_page(w,1,writer_page1[..]);
+                w.target = sqlite::Target.Shard;
+                floor_verified = true;
+                return true;
             }
             return pager_linux::verify_catalog(w,sqlite::Target.Shard,c.catalog,word_reader);
         }

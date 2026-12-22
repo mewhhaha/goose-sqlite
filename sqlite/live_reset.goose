@@ -182,8 +182,10 @@ fn reset_window_fast<S,R>(r: WalReader&, mx: i64, target: sqlite::Target, observ
     }
     // Re-read the persisted base and complete WAL checksum chain before
     // publishing backfill and retiring the WAL under uninterrupted exclusive locks.
+    // finish_reset only needs the verified 48-byte header (reg_len preserves map size),
+    // so skip rebuilding the discarded 32 KiB SHM hash table.
     var check = Window { db: r.db, wal: r.log, .. };
-    if !scan_pages(check,mx,r.header[..],empty,0,reader,true) || check.size != w.pages*4096
+    if !scan_pages(check,mx,r.header[..],empty,0,reader,false) || check.size != w.pages*4096
         || !verify_base(check,mx) || !consistent(r,mx) || append_extent(r,mx) < 0 { return sqlite::Outcome.Failed; }
     if prior < mx && !publish_word(r,96,mx as u32) { return sqlite::Outcome.Failed; }
     check.region[..48].move_from(r.header[..]);

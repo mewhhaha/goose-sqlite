@@ -496,6 +496,8 @@ fn audit_walk<S>(s: S&, a: Audit&, root_page: i64, table: bool, spans: u32[:],
     // still verified from THIS row's bytes.
     var prev_hdr: u8[32] = [0; 32];
     var prev_hdr_len: i64 = 0;
+    var prev_hdr0: u64 = 0;
+    var prev_hdr1: u64 = 0;
     var prev_size: i64 = 0;
     var prev_vals: Value[12] = [Value {}; 12];
     var h_key_s: i64 = 0;
@@ -548,14 +550,37 @@ fn audit_walk<S>(s: S&, a: Audit&, root_page: i64, table: bool, spans: u32[:],
                     if id <= a.prior || size <= 0 || size > MAX_MUTABLE_RECORD { return false; }
                     if size <= PAGE_SIZE - 35 && size <= PAGE_SIZE-pos {
                         let rec = page[pos..pos+size];
-                        if (root_page == 3 || root_page == 5) && size == prev_size && prev_hdr_len > 0
-                            && audit_eq(rec[..prev_hdr_len], prev_hdr[..prev_hdr_len]) {
-                            if !audit_ascii(rec[h_key_s..h_key_e]) {
+                        var hdr_hit = false;
+                        if (root_page == 3 || root_page == 5) && size == prev_size && prev_hdr_len > 0 {
+                            if prev_hdr_len >= 8 && prev_hdr_len <= 16 {
+                                hdr_hit = binary::u64le(page, pos) == prev_hdr0
+                                    && binary::u64le(page, pos + prev_hdr_len - 8) == prev_hdr1;
+                            } else {
+                                hdr_hit = audit_eq(rec[..prev_hdr_len], prev_hdr[..prev_hdr_len]);
+                            }
+                        }
+                        if hdr_hit {
+                            let ks = pos + h_key_s;
+                            let ke = pos + h_key_e;
+                            let klen = ke - ks;
+                            let key_ascii = if klen >= 8 && klen <= 16 {
+                                ((binary::u64le(page, ks) | binary::u64le(page, ke - 8)) & 0x8080808080808080) == 0
+                            } else {
+                                audit_ascii(rec[h_key_s..h_key_e])
+                            };
+                            if !key_ascii {
                                 for ki in arity {
                                     if !valid_utf8(rec[prev_vals[ki].start..prev_vals[ki].end]) { return false; }
                                 }
                             }
-                            if !audit_ascii(rec[h_enc_s..h_enc_e]) && !valid_utf8(rec[h_enc_s..h_enc_e]) { return false; }
+                            let es = pos + h_enc_s;
+                            let ee = pos + h_enc_e;
+                            let enc_ascii = if ee - es == 4 {
+                                (binary::u32le(page, es) & 0x80808080) == 0
+                            } else {
+                                audit_ascii(rec[h_enc_s..h_enc_e])
+                            };
+                            if !enc_ascii && !valid_utf8(rec[h_enc_s..h_enc_e]) { return false; }
                             if h_dv_s != h_dv_e {
                                 let del = signed_integer(rec[h_dv_s..h_dv_e]);
                                 if del < 0 || del > 1 { return false; }
@@ -569,6 +594,10 @@ fn audit_walk<S>(s: S&, a: Audit&, root_page: i64, table: bool, spans: u32[:],
                             if (root_page == 3 || root_page == 5) && tvals[0].start <= 32 {
                                 prev_hdr_len = tvals[0].start;
                                 prev_hdr[..prev_hdr_len].move_from(rec[..prev_hdr_len]);
+                                if prev_hdr_len >= 8 && prev_hdr_len <= 16 {
+                                    prev_hdr0 = binary::u64le(prev_hdr[..], 0);
+                                    prev_hdr1 = binary::u64le(prev_hdr[..], prev_hdr_len - 8);
+                                }
                                 prev_size = size;
                                 for vi in tcnt { prev_vals[vi] = tvals[vi]; }
                                 h_key_s = tvals[0].start;
@@ -747,7 +776,15 @@ fn audit_walk<S>(s: S&, a: Audit&, root_page: i64, table: bool, spans: u32[:],
                                 }
                             }
                             if same_codes {
-                                if !audit_eq(irec[shdr..shdr + klen], tbl_page[gpos + thdr..gpos + thdr + klen]) { return false; }
+                                let tkey_pos = gpos + thdr;
+                                let ikey_pos = pos + shdr;
+                                let eq_ok = if klen >= 8 && klen <= 16 {
+                                    binary::u64le(idx_page[..], ikey_pos) == binary::u64le(tbl_page[..], tkey_pos)
+                                        && binary::u64le(idx_page[..], ikey_pos + klen - 8) == binary::u64le(tbl_page[..], tkey_pos + klen - 8)
+                                } else {
+                                    audit_eq(irec[shdr..shdr + klen], tbl_page[tkey_pos..tkey_pos + klen])
+                                };
+                                if !eq_ok { return false; }
                                 tbl_slot = guess;
                                 matched = true;
                             }
