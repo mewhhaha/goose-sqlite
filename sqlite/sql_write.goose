@@ -129,25 +129,26 @@ fn commit_window(c: Connection&, w: pager_linux::Window&, use_writer_region: boo
     if c.active && c.db > 0 && writer_id == c.db {
         if writer_zero {
             let size = writer_zero_size;
-            let has_p1 = writer_has_page1;
             let same = c.reader.slot == 0 && c.reader.header[..] == writer_zero_header[..]
                 && pager_linux::confirm_slot(c.reader,true);
-            forget_writer(c.db);
             if same {
                 w.size = size;
                 w.pages = size/4096;
                 w.mx = 0;
-                if has_p1 {
+                if writer_has_page1 {
                     pager_linux::seed_page(w,1,writer_page1[..]);
                     w.target = sqlite::Target.Shard;
                     floor_verified = true;
+                    forget_writer(c.db);
                     return true;
                 }
+                forget_writer(c.db);
                 pager_linux::zero_buffer(w.region,sqlite::DIRECTORY_START);
                 var end = sqlite::WalBoundary {};
                 sqlite::recovered_header(w.region[..],w.head[..],end,0,0);
                 return pager_linux::verify_catalog(w,sqlite::Target.Shard,c.catalog,word_reader);
             }
+            forget_writer(c.db);
             return pager_linux::checked_window_fast(w,c.reader,sqlite::Target.Shard,c.catalog,word_reader);
         }
         // Keep the verified logical extent separate from the physical
