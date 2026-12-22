@@ -39,9 +39,9 @@ if [[ -z "${GOOSEW:-}" ]]; then
     fi
     GOOSEW="toolchain/$pkg/bin/goosew"
 fi
-wtime_ver=v0.18.32
-wtime_archive_sha=1caf2d09878c49c7f7d00b7786c8af81a05b22e1f743ba4a0763b56e5262b4e6
-wtime_bin_sha=78011555d9bc220272d71ad465c9c01a3ae4aae817a19f49ddbeecc8a0b98341
+wtime_ver=v0.18.33
+wtime_archive_sha=a1194c9dabdc6e6791ea20f54467d4c675a36ef5c734d099c8179a72f1e492fa
+wtime_bin_sha=3155cbf7f19d5b098cfbf6f62a8669c89e44e634bf7e99e5a38ab6d2249d92c2
 if [[ -z "${WTIME_AOT:-}" ]]; then
     if [[ ! -x "toolchain/wtime/wtime-aot" ]] || ! echo "$wtime_bin_sha  toolchain/wtime/wtime-aot" | sha256sum --check --status; then
         rm -f toolchain/wtime/wtime-aot

@@ -4,11 +4,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 linux=${1:?usage: scripts/dd-launch.sh /path/to/goose-linux}
-rev=1187e38b23aaac83826eceb03b8b6fac79db5ff7
+rev=0fdc181f18300332f00fedc6a2b488f4b8db2577
+grep -Fq "mewhhaha/goose-linux at $rev" vendor/goose-linux/README.md || {
+    echo "dd-launch.sh rev ($rev) disagrees with vendor/goose-linux/README.md" >&2
+    exit 1
+}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 git -C "$linux" archive "$rev" | tar -xf - -C "$stage"
 (cd vendor/goose-linux && sha256sum --quiet -c SHA256SUMS)
+cmp vendor/goose-linux/build.py "$stage/build.py"
 (cd vendor/dd-abi && sha256sum -c SHA256SUMS)
 cmp vendor/dd-abi/sql_abi.py "$stage/integration/sql_abi.py"
 cmp vendor/dd-abi/sql_abi.tsv "$stage/integration/sql_abi.tsv"

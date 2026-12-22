@@ -68,9 +68,11 @@ fn release_pending(c: Connection&) {
     c.write_slot = -1;
 }
 
-// One optional, bounded verification per serialized executor. Opening a
-// second writer may evict this evidence. The displaced transaction then
-// checks its entire WAL again. No result or database bytes survive here.
+// One optional, bounded transaction-scoped verification per serialized
+// executor, retaining WAL metadata and a 4 KiB copy of verified page 1
+// while this writer holds its lock/pin. Opening a second writer or
+// releasing/failing validation calls forget_writer and clears the state so
+// the next transaction rescans its entire WAL, schema, and floor from disk.
 var writer_id: i64 = 0;
 var writer_zero: bool = false;
 var writer_has_page1: bool = false;
@@ -114,9 +116,12 @@ fn remember_writer(c: const Connection&, w: pager_linux::Window&, before: const 
     writer_id = c.db;
 }
 
-// Consume once under the same exclusive WRITE, shared CKPT and reader
-// byte. Rebuild on any miss, including every subsequent BUSY attempt.
-// Reread schema, floor, rows and the live publication directory as usual.
+// Consume at most once under uninterrupted exclusive WRITE, shared CKPT,
+// and matching reader-slot/pin verification; invalidate via forget_writer on
+// any miss, unlock, rollback, or subsequent BUSY retry. When writer_has_page1
+// is set under the same pin, seed the verified 4 KiB page 1 copy and mark
+// floor_verified so commit skips redundant page-1 schema/floor reads;
+// otherwise reread schema and floor before reading rows and live directory.
 fn commit_window(c: Connection&, w: pager_linux::Window&, use_writer_region: bool&,
                  floor_verified: bool&) -> bool {
     use_writer_region = false;
@@ -414,6 +419,8 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
     var shm_sz: i64 = -1;
     var use_writer_region = false;
     var floor_verified = false;
+    // commit_window consumes any same-pin verified page-1/floor cache at most
+    // once; any miss or unlock falls back to rereading schema and window_floor.
     if !names_match_stat(c,db_sz,wal_sz,shm_sz)
         || !commit_window(c,w,use_writer_region,floor_verified)
         || (!floor_verified && pager_linux::window_floor(w) != pending.initial) {
