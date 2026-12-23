@@ -76,7 +76,12 @@ fn release_pending(c: Connection&) {
 var writer_id: i64 = 0;
 var writer_zero: bool = false;
 var writer_has_page1: bool = false;
+var writer_has_page2: bool = false;
+var writer_has_roots: bool = false;
 var writer_page1: u8[4096] = [0;4096];
+var writer_page2: u8[4096] = [0;4096];
+var writer_page3: u8[4096] = [0;4096];
+var writer_page4: u8[4096] = [0;4096];
 var writer_zero_size: i64 = 0;
 var writer_zero_header: u8[48] = [0;48];
 var writer_pin = pager_linux::PinProof {};
@@ -88,6 +93,8 @@ fn forget_writer(id: i64) {
     writer_id = 0;
     writer_zero = false;
     writer_has_page1 = false;
+    writer_has_page2 = false;
+    writer_has_roots = false;
     writer_zero_size = 0;
     writer_pin.slot = 0;
     writer_region.clear();
@@ -113,17 +120,23 @@ fn remember_writer(c: const Connection&, w: pager_linux::Window&, before: const 
         writer_page1[..].move_from(p1);
         writer_has_page1 = true;
     }
+    let p2 = pager_linux::fetch(w,2);
+    if p2.len == 4096 {
+        writer_page2[..].move_from(p2);
+        writer_has_page2 = true;
+    }
     writer_id = c.db;
 }
 
 // Consume at most once under uninterrupted exclusive WRITE, shared CKPT,
 // and matching reader-slot/pin verification; invalidate via forget_writer on
 // any miss, unlock, rollback, or subsequent BUSY retry. When writer_has_page1
-// is set under the same pin, seed the verified 4 KiB page 1 copy and mark
-// floor_verified so commit skips redundant page-1 schema/floor reads;
+// is set under the same pin, seed the verified 4 KiB page 1 (and page 2) copies
+// and mark floor_verified so commit skips redundant page-1/2 reads;
 // otherwise reread schema and floor before reading rows and live directory.
 fn commit_window(c: Connection&, w: pager_linux::Window&, use_writer_region: bool&,
-                 floor_verified: bool&) -> bool {
+                 floor_verified: bool&, known_db_sz: i64 = -1,
+                 known_wal_raw: const u8[:] = "") -> bool {
     use_writer_region = false;
     floor_verified = false;
     if c.active && c.db > 0 && writer_id == c.db {
@@ -137,6 +150,11 @@ fn commit_window(c: Connection&, w: pager_linux::Window&, use_writer_region: boo
                 w.mx = 0;
                 if writer_has_page1 {
                     pager_linux::seed_page(w,1,writer_page1[..]);
+                    if writer_has_page2 { pager_linux::seed_page(w,2,writer_page2[..]); }
+                    if writer_has_roots {
+                        pager_linux::seed_page(w,3,writer_page3[..]);
+                        pager_linux::seed_page(w,4,writer_page4[..]);
+                    }
                     w.target = sqlite::Target.Shard;
                     floor_verified = true;
                     forget_writer(c.db);
@@ -154,7 +172,12 @@ fn commit_window(c: Connection&, w: pager_linux::Window&, use_writer_region: boo
         // Keep the verified logical extent separate from the physical
         // base until checkpoint. Never infer missing pages from file size.
         let pages: i64 = binary::u32le(writer_pin.header[..],20);
-        if pager_linux::same_pin(writer_pin,c.reader,sqlite::LIVE_FRAMES)
+        let pin_ok = if known_db_sz >= 0 && known_wal_raw.len == 144 {
+            pager_linux::same_pin_stat(writer_pin,c.reader,sqlite::LIVE_FRAMES,known_db_sz,known_wal_raw)
+        } else {
+            pager_linux::same_pin(writer_pin,c.reader,sqlite::LIVE_FRAMES)
+        };
+        if pin_ok
             && pager_linux::covers_extent(writer_pin.base,pages,writer_latest[..]) {
             w.size = writer_pin.base;
             w.pages = pages;
@@ -166,6 +189,7 @@ fn commit_window(c: Connection&, w: pager_linux::Window&, use_writer_region: boo
             use_writer_region = true;
             if writer_has_page1 {
                 pager_linux::seed_page(w,1,writer_page1[..]);
+                if writer_has_page2 { pager_linux::seed_page(w,2,writer_page2[..]); }
                 w.target = sqlite::Target.Shard;
                 floor_verified = true;
                 return true;
@@ -265,12 +289,12 @@ fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
         let mx: i64 = if c.reader.slot == 0 { 0 } else { binary::u32le(c.reader.header[..],16) };
         if mx == 0 && c.target == sqlite::Target.None && c.catalog.kind == sqlite::Target.Shard {
             var info = linux::FileStat {};
-            if linux::stat(c.reader.db,info) == 0 && info.size >= 8192
+            if linux::stat(c.reader.db,info) == 0 && info.size >= 16384
                 && info.size <= pager_linux::WINDOW_LIMIT*4096 && info.size%4096 == 0 {
                 let pages = info.size/4096;
                 let hdr_pages: i64 = binary::u32le(c.reader.header[..],20);
                 if hdr_pages == 0 || hdr_pages == pages {
-                    let fl = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,pages);
+                    let fl = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,pages,16384);
                     if fl >= 0 {
                         tx.window = true;
                         tx.initial = fl;
@@ -281,13 +305,18 @@ fn begin(c: Connection&, tx: Pending&, catalog: bool = false) -> i64 {
                         writer_zero = true;
                         writer_page1[..].move_from(pager_linux::batch_buf[..4096]);
                         writer_has_page1 = true;
+                        writer_page2[..].move_from(pager_linux::batch_buf[4096..8192]);
+                        writer_has_page2 = true;
+                        writer_page3[..].move_from(pager_linux::batch_buf[8192..12288]);
+                        writer_page4[..].move_from(pager_linux::batch_buf[12288..16384]);
+                        writer_has_roots = true;
                         writer_id = c.db;
                         return 0;
                     }
                 }
             }
         }
-        var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+        var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, allow_batch_cache: c.target == sqlite::Target.None, .. };
         var before: u8[56] = [0;56];
         let candidate = mx > 0 && pager_linux::wal_stamp(c.reader,before[..],sqlite::LIVE_FRAMES);
         if pager_linux::checked_window_fast(w,c.reader,sqlite::Target.Shard,c.catalog,word_reader) {
@@ -423,7 +452,7 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
     // commit_window consumes any same-pin verified page-1/floor cache at most
     // once; any miss or unlock falls back to rereading schema and window_floor.
     if !names_match_stat(c,db_sz,wal_sz,shm_sz)
-        || !commit_window(c,w,use_writer_region,floor_verified)
+        || !commit_window(c,w,use_writer_region,floor_verified,db_sz,name_wal_raw[..])
         || (!floor_verified && pager_linux::window_floor(w) != pending.initial) {
         forget_writer(c.db);
         return sqlite::Outcome.Rejected;
@@ -463,10 +492,11 @@ fn publish_kv_window<S>(c: Connection&, pending: const Pending&, ops: const sqli
         let key = sqlite::IndexKey { parts: [k.worker,k.binding,k.key,""], arity: 3, rowid: 0, slot: 0 };
         if pager_linux::mutate_window(w,key,commit_rec_buf[..],false,0) != 1 { forget_writer(c.db); return sqlite::Outcome.Rejected; }
     }
+    let sep = c.db_id[..] != c.shm_id[..];
     let outcome = if use_writer_region {
-        pager_linux::publish_window_buf(w,c.reader,c.dir,hook,word_reader,writer_region,wal_sz,shm_sz)
+        pager_linux::publish_window_buf(w,c.reader,c.dir,hook,word_reader,writer_region,wal_sz,shm_sz,sep)
     } else {
-        pager_linux::publish_window_reader(w,c.reader,c.dir,hook,word_reader,wal_sz,shm_sz)
+        pager_linux::publish_window_reader(w,c.reader,c.dir,hook,word_reader,wal_sz,shm_sz,sep)
     };
     forget_writer(c.db);
     if outcome == sqlite::Outcome.Committed {

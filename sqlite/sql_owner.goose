@@ -832,16 +832,39 @@ fn read_window(c: Connection&) -> i64 {
             let rc = if guarded { linux::lock_shared(c.reader.shm,pager_linux::WAL_CKPT,1) } else { 0 };
             if rc == 0 {
                 if (c.plan == Plan.Floor || c.plan == Plan.KvValue) && c.target == sqlite::Target.None
-                    && c.catalog.kind == sqlite::Target.Shard && scoped_reads < 0 && !guarded {
-                    var info = linux::FileStat {};
-                    if linux::stat(c.reader.db,info) == 0 && info.size >= 16384
-                        && info.size <= pager_linux::WINDOW_LIMIT*4096 && info.size%4096 == 0 {
-                        let pages = info.size/4096;
-                        let hdr_pages: i64 = binary::u32le(c.reader.header[..],20);
-                        if hdr_pages == 0 || hdr_pages == pages {
+                    && c.catalog.kind == sqlite::Target.Shard && scoped_reads < 0 {
+                    if !guarded {
+                        var info = linux::FileStat {};
+                        if linux::stat(c.reader.db,info) == 0 && info.size >= 16384
+                            && info.size <= pager_linux::WINDOW_LIMIT*4096 && info.size%4096 == 0 {
+                            let pages = info.size/4096;
+                            let hdr_pages: i64 = binary::u32le(c.reader.header[..],20);
+                            if hdr_pages == 0 || hdr_pages == pages {
+                                if c.plan == Plan.Floor {
+                                    let direct = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,pages);
+                                    if direct >= 0 {
+                                        c.value = direct;
+                                        return 1;
+                                    }
+                                } else if (c.params[0].tag == 3 || c.params[0].tag == 1) && c.params[0].length >= 0 && c.params[0].length <= c.params[0].text.len
+                                    && (c.params[1].tag == 3 || c.params[1].tag == 1) && c.params[1].length >= 0 && c.params[1].length <= c.params[1].text.len
+                                    && (c.params[2].tag == 3 || c.params[2].tag == 1) && c.params[2].length >= 0 && c.params[2].length <= c.params[2].text.len {
+                                    var blen: i64 = 0;
+                                    let direct = pager_linux::read_kv_direct(c.reader,c.catalog,word_reader,pages,bound_key(c,false),c.blob[..],blen);
+                                    if direct >= 0 {
+                                        c.blob_len = blen;
+                                        return direct;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let mx: i64 = binary::u32le(c.reader.header[..],16);
+                        if mx >= 1 && mx <= 64 {
                             if c.plan == Plan.Floor {
-                                let direct = pager_linux::read_floor_direct(c.reader,c.catalog,word_reader,pages);
+                                let direct = pager_linux::read_floor_wal_direct(c.reader,c.catalog,word_reader,mx);
                                 if direct >= 0 {
+                                    if linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
                                     c.value = direct;
                                     return 1;
                                 }
@@ -849,8 +872,9 @@ fn read_window(c: Connection&) -> i64 {
                                 && (c.params[1].tag == 3 || c.params[1].tag == 1) && c.params[1].length >= 0 && c.params[1].length <= c.params[1].text.len
                                 && (c.params[2].tag == 3 || c.params[2].tag == 1) && c.params[2].length >= 0 && c.params[2].length <= c.params[2].text.len {
                                 var blen: i64 = 0;
-                                let direct = pager_linux::read_kv_direct(c.reader,c.catalog,word_reader,pages,bound_key(c,false),c.blob[..],blen);
+                                let direct = pager_linux::read_kv_wal_direct(c.reader,c.catalog,word_reader,mx,bound_key(c,false),c.blob[..],blen);
                                 if direct >= 0 {
+                                    if linux::unlock(c.reader.shm,pager_linux::WAL_CKPT,1) != 0 { close(c.db); return -1; }
                                     c.blob_len = blen;
                                     return direct;
                                 }
@@ -858,7 +882,7 @@ fn read_window(c: Connection&) -> i64 {
                         }
                     }
                 }
-                var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, .. };
+                var w = pager_linux::Window { db: c.reader.db, wal: c.reader.log, allow_batch_cache: c.target == sqlite::Target.None && scoped_reads < 0, .. };
                 var before: u8[56] = [0;56];
                 let candidate = scoped_reads >= 0 && guarded && pager_linux::wal_stamp(c.reader,before[..]);
                 let ready = pager_linux::read_query(w,c.reader,c.target,c.catalog,word_reader,candidate);

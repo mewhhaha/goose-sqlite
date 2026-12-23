@@ -138,7 +138,7 @@ fn backfill_and_reset_fast<S,R>(r: WalReader&, observer: S&, target: sqlite::Tar
 fn reset_window_fast<S,R>(r: WalReader&, mx: i64, target: sqlite::Target, observer: S&,
                           reader: R&, proof: CatalogProof&,
                           known_shm_size: i64) -> sqlite::Outcome {
-    var w = Window { db: r.db, wal: r.log, .. };
+    var w = Window { db: r.db, wal: r.log, allow_batch_cache: true, .. };
     let kind = if target == sqlite::Target.None { sqlite::Target.Shard } else { target };
     var empty = linux::Region {};
     if !scan_pages(w,mx,r.header[..],empty,0,reader,mx > 0) { return sqlite::Outcome.Rejected; }
@@ -184,7 +184,7 @@ fn reset_window_fast<S,R>(r: WalReader&, mx: i64, target: sqlite::Target, observ
     // publishing backfill and retiring the WAL under uninterrupted exclusive locks.
     // finish_reset only needs the verified 48-byte header (reg_len preserves map size),
     // so skip rebuilding the discarded 32 KiB SHM hash table.
-    var check = Window { db: r.db, wal: r.log, .. };
+    var check = Window { db: r.db, wal: r.log, allow_batch_cache: true, .. };
     if !scan_pages(check,mx,r.header[..],empty,0,reader,false) || check.size != w.pages*4096
         || !verify_base(check,mx) || !consistent(r,mx) || append_extent(r,mx) < 0 { return sqlite::Outcome.Failed; }
     if prior < mx && !publish_word(r,96,mx as u32) { return sqlite::Outcome.Failed; }

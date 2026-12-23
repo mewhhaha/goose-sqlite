@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 linux=${1:?usage: scripts/dd-launch.sh /path/to/goose-linux}
-rev=0fdc181f18300332f00fedc6a2b488f4b8db2577
+rev=c6348487bc70e2c8dc7ffdc90ca4d861c0dffa72
 grep -Fq "mewhhaha/goose-linux at $rev" vendor/goose-linux/README.md || {
     echo "dd-launch.sh rev ($rev) disagrees with vendor/goose-linux/README.md" >&2
     exit 1

@@ -151,15 +151,37 @@ fn attach_files(r: WalReader&, dir: const linux::Directory&, name: const u8[:], 
     return opened_log == 0;
 }
 
+// Verify both WAL-index header copies still equal an already-validated 48-byte
+// header without allocating/scattering a temporary byte buffer or recomputing
+// its checksum. Preserves the exact load_acquire / shared_barrier protocol.
+fn header_matches(region: const linux::Region&, expected: const u8[:], guarded: bool = false) -> bool {
+    if expected.len != 48 { return false; }
+    if guarded {
+        var copy: u8[48] = [0; 48];
+        if linux::read_region(region, 0, copy[..]) != 0 || copy[..] != expected { return false; }
+        linux::shared_barrier();
+        return linux::read_region(region, 48, copy[..]) == 0 && copy[..] == expected;
+    }
+    for i in 12 {
+        let want: i64 = binary::u32le(expected, i * 4);
+        if linux::load_acquire(region, i * 4) != want { return false; }
+    }
+    linux::shared_barrier();
+    for i in 12 {
+        let want: i64 = binary::u32le(expected, i * 4);
+        if linux::load_acquire(region, 48 + i * 4) != want { return false; }
+    }
+    return true;
+}
+
 enum Pin { Pinned, Busy, Refused }
 
-fn consistent(r: const WalReader&, mx: i64, guarded: bool = false) -> bool {
-    linux::shared_barrier();
-    var check: u8[48] = [0; 48];
+fn consistent(r: const WalReader&, mx: i64, guarded: bool = false, barrier: bool = true) -> bool {
+    if barrier { linux::shared_barrier(); }
     let backfill = linux::load_acquire(r.region, 96);
     let attempted = linux::load_acquire(r.region, 128);
     return backfill >= 0 && backfill <= mx && attempted >= 0 && attempted <= mx
-        && index_header(r.region,check[..],-1,guarded) && check[..] == r.header[..];
+        && header_matches(r.region, r.header[..], guarded);
 }
 
 // A writer can replace the sampled header before a reader mark is
@@ -198,7 +220,7 @@ fn publish_mark(r: const WalReader&, retry: bool, guarded: bool = false) -> Pin 
 fn confirm_slot(r: const WalReader&, guarded: bool = false) -> bool {
     linux::shared_barrier();
     let mx = binary::u32le(r.header[..], 16);
-    return linux::load_acquire(r.region, 100+r.slot*4) == mx && consistent(r,mx,guarded);
+    return linux::load_acquire(r.region, 100+r.slot*4) == mx && consistent(r,mx,guarded,false);
 }
 
 // First share a current mark. If permitted, try each reader slot once
@@ -222,10 +244,9 @@ fn pin_slot(r: WalReader&, allocate: bool, retry: bool = false, writer: bool = f
         if rc != 0 { return Pin.Refused; }
         r.slot = 0;
         linux::shared_barrier();
-        var check: u8[48] = [0; 48];
         if linux::load_acquire(r.region, 96) != mx || linux::load_acquire(r.region, 100) != 0
             || linux::load_acquire(r.region, 128) != mx
-            || !index_header(r.region, check[..], -1, guarded) || check[..] != r.header[..] {
+            || !header_matches(r.region, r.header[..], guarded) {
             return changed_header(r,retry);
         }
         return Pin.Pinned;

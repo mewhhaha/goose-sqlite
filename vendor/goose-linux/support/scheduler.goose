@@ -104,9 +104,11 @@ export fn gl_wait(id: i64, want_error: i64, meta: i64) -> i64 {
     // Normal worker exits bump base+4080 and wake this futex immediately;
     // the 1 ms fallback catches unexpected SIGKILL/trap exits in siblings.
     while buffer_get(slot+8) != 0 {
-        // Brief bounded spin for an already-exiting worker before kernel wait.
+        // Brief bounded spin for an already-exiting worker before kernel wait,
+        // avoiding a futex_wait/futex_wake roundtrip when the worker is already
+        // unwinding into exit_group(0). Sibling fault checks still run below.
         if buffer_get(slot+24) == 0 {
-            for _ in 64 {
+            for _ in 4096 {
                 if buffer_get(slot+24) != 0 { break; }
             }
         }

@@ -205,6 +205,12 @@ def install_runner_bindings(wtime_root):
             ('    let cs = cold_stubs;',
              '    let gl_ok, gl_next = gl_vreg_step(a, vs, m, ip, ins_end, offsets, func_lbls);\n    if gl_ok { return true, gl_next; }\n    let cs = cold_stubs;'),
         ]
+        par_path = aot / "x64_parallel.goose"
+        if par_path.exists() and "let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, true);" in par_path.read_text():
+            file_edits["x64_parallel.goose"] = [
+                ("let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, true);",
+                 "let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, false);"),
+            ]
     for file, edits in file_edits.items():
         path = aot / file
         source = path.read_text()

@@ -68,6 +68,16 @@ fn same_pin(p: const PinProof&, r: const WalReader&, limit: i64) -> bool {
         && wal_stamp(r,stamp[..],limit) && verified_pin(p,r,info.size,stamp[..],false);
 }
 
+// Reuse metadata just collected by names_match_stat under the held WRITE+CKPT
+// lock, avoiding duplicate fstat(db) and fstat(wal) syscalls at commit.
+fn same_pin_stat(p: const PinProof&, r: const WalReader&, limit: i64, db_size: i64, wal_raw: const u8[:]) -> bool {
+    let mx: i64 = binary::u32le(r.header[..],16);
+    var stamp: u8[56] = [0;56];
+    return mx >= 1 && mx <= limit && matching_mark(p,r) && db_size == p.base
+        && wal_raw.len == 144 && copy_stamp(wal_raw,mx,stamp[..])
+        && verified_pin(p,r,db_size,stamp[..],true);
+}
+
 fn matching_mark(p: const PinProof&, r: const WalReader&) -> bool {
     return p.slot > 0 && p.slot == r.slot && r.pinned && r.header[..] == p.header[..]
         && linux::load_acquire(r.region,96) == p.backfill

@@ -43,13 +43,16 @@ inline fn wait_one(fd: i64, events: i64, timeout_ms: i64) -> i64 {
     if !valid_fd(fd) { return BAD_FD; }
     if (events & (READ | WRITE)) != events { return INVALID; }
     if (timeout_ms as! u64) > 2147483647 && timeout_ms != -1 { return INVALID; }
-    var rec: u8[8] = [0; 8];
-    rec[0] = (fd & 255) as! u8;
-    rec[1] = ((fd >> 8) & 255) as! u8;
-    rec[2] = ((fd >> 16) & 255) as! u8;
-    rec[3] = ((fd >> 24) & 255) as! u8;
-    rec[4] = (events & 255) as! u8;
-    rec[5] = ((events >> 8) & 255) as! u8;
+    var rec: u8[8] = [
+        (fd & 255) as! u8,
+        ((fd >> 8) & 255) as! u8,
+        ((fd >> 16) & 255) as! u8,
+        ((fd >> 24) & 255) as! u8,
+        (events & 255) as! u8,
+        ((events >> 8) & 255) as! u8,
+        0,
+        0,
+    ];
     let rc = linuxabi::socket(linuxabi::POLL, 0, timeout_ms, rec);
     if rc <= 0 { return rc; }
     return (rec[6] as i64) | ((rec[7] as i64) << 8);

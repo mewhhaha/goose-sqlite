@@ -115,7 +115,12 @@ fn valid_extent(offset: i64, size: i64) -> bool {
 fn read_at(file: const File&, offset: i64, dst: u8[:]) -> i64, i64 {
     if file.handle == 0 { return 0, BAD_FD; }
     if !valid_extent(offset, dst.len) { return 0, INVALID; }
-    var done: i64 = 0;
+    if dst.len == 0 { return 0, 0; }
+    let first = read_at_op(dst, file.handle-1, offset, 0);
+    if first == dst.len { return first, 0; }
+    if first < 0 { return 0, first; }
+    if first == 0 { return 0, 0; }
+    var done: i64 = first;
     while done < dst.len {
         let n = read_at_op(dst[done..], file.handle-1, offset+done, 0);
         if n < 0 { return done, n; }
@@ -128,7 +133,12 @@ fn read_at(file: const File&, offset: i64, dst: u8[:]) -> i64, i64 {
 fn write_at(file: const File&, offset: i64, src: const u8[:]) -> i64, i64 {
     if file.handle == 0 { return 0, BAD_FD; }
     if !valid_extent(offset, src.len) { return 0, INVALID; }
-    var done: i64 = 0;
+    if src.len == 0 { return 0, 0; }
+    let first = write_at_op(src, file.handle-1, offset, 0);
+    if first == src.len { return first, 0; }
+    if first < 0 { return 0, first; }
+    if first == 0 { return 0, -5; }
+    var done: i64 = first;
     while done < src.len {
         let n = write_at_op(src[done..], file.handle-1, offset+done, 0);
         if n < 0 { return done, n; }

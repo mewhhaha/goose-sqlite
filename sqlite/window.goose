@@ -25,10 +25,13 @@ const ZERO_BLOCK: u8[65536] = [0;65536];
 var scratch_page: u8[4096] = [0;4096];
 var scan_branch: u8[4096] = [0;4096];
 // Single shared scratch buffer for mutually exclusive batched I/O paths
-// (scan_pages <= 64 frames = 263680B, revision_page <= 64 pages = 262144B,
-// audit_base_page 4x16 pages = 262144B, read_kv_direct = 4096B,
-// read_floor_direct = 8192B). Keeps RSS < 16 MiB.
-var batch_buf: u8[263680] = [0;263680];
+// (scan_pages <= 64 frames + 32B WAL header = 263712B, revision_page <= 64
+// pages = 262144B, audit_base_page 4x16 pages = 262144B, read_kv_direct =
+// 4096B, read_floor_direct = 8192B/16384B). Keeps RSS < 16 MiB.
+var batch_buf: u8[263712] = [0;263712];
+// Monotonic ownership counter incremented before every batch_buf overwrite so
+// no nested or stale Window can ever read frames written by another path.
+var batch_gen: i64 = 0;
 // Process-local audit MAP_SHARED slots (serialized single-threaded worker).
 // Held at module scope so a failed linux::unmap preserves its token across
 // local Window lifetimes and retries cleanly before any future map_shared.
@@ -73,6 +76,9 @@ root struct Window {
     mx: i64 = 0,
     a: i64 = 0,
     b: i64 = 0,
+    allow_batch_cache: bool = false,
+    batch_mx: i64 = 0,
+    batch_gen_id: i64 = 0,
     audit_active: bool = false,
     audit_first0: i64 = 0,
     audit_count0: i64 = 0,
@@ -108,6 +114,8 @@ fn clear_window(w: Window&) {
     w.mx = 0;
     w.a = 0;
     w.b = 0;
+    w.batch_mx = 0;
+    w.batch_gen_id = 0;
     w.audit_active = false;
     let _ = audit_release_slots(w);
     w.audit_lru = 0;
@@ -226,6 +234,8 @@ fn fetch(w: Window&, n: i64) -> const u8[:] {
 }
 
 fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
+    w.batch_mx = 0;
+    batch_gen += 1;
     let base_pages = w.size / 4096;
     for bi in 4 {
         if n >= w.audit_bstart[bi] && n < w.audit_bstop[bi] {
@@ -304,13 +314,14 @@ fn audit_base_page(w: Window&, n: i64) -> const u8[:] {
 }
 
 fn seed_page(w: Window&, n: i64, page: const u8[:]) {
-    if page.len != 4096 || w.used_slots != 0 { return; }
-    zero_buffer(w.data,4096);
-    w.data[..4096].move_from(page);
-    w.tags[0] = n;
-    w.clock = 1;
-    w.age[0] = 1;
-    w.used_slots = 1;
+    if page.len != 4096 || w.used_slots >= WINDOW_SLOTS { return; }
+    let slot = w.used_slots;
+    zero_buffer(w.data,(slot+1)*4096);
+    w.data[slot*4096..(slot+1)*4096].move_from(page);
+    w.tags[slot] = n;
+    w.clock += 1;
+    w.age[slot] = w.clock;
+    w.used_slots = slot + 1;
 }
 
 fn pinned_page(w: Window&, n: i64) -> const u8[:] {
@@ -321,6 +332,11 @@ fn pinned_page(w: Window&, n: i64) -> const u8[:] {
         if mapped.len == 4096 { return mapped; }
     }
     let frame = latest_frame(w,n);
+    let batch_valid = w.batch_mx > 0 && w.batch_gen_id == batch_gen && frame <= w.batch_mx;
+    if frame > 0 && batch_valid && w.numbers.len == 0 && !w.audit_active {
+        let off = (frame - 1) * sqlite::FRAME_SIZE + 24;
+        return batch_buf[off..off + 4096];
+    }
     w.clock += 1;
     var slot = 0;
     let used = w.used_slots;
@@ -339,6 +355,11 @@ fn pinned_page(w: Window&, n: i64) -> const u8[:] {
     w.tags[slot] = 0;
     let data = w.data[slot*4096..(slot+1)*4096];
     let ok = if frame == 0 { read_exact(w.db,(n-1)*4096,data) }
+        else if batch_valid {
+            let off = (frame - 1) * sqlite::FRAME_SIZE + 24;
+            data[..].move_from(batch_buf[off..off + 4096]);
+            true
+        }
         else { read_exact(w.wal,56+(frame-1)*sqlite::FRAME_SIZE,data) };
     if !ok { return ""; }
     w.tags[slot] = n;
@@ -393,6 +414,8 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
     w.size = info.size;
     w.pages = info.size/4096;
     w.mx = mx;
+    w.batch_mx = 0;
+    w.batch_gen_id = 0;
     if mx == 0 && !full_index {
         if !sqlite::live_page(w.pages) || w.size%4096 != 0 { return false; }
         if expected.len != 0 {
@@ -408,6 +431,8 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
         var sum = sqlite::WalSum {
             a: binary::u32be(w.head[..],24), b: binary::u32be(w.head[..],28), big: (w.head[3]&1) != 0 };
         let batch = 64;
+        batch_gen += 1;
+        let my_gen = batch_gen;
         let chunk = batch_buf[..min(batch,mx)*sqlite::FRAME_SIZE];
         let salt64 = binary::u64le(w.head[..],16);
         let skip = if w.pages < sqlite::LOCK_PAGE && w.pages+mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
@@ -494,6 +519,10 @@ fn scan_pages<S>(w: Window&, mx: i64, expected: const u8[:], region: const linux
         w.pages = end.pages;
         w.a = sum.a;
         w.b = sum.b;
+        if w.allow_batch_cache && mx <= batch && my_gen == batch_gen {
+            w.batch_mx = mx;
+            w.batch_gen_id = my_gen;
+        }
     } else if !sqlite::live_page(w.pages) || w.size%4096 != 0 { return false; }
     sqlite::recovered_header(w.region[..],w.head[..],end,w.a,w.b);
     if expected.len != 0 {
@@ -953,11 +982,13 @@ fn window_floor(w: Window&) -> i64 {
 // the shard catalog leaf is already memoized in proof. Returns >= 0 on hit,
 // or -2 to fall back to the full Window path.
 fn read_floor_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&,
-                        pages: i64) -> i64 {
+                        pages: i64, read_len: i64 = 8192) -> i64 {
     if !r.pinned || r.slot != 0 || binary::u32le(r.header[..],16) != 0
         || proof.kind != sqlite::Target.Shard || pages < sqlite::root_count(sqlite::Target.Shard)
-        || !sqlite::live_page(pages) || pages > WINDOW_LIMIT { return -2; }
-    if !read_exact(r.db,0,batch_buf[..8192]) { return -2; }
+        || !sqlite::live_page(pages) || pages > WINDOW_LIMIT
+        || (read_len != 8192 && read_len != 16384) { return -2; }
+    batch_gen += 1;
+    if !read_exact(r.db,0,batch_buf[..read_len]) { return -2; }
     let head = batch_buf[..4096];
     let parsed,err = sqlite::parse_geometry(head,pages*4096,true);
     if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
@@ -990,6 +1021,8 @@ fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&
     if !r.pinned || r.slot != 0 || binary::u32le(r.header[..],16) != 0
         || proof.kind != sqlite::Target.Shard || pages < roots
         || !sqlite::live_page(pages) || pages > WINDOW_LIMIT || key.arity != 3 { return -2; }
+    batch_gen += 1;
+    // Preserve 4 KiB per-page base-file reads (dd_window.py physical I/O contract).
     if !read_exact(r.db,0,batch_buf[..4096]) { return -2; }
     let head = batch_buf[..4096];
     let parsed,err = sqlite::parse_geometry(head,pages*4096,true);
@@ -1089,6 +1122,264 @@ fn read_kv_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&
         let ptr = if slot == count { 8 } else { cell_offset(data,false,slot) };
         if ptr < 0 { return -2; }
         n = binary::u32be(data,ptr);
+        if n <= roots { return -2; }
+    }
+    return -2;
+}
+
+// Validate a 1..64 frame pinned WAL prefix in ONE pread64 into batch_buf
+// (zero mmap/munmap, zero Window/region/latest/data heap allocation), checking
+// the exact same header, salts, rolling frame checksums, commit boundary,
+// extent coverage, and recovered header against r.header. Populates stack
+// latest[0..used] and pages_out. Returns true on valid prefix.
+fn scan_wal_batch_direct<R>(r: const WalReader&, mx: i64, reader: R&,
+                            latest: i64[:], used_out: i64&, pages_out: i64&) -> bool {
+    if mx < 1 || mx > 64 || latest.len < 64 { return false; }
+    var info = linux::FileStat {};
+    if linux::stat(r.db,info) != 0 || info.size < 4096 || info.size > WINDOW_LIMIT*4096 { return false; }
+    let base_pages = info.size / 4096;
+    batch_gen += 1;
+    let total = 32 + mx * sqlite::FRAME_SIZE;
+    if !read_exact(r.log,0,batch_buf[..total]) { return false; }
+    var end = sqlite::WalBoundary {};
+    if sqlite::scan_wal(batch_buf[..32],end).len != 0 || end.width != 4096 { return false; }
+    var sum = sqlite::WalSum {
+        a: binary::u32be(batch_buf[..32],24),
+        b: binary::u32be(batch_buf[..32],28),
+        big: (batch_buf[3] & 1) != 0,
+    };
+    let salt64 = binary::u64le(batch_buf[..32],16);
+    let skip = if base_pages < sqlite::LOCK_PAGE && base_pages + mx >= sqlite::LOCK_PAGE { 1 } else { 0 };
+    let limit = min(WINDOW_LIMIT, base_pages + mx + skip);
+    var last_page = 0;
+    var used = 0;
+    var ordered = true;
+    var highest = 0;
+    var prior = 0;
+    for j in mx {
+        let foff = 32 + j * sqlite::FRAME_SIZE;
+        let frame = batch_buf[foff..foff + sqlite::FRAME_SIZE];
+        let n: i64 = binary::u32be(frame,0);
+        let pages: i64 = binary::u32be(frame,4);
+        if !sqlite::live_page(n) || n > limit || binary::u64le(frame,8) != salt64 { return false; }
+        if !sum.big {
+            let w0 = binary::u64le(frame,0);
+            let sa = ((sum.a as u64) + (sum.b as u64) + (w0 & 0xffffffff)) & 0xffffffff;
+            sum.a = sa as! u32;
+            sum.b = (((sum.b as u64) + sa + (w0 >> 32)) & 0xffffffff) as! u32;
+        } else {
+            let sa = ((sum.a as u64) + (sum.b as u64) + (n as! u64)) & 0xffffffff;
+            sum.a = sa as! u32;
+            sum.b = (((sum.b as u64) + sa + (pages as! u64)) & 0xffffffff) as! u32;
+        }
+        reader.checksum_page(sum,frame[24..]);
+        if !sqlite::matches_sum(sum,frame,16) { return false; }
+        end.frames += 1;
+        if n < last_page { ordered = false; }
+        if n != last_page { used += 1; }
+        latest[used - 1] = n * FRAME_UNIT + end.frames;
+        last_page = n;
+        highest = max(highest, n);
+        if pages != 0 {
+            if !sqlite::live_page(pages) || pages < prior || pages > limit || highest > pages { return false; }
+            end.commit = end.frames;
+            end.pages = pages;
+            prior = pages;
+        }
+    }
+    if end.commit != mx { return false; }
+    if !ordered {
+        sort(latest[..used]) { a, b => a < b };
+        var sz = 0;
+        for i in used {
+            let word = latest[i];
+            if sz == 0 || latest[sz - 1] / FRAME_UNIT != word / FRAME_UNIT { sz += 1; }
+            latest[sz - 1] = word;
+        }
+        used = sz;
+    }
+    if !covers_extent(info.size, end.pages, latest[..used]) { return false; }
+    var reg_hdr: u8[sqlite::DIRECTORY_START] = [0; sqlite::DIRECTORY_START];
+    sqlite::recovered_header(reg_hdr[..], batch_buf[..32], end, sum.a, sum.b);
+    if r.header[12..40] != reg_hdr[12..40] { return false; }
+    let hdr_pages: i64 = binary::u32le(r.header[..],20);
+    if hdr_pages != 0 && hdr_pages != end.pages { return false; }
+    used_out = used;
+    pages_out = end.pages;
+    return true;
+}
+
+// Zero-allocation floor read on an already-pinned 1..64 frame WAL snapshot
+// with memoized shard catalog leaf. Returns >= 0 on hit, or -2 to fall back.
+fn read_floor_wal_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&,
+                            mx: i64) -> i64 {
+    let roots = sqlite::root_count(sqlite::Target.Shard);
+    if !r.pinned || r.slot < 1 || r.slot > 4 || proof.kind != sqlite::Target.Shard
+        || mx < 1 || mx > 64 { return -2; }
+    var latest: i64[64] = [0; 64];
+    var used: i64 = 0;
+    var pages: i64 = 0;
+    if !scan_wal_batch_direct(r, mx, reader, latest[..], used, pages) || pages < roots { return -2; }
+    // Verify page 1 geometry & schema leaf (serving from batch_buf if in WAL).
+    let f1 = latest_frame_in(latest[..used], 1);
+    let f2 = latest_frame_in(latest[..used], 2);
+    if f1 == 0 && !read_exact(r.db, 0, scratch_page[..]) { return -2; }
+    let head = if f1 > 0 {
+        let off = 32 + (f1 - 1) * sqlite::FRAME_SIZE + 24;
+        batch_buf[off..off + 4096]
+    } else {
+        scratch_page[..]
+    };
+    let parsed, err = sqlite::parse_geometry(head, pages * 4096, true);
+    if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
+        || binary::u32be(head, 52) != 0 || binary::u32be(head, 64) != 0
+        || !reader.equal_leaf(head[100..], proof.leaf[..]) { return -2; }
+    // Read page 2 (state_floor) directly from batch_buf if in WAL.
+    if f2 == 0 && !read_exact(r.db, 4096, scratch_page[..]) { return -2; }
+    let data = if f2 > 0 {
+        let off = 32 + (f2 - 1) * sqlite::FRAME_SIZE + 24;
+        batch_buf[off..off + 4096]
+    } else {
+        scratch_page[..]
+    };
+    if node_count(data, true) != 1 || data[0] != 13 { return -2; }
+    var pos = cell_offset(data, true, 0);
+    if pos < 0 { return -2; }
+    let size, ok = sqlite::read_varint(data, pos);
+    let id, complete = sqlite::read_varint(data, pos);
+    if !ok || !complete || id != 1 || size < 1 || size > sqlite::MAX_MUTABLE_RECORD
+        || size > sqlite::local_size(4096, size) || size > 4096 - pos { return -2; }
+    var vals: sqlite::Value[2] = [sqlite::Value {}; 2];
+    if sqlite::decode_fixed(data[pos..pos + size], vals[..]) != 2
+        || vals[0].kind != sqlite::Kind.Null
+        || vals[1].kind != sqlite::Kind.Integer || vals[1].integer < 0 { return -2; }
+    return vals[1].integer;
+}
+
+// Zero-allocation worker_kv point read on an already-pinned 1..64 frame WAL
+// snapshot with memoized shard catalog leaf. Returns 1 hit, 0 miss/deleted, -2 fallback.
+fn read_kv_wal_direct<R>(r: const WalReader&, proof: const CatalogProof&, reader: R&,
+                         mx: i64, key: sqlite::IndexKey, out_blob: u8[:], out_len: i64&) -> i64 {
+    let roots = sqlite::root_count(sqlite::Target.Shard);
+    if !r.pinned || r.slot < 1 || r.slot > 4 || proof.kind != sqlite::Target.Shard
+        || mx < 1 || mx > 64 || key.arity != 3 { return -2; }
+    var latest: i64[64] = [0; 64];
+    var used: i64 = 0;
+    var pages: i64 = 0;
+    if !scan_wal_batch_direct(r, mx, reader, latest[..], used, pages) || pages < roots { return -2; }
+    let f1 = latest_frame_in(latest[..used], 1);
+    if f1 == 0 && !read_exact(r.db, 0, scratch_page[..]) { return -2; }
+    let head = if f1 > 0 {
+        let off = 32 + (f1 - 1) * sqlite::FRAME_SIZE + 24;
+        batch_buf[off..off + 4096]
+    } else {
+        scratch_page[..]
+    };
+    let parsed, err = sqlite::parse_geometry(head, pages * 4096, true);
+    if err.len != 0 || parsed.page_size != 4096 || parsed.usable != 4096 || head[100] != 13
+        || binary::u32be(head, 52) != 0 || binary::u32be(head, 64) != 0
+        || !reader.equal_leaf(head[100..], proof.leaf[..]) { return -2; }
+    var n: i64 = 4;
+    var rowid: i64 = 0;
+    for depth in 32 {
+        if !sqlite::live_page(n) || n > pages { return -2; }
+        let fn_wal = latest_frame_in(latest[..used], n);
+        if fn_wal == 0 && !read_exact(r.db, (n - 1) * 4096, scratch_page[..]) { return -2; }
+        let data = if fn_wal > 0 {
+            let off = 32 + (fn_wal - 1) * sqlite::FRAME_SIZE + 24;
+            batch_buf[off..off + 4096]
+        } else {
+            scratch_page[..]
+        };
+        if data[0] != 2 && data[0] != 10 { return -2; }
+        let leaf = data[0] == 10;
+        let count = node_count(data, leaf);
+        if count < 0 || (count == 0 && depth != 0) { return -2; }
+        var lo = 0;
+        var hi = count;
+        var found = false;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let off = cell_offset(data, leaf, mid);
+            if off < 0 { return -2; }
+            var pos = off + (if leaf { 0 } else { 4 });
+            let size, ok = sqlite::read_varint(data, pos);
+            if !ok || size < 1 || size > min(1002, 4096 - pos) { return -2; }
+            let cmp = cmp_index_record(data[pos..pos + size], key, rowid);
+            if cmp == -2 { return -2; }
+            if cmp < 0 { lo = mid + 1; }
+            else if cmp > 0 { hi = mid; }
+            else { found = true; break; }
+        }
+        if found { break; }
+        if leaf { return 0; }
+        let ptr = if lo == count { 8 } else { cell_offset(data, false, lo) };
+        if ptr < 0 { return -2; }
+        n = binary::u32be(data, ptr);
+        if n <= roots { return -2; }
+    }
+    if rowid < 1 { return -2; }
+    n = 3;
+    for depth in 32 {
+        if !sqlite::live_page(n) || n > pages { return -2; }
+        let fn_wal = latest_frame_in(latest[..used], n);
+        if fn_wal == 0 && !read_exact(r.db, (n - 1) * 4096, scratch_page[..]) { return -2; }
+        let data = if fn_wal > 0 {
+            let off = 32 + (fn_wal - 1) * sqlite::FRAME_SIZE + 24;
+            batch_buf[off..off + 4096]
+        } else {
+            scratch_page[..]
+        };
+        if data[0] != 5 && data[0] != 13 { return -2; }
+        let leaf = data[0] == 13;
+        let count = node_count(data, leaf);
+        if count < 0 || (count == 0 && depth != 0) { return -2; }
+        var lo = 0;
+        var hi = count;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let id, ok = cell_rowid_limit(data, leaf, mid, sqlite::MAX_MUTABLE_RECORD);
+            if !ok { return -2; }
+            if id < rowid { lo = mid + 1; } else { hi = mid; }
+        }
+        let slot = lo;
+        if leaf {
+            if slot == count { return -2; }
+            let id, ok = cell_rowid_limit(data, true, slot, sqlite::MAX_MUTABLE_RECORD);
+            if !ok || id != rowid { return -2; }
+            if slot > 0 {
+                let prev_id, pok = cell_rowid_limit(data, true, slot - 1, sqlite::MAX_MUTABLE_RECORD);
+                if !pok || prev_id >= id { return -2; }
+            }
+            var pos = cell_offset(data, true, slot);
+            if pos < 0 { return -2; }
+            let size, sok = sqlite::read_varint(data, pos);
+            let cid, cok = sqlite::read_varint(data, pos);
+            if !sok || !cok || cid != rowid || size < 1 || size > sqlite::MAX_MUTABLE_RECORD { return -2; }
+            let local = sqlite::local_size(4096, size);
+            if size != local || size > 4096 - pos { return -2; }
+            let payload = data[pos..pos + size];
+            var rvals: sqlite::Value[7] = [sqlite::Value {}; 7];
+            if sqlite::decode_fixed(payload, rvals[..]) != 7
+                || !sqlite::valid_record(3, rvals[..], 9223372036854775807, false) { return -2; }
+            let blen = rvals[3].end - rvals[3].start;
+            if blen > sqlite::MAX_BLOB || blen > out_blob.len { return -2; }
+            for i in 3 {
+                if payload[rvals[i].start..rvals[i].end] != key.parts[i] { return -2; }
+            }
+            if rvals[5].integer != 0 { return 0; }
+            out_blob[..blen].move_from(payload[rvals[3].start..rvals[3].end]);
+            out_len = blen;
+            return 1;
+        }
+        if slot < count && slot > 0 {
+            let id, ok = cell_rowid_limit(data, false, slot, sqlite::MAX_MUTABLE_RECORD);
+            let prev_id, pok = cell_rowid_limit(data, false, slot - 1, sqlite::MAX_MUTABLE_RECORD);
+            if !ok || !pok || prev_id >= id { return -2; }
+        }
+        let ptr = if slot == count { 8 } else { cell_offset(data, false, slot) };
+        if ptr < 0 { return -2; }
+        n = binary::u32be(data, ptr);
         if n <= roots { return -2; }
     }
     return -2;
@@ -1223,6 +1514,8 @@ root struct RevisionMap {
 }
 
 fn revision_page(w: Window&, m: RevisionMap&, n: i64, parent: const u8[:], slot: i64, count: i64) -> const u8[:] {
+    w.batch_mx = 0;
+    batch_gen += 1;
     let base_pages = w.size / 4096;
     if w.numbers.len != 0 || m.disabled || !sqlite::live_page(n) || n > w.pages
         || n > base_pages || latest_frame(w,n) != 0 { return fetch(w,n); }

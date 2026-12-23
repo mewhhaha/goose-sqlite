@@ -420,13 +420,15 @@ fn publish_window<S>(w: Window&, r: WalReader&, dir: const linux::Directory&,
 
 fn publish_window_reader<S,R>(w: Window&, r: WalReader&, dir: const linux::Directory&,
                               observer: S&, reader: R&,
-                              known_wal_size: i64 = -1, known_shm_size: i64 = -1) -> sqlite::Outcome {
-    return publish_window_buf(w,r,dir,observer,reader,w.region,known_wal_size,known_shm_size);
+                              known_wal_size: i64 = -1, known_shm_size: i64 = -1,
+                              known_separate: bool = false) -> sqlite::Outcome {
+    return publish_window_buf(w,r,dir,observer,reader,w.region,known_wal_size,known_shm_size,known_separate);
 }
 
 fn publish_window_buf<S,R>(w: Window&, r: WalReader&, dir: const linux::Directory&,
                            observer: S&, reader: R&, region_buf: u8[>..]&,
-                           known_wal_size: i64 = -1, known_shm_size: i64 = -1) -> sqlite::Outcome {
+                           known_wal_size: i64 = -1, known_shm_size: i64 = -1,
+                           known_separate: bool = false) -> sqlite::Outcome {
     if !seal_space(w) || w.numbers.len >= w.budget { return sqlite::Outcome.Rejected; }
     let db,err = sqlite::parse_geometry(fetch(w,1),w.pages*4096,true);
     if err.len != 0 { return sqlite::Outcome.Rejected; }
@@ -448,7 +450,7 @@ fn publish_window_buf<S,R>(w: Window&, r: WalReader&, dir: const linux::Director
             known_shm_size >= SHM_SIZE && known_shm_size <= sqlite::LIVE_INDEX_LIMIT
                 && known_shm_size%4096 == 0 && known_wal_size == 0
         } else { empty_extent(r) };
-        if r.slot != 0 || !empty || !separate_files(r.db,r.shm) { return sqlite::Outcome.RecoveryRequired; }
+        if r.slot != 0 || !empty || (!known_separate && !separate_files(r.db,r.shm)) { return sqlite::Outcome.RecoveryRequired; }
         var salts: u8[8] = [0;8];
         if !random_bytes(salts[..]) || salts[..] == r.header[32..40] { return sqlite::Outcome.Failed; }
         sqlite::generation_header(w.head[..],salts[..]);
