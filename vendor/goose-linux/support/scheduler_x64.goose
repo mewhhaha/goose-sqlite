@@ -75,34 +75,34 @@ fn gl_dispatch(a: X64Asm&, m: const wdec::Module&, functions: const i64[:], fail
     let packet = gl_export(m,"goose.packet_alloc","i","w");
     let parent = x64_new_label(a);
     let empty = x64_new_label(a);
-    x64_mov_rm(a,true,RAX,R15,976);
+    x64_mov_rm(a,true,RAX,R15,848);
     x64_test_rr(a,true,RAX,RAX);
     x64_jcc(a,CC_E,parent);
-    x64_mov_rm(a,false,RAX,R15,984);
+    x64_mov_rm(a,false,RAX,R15,856);
     x64_push(a,RAX);
-    x64_mov_rm(a,false,RAX,R15,988);
+    x64_mov_rm(a,false,RAX,R15,860);
     x64_test_rr(a,true,RAX,RAX);
     x64_jcc(a,CC_E,empty);
     x64_push(a,RAX);
     x64_call(a,functions[packet]);
     x64_pop(a,RDI);
-    x64_mov_rm(a,false,RCX,R15,988);
+    x64_mov_rm(a,false,RCX,R15,860);
     host_range(a,RDI,RCX,fail);
     x64_mov_rr(a,true,RAX,RDI);
     x64_add_rr(a,true,RDI,R12);
-    x64_mov_rm(a,true,RSI,R15,976);
+    x64_mov_rm(a,true,RSI,R15,848);
     a.code.append([0xf3,0xa4]);
     x64_bind(a,empty);
     x64_push(a,RAX);
-    x64_mov_rm(a,false,RAX,R15,988);
+    x64_mov_rm(a,false,RAX,R15,860);
     x64_push(a,RAX);
     x64_call(a,functions[entry]);
     // Mark worker slot+24 exiting and notify parent gl_wait via state+4080.
     let no_state = x64_new_label(a);
-    x64_mov_rm(a,true,RDI,R15,968);
+    x64_mov_rm(a,true,RDI,R15,840);
     x64_test_rr(a,true,RDI,RDI);
     x64_jcc(a,CC_E,no_state);
-    x64_mov_rm(a,true,RCX,R15,992); // worker index (1..32) from ctx+24
+    x64_mov_rm(a,true,RCX,R15,864); // worker index (1..32) from ctx+24
     x64_sub_ri(a,true,RCX,1);
     x64_shift_imm(a,true,4,RCX,5);  // (index-1)*32
     x64_add_rr(a,true,RCX,RDI);

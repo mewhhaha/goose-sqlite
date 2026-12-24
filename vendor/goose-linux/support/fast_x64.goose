@@ -1428,7 +1428,7 @@ fn gl_match_env_import(
 
 // Move up to 5 popped VVal arguments into fixed scratch registers without
 // flushing unrelated gp_const locals, tracking both VK_REG and register-pinned
-// VK_LOCAL sources (including volatile-pinned RDI/R11 in wtime v0.18.33) in the
+// VK_LOCAL sources (including volatile-pinned RDI/R11) in the
 // parallel-move graph and breaking cycles via a free scratch register first.
 fn gl_vreg_place_args(
     a: X64Asm&,
@@ -1544,8 +1544,7 @@ fn gl_vreg_place_args(
 // Uses the private mapping registry at [R15+1016] (with active-slot cache at reg+8..31,
 // maintained on map/unmap and repopulated on cold miss) for a short hot path while
 // enforcing the exact same token, generation, alignment, bounds, and writable checks.
-// Context slots [R15+968..999] belong to gl_runtime() (disjoint from wtime MEM0_LEN_SLOT=968
-// because wtime's free_r13_r14 excludes support-enabled and memory64 modules).
+// Context slots [R15+840..871] belong to gl_runtime().
 fn gl_vreg_shared(
     a: X64Asm&,
     vs: X64VState&,
