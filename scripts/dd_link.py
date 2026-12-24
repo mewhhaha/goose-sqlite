@@ -253,7 +253,7 @@ def build(src,opt,elf=ROOT/"out/dd-sql",instrument=None):
         if instrument is not None:
             instrument(app)
         raw, linked = elf.with_suffix(".unlinked.wasm"),elf.with_suffix(".wasm")
-        flags = [goosew,app/"sql_trace.goose","--target","wasm-direct","--wasm-memory64",
+        flags = [goosew,app/"sql_trace.goose","--target","wasm-direct","--wasm-memory64","--wasm-fixed-regions",
                  "--wasm-max-pages","65536","--cache-dir",cache,opt,"-o"]
         subprocess.run([*flags,raw],check=True)
         bind_guest(raw,app/"sqlite/host.goose")

@@ -55,7 +55,7 @@ def direct(work, prepared, goosew, opt):
     stage(tree, link.ROOT/"vendor/goose-linux", link.ROOT/"out/dd-sql.unlinked.wasm")
     wasm = work/"dd_server.wasm"
     subprocess.run([goosew,tree/"dd_server.goose","--target","wasm-direct",
-                    "--wasm-memory64","--wasm-max-pages","1048576",opt,"-o",wasm],
+                    "--wasm-memory64", "--wasm-fixed-regions", "--wasm-max-pages","1048576",opt,"-o",wasm],
                    check=True,timeout=180)
     linked = work/"linked.wasm"
     link.intrinsics(wasm,linked)

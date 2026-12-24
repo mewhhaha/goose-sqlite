@@ -2,7 +2,7 @@
 build_stock_consumer() {
     local stage=$1 output=$2 opt=$3
     local src="$stage/src"
-    local goosew=toolchain/goose-to-wasm-v2026.6-13-linux-x64/bin/goosew
+    local goosew=toolchain/goose-to-wasm-v2026.6-24-linux-x64/bin/goosew
     local aot=toolchain/wtime/wtime-aot
     # Leave the checkout and all synchronous operations untouched. Drop the asynchronous
     # worker entry point from the test copy and keep the consumer's own open pragmas.
