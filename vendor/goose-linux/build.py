@@ -14,11 +14,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("BUILD_OUT", ROOT / "build")).resolve()
 OPT = os.getenv("GOOSE_OPT", "-O2")
-GOOSE = "goose-to-wasm-v2026.6-13-linux-x64"
+GOOSE = "goose-to-wasm-v2026.6-24-linux-x64"
 REV = "7534163eca7fd430839d454747167433d67bfd8e"
 ARCHIVES = [
-    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-13/{GOOSE}.tar.gz",
-     "45a83e203fb17405bcb92fba7d3a70066d9185286fd5cd20a0077dd0d89ac7b2"),
+    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-24/{GOOSE}.tar.gz",
+     "f7b77b426273f05e1e5e1770f23d1cf6910ba47cdbbda015a4072328cbe762d3"),
     ("https://github.com/mewhhaha/wtime/releases/download/v0.18.33/"
      "wtime-aot-v0.18.33-x86_64-unknown-linux-gnu.tar.gz",
      "a1194c9dabdc6e6791ea20f54467d4c675a36ef5c734d099c8179a72f1e492fa"),
@@ -258,7 +258,9 @@ def build(stage, sources, native_runner=False, large_host=False, *, lower=None):
         wasm = OUT / (source.stem + ".wasm")
         elf = OUT / (source.stem + ".elf")
         pages = "8388608" if native_runner else "1048576" if large_host else "65536"
-        flags = ["--target", "wasm-direct", "--wasm-memory64", "--wasm-max-pages",
+        # Host code passes raw memory 0 addresses, also of stack data. Since
+        # v2026.6-16 goosew can otherwise put data stacks in other memories.
+        flags = ["--target", "wasm-direct", "--wasm-memory64", "--wasm-fixed-regions", "--wasm-max-pages",
                  pages, "--cache-dir", str(cache), OPT, "-o", str(wasm)]
         if native_runner:
             wtime.build_linux_host(goosew, ["--reachable-program", *flags], memory_views=True)

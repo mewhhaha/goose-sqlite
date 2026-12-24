@@ -27,14 +27,14 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
     echo "This build script targets Linux x86-64." >&2
     exit 1
 fi
-pkg=goose-to-wasm-v2026.6-13-linux-x64
+pkg=goose-to-wasm-v2026.6-24-linux-x64
 if [[ -z "${GOOSEW:-}" ]]; then
     if [[ ! -x "toolchain/$pkg/bin/goosew" ]]; then
         if [[ -x "$HOME/.local/opt/$pkg/bin/goosew" ]]; then
             ln -sfn "$HOME/.local/opt/$pkg" "toolchain/$pkg"
         else
-            fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-13/$pkg.tar.gz" \
-                45a83e203fb17405bcb92fba7d3a70066d9185286fd5cd20a0077dd0d89ac7b2 toolchain
+            fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-24/$pkg.tar.gz" \
+                f7b77b426273f05e1e5e1770f23d1cf6910ba47cdbbda015a4072328cbe762d3 toolchain
         fi
     fi
     GOOSEW="toolchain/$pkg/bin/goosew"
@@ -64,7 +64,7 @@ build() {
     local source="$1" name="$2"
     shift 2
     "$GOOSEW" "$source" --check
-    "$GOOSEW" "$source" --target wasm-direct --wasm-memory64 --wasm-max-pages 65536 -O2 "$@" -o "out/$name.wasm"
+    "$GOOSEW" "$source" --target wasm-direct --wasm-memory64 --wasm-fixed-regions --wasm-max-pages 65536 -O2 "$@" -o "out/$name.wasm"
     "$WTIME_AOT" "out/$name.wasm" --backend x64 --guard-pages -o "out/$name"
 }
 
