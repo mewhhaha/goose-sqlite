@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import os
 import platform
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -15,15 +16,15 @@ ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("BUILD_OUT", ROOT / "build")).resolve()
 OPT = os.getenv("GOOSE_OPT", "-O2")
 GOOSE = "goose-to-wasm-v2026.6-24-linux-x64"
-REV = "7534163eca7fd430839d454747167433d67bfd8e"
+REV = "30abc73fe321485669e9d52b719ff0abbbf052c9"
 ARCHIVES = [
     (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-24/{GOOSE}.tar.gz",
      "f7b77b426273f05e1e5e1770f23d1cf6910ba47cdbbda015a4072328cbe762d3"),
-    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.33/"
-     "wtime-aot-v0.18.33-x86_64-unknown-linux-gnu.tar.gz",
-     "a1194c9dabdc6e6791ea20f54467d4c675a36ef5c734d099c8179a72f1e492fa"),
+    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.49/"
+     "wtime-aot-v0.18.49-x86_64-unknown-linux-gnu.tar.gz",
+     "45331d3b59638376a4e8fbab36d19c5b4e5d96658571aa63c13a125261ff4747"),
     (f"https://codeload.github.com/mewhhaha/wtime/tar.gz/{REV}",
-     "90c2921261af8be8ec74d87ee25b85ab9f018ba9a5283286855c65f05538fb9b"),
+     "ad00bdc7cce6bdd9ded90f85d9f158fc097ff08f50e20a7e34901a0acd7115f6"),
 ]
 
 
@@ -51,7 +52,7 @@ def install_runner_bindings(wtime_root):
     """Extend a disposable, verified wtime source tree before building its linker."""
     aot = wtime_root / "src/aot"
     backend = aot / "x64_process.goose"
-    text = backend.read_text()
+    text = process = backend.read_text()
     for marker, addition in [
         ('name == "wt_ctl" ||', ' name == "gl_ignore_pipe" || name == "gl_adopt" || name == "gl_supply" || name == "gl_abandoned" || name == "gl_receive" || name == "gl_reap_adopted" || name == "gl_sndbuf" || name == "gl_ofd" || name == "gl_shared" || name == "gl_region_copy" || name == "gl_wal_checksum" || name == "gl_memeq" ||'),
         ('else if name == "sys_fcntl" { process_syscall(a, 72, 3, 0); }',
@@ -69,7 +70,7 @@ def install_runner_bindings(wtime_root):
     else if name == "sys_gl_map" { process_syscall(a, 9, 6, 0); }
     else if name == "gl_runtime" {
         x64_mov_rm(a,true,RAX,R15,SAVED_CTX);
-        x64_add_ri(a,true,RAX,968);
+        x64_add_ri(a,true,RAX,840);
         host_return(a,0,true);
     }
     else if name == "gl_slot" {
@@ -81,7 +82,10 @@ def install_runner_bindings(wtime_root):
         if text.count(marker) != 1:
             raise SystemExit("unexpected private x64 process ABI")
         text = text.replace(marker, marker + addition)
-    child = "    support_leave(a);"
+    # integration/native_build.py also uses this with an old wtime revision,
+    # which has no --host modules.
+    hosted = "fn host_enter(" in text
+    child = "    if host { host_leave(a); } else { support_leave(a); }" if hosted else "    support_leave(a);"
     if text.count(child) != 1:
         raise SystemExit("unexpected private call frame")
     text = text.replace(child, child + """
@@ -94,6 +98,7 @@ def install_runner_bindings(wtime_root):
         x64_jmp(a,a.gl_restart);
         x64_bind(a,parent);
     }""")
+    enter = "    if host { host_enter(a); } else { support_enter(a, init); }" if hosted else "    support_enter(a, init);"
     # The process ABI carries values in 64-bit stack slots. Permit float
     # bits only for the two exact FMA aliases. Keep all other checks.
     for old, new in [
@@ -101,47 +106,47 @@ def install_runner_bindings(wtime_root):
         ("if k != wtype::ValKind.I64 && (i < slices", "if !fused && k != wtype::ValKind.I64 && (i < slices"),
         ("if k != wtype::ValKind.I32 && k != wtype::ValKind.I64 { x64_jmp(a, fail);",
          "if !fused && k != wtype::ValKind.I32 && k != wtype::ValKind.I64 { x64_jmp(a, fail);"),
-        ("    support_enter(a, init);",
-         "    if slices == 0 { gl_fast_call(a, name, fail); }\n    support_enter(a, init);"),
+        (enter, f"    if {'!host && ' if hosted else ''}slices == 0 {{ gl_fast_call(a, name, fail); }}\n" + enter),
     ]:
         if text.count(old) != 1:
             raise SystemExit("unexpected x64 process call ABI")
         text = text.replace(old, new)
-    vreg = (aot / "x64_vreg.goose").read_text()
-    has_vreg_v18_21 = "fn vs_ldisp(" in vreg
+    vreg = "fn vs_ldisp(" in (aot / "x64_vreg.goose").read_text()
     fast_x64 = (ROOT / "support/fast_x64.goose").read_text()
-    if not has_vreg_v18_21:
+    if not vreg:
         fast_x64 = fast_x64[:fast_x64.index("fn gl_vreg_fma(")]
     backend.write_text(text + (ROOT / "support/fma_x64.goose").read_text()
                        + (ROOT / "support/affinity.goose").read_text()
                        + (ROOT / "support/scheduler_x64.goose").read_text()
                        + fast_x64)
-    # The pinned x64 launcher's context is 1024 bytes. Reserve 968..999 for
-    # workers (keeping 952 free for HTTPS vDSO, 960 for wtime FAST_DISP_SLOT,
-    # 1000 for HTTPS file_equal), 1008 for CPUID flags, and 1016 for private
-    # mapping metadata (active cache at reg+8..31). Assert the layout on each build.
-    # Also verify that wtime's conditional MEM0_LEN_SLOT=968 (used only when
-    # free_r13_r14 is enabled) cannot activate on support-enabled or memory64 modules.
-    host = (aot / "x64_host.goose").read_text()
+    # The pinned x64 launcher's context is 1024 bytes, and wtime uses nearly
+    # all of it. Take room for eight words from its table of 64 --allow-env
+    # grants: 840..871 for workers and 872 for the HTTPS vDSO. 1000 (HTTPS
+    # file_equal), 1008 (CPUID flags) and 1016 (private mapping metadata,
+    # active cache at reg+8..31) are still free. Assert the layout on each build.
+    host_path = aot / "x64_host.goose"
+    host = host_path.read_text()
     tables = (aot / "x64_tables.goose").read_text()
     asm_src = (aot / "x64_asm.goose").read_text()
     cg_src = (aot / "x64_codegen.goose").read_text()
-    if "OWNER_CONTROL: i32 = 944;" not in host \
-        or ("FAST_DISP_SLOT" in tables and "FAST_DISP_SLOT: i32 = 960;" not in tables) \
-        or any(f"= {s};" in host or f"= {s};" in tables for s in ("952", "968", "976", "984", "992", "1000", "1008", "1016")):
+    grants = "    x64_cmp_ri(a, true, R10, 64);\n    x64_jcc(a, CC_AE, invalid);"
+    if "ENV_KEYS: i32 = 392;" not in host or "ENVP: i32 = 904;" not in host or host.count(grants) != 1 \
+        or any(re.search(rf"= {s};|R15, ?{s}\b", source)
+               for s in (*range(840, 904, 8), 1000, 1008, 1016)
+               for source in (host, tables, asm_src, cg_src, process)):
         raise SystemExit("unexpected private context layout")
+    host_path.write_text(host.replace(grants, grants.replace("R10, 64", "R10, 56")))
     if "HW_CAPS_SLOT" in asm_src and "HW_CAPS_SLOT: i32 = 48;" not in asm_src:
         raise SystemExit("unexpected HW_CAPS_SLOT layout")
-    if "MEM0_LEN_SLOT" in asm_src:
-        if "MEM0_LEN_SLOT: i32 = 968;" not in asm_src or "a.free_r13_r14 =" not in cg_src:
-            raise SystemExit("unexpected MEM0_LEN_SLOT layout")
-        free_stmt = cg_src.split("a.free_r13_r14 =", 1)[1].split(";", 1)[0]
-        nosup_ok = "!needs_sup" in free_stmt
-        if not nosup_ok and "can_free_r14_nosup" in free_stmt and "let can_free_r14_nosup =" in cg_src:
-            nosup_stmt = cg_src.split("let can_free_r14_nosup =", 1)[1].split(";", 1)[0]
-            nosup_ok = "!needs_sup" in nosup_stmt
-        if not nosup_ok or "wtype::IndexType.I32" not in free_stmt:
-            raise SystemExit("unexpected free_r13_r14 eligibility for MEM0_LEN_SLOT=968")
+    # The bindings need R13 (memory length) and R14 (globals). wtime may only
+    # give these registers to locals in modules without a support library.
+    nosup = cg_src.partition("let can_free_r14_nosup =")[2].partition(";")[0]
+    if "a.free_r13_r14 =" in cg_src and (
+            "!needs_sup" not in nosup or cg_src.count("= !x64_optimize && can_free_r14_nosup &&") != 2):
+        raise SystemExit("unexpected use of R13 or R14 for locals")
+    process_test = "(host && host_import(name)) || (!host && process_import(name))" if hosted else "process_import(name)"
+    known = "(process_import(name) || host_import(name))" if hosted else "process_import(name)"
+    group = 'group == "env" && !hosted && process_import(name)' if hosted else 'group == "env" && process_import(name)'
     # Match the same signature at admission, support selection and binding.
     cg_edits = [
             ('let entry_lbl = x64_new_label(a);', """let entry_lbl = x64_new_label(a);
@@ -160,57 +165,56 @@ def install_runner_bindings(wtime_root):
             }
         }
     }"""),
-            ('if process && (process_import(name) ||',
-             'if process && (name == "gl_expire" || name == "gl_pin_cpu" || name == "gl_fma64" || name == "gl_fma32" || name == "gl_spawn" || name == "gl_wait" || name == "gl_qput" || name == "gl_qget" || name == "gl_qpoll" || name == "gl_qlimit" || process_import(name) ||'),
+            (f'if process && ({process_test} ||',
+             'if process && (name == "gl_expire" || name == "gl_pin_cpu" || name == "gl_fma64" || name == "gl_fma32" || name == "gl_spawn" || name == "gl_wait" || name == "gl_qput" || name == "gl_qget" || name == "gl_qpoll" || name == "gl_qlimit" || ' + f'{process_test} ||'),
             ('process_primitive(a, wdec::mod_slice(lib, imp.name_span),',
              'if wdec::mod_slice(lib, imp.name_span) == "gl_packet" { gl_packet_call(a,m,functions,code.failure); continue; }\n            process_primitive(a, wdec::mod_slice(lib, imp.name_span),'),
-            ('let command = if thread >= 0', """x64_mov_mi32(a,true,R15,968,0);
-    x64_mov_mi32(a,true,R15,976,0);
+            ('let command = if thread >= 0', """x64_mov_mi32(a,true,R15,840,0);
+    x64_mov_mi32(a,true,R15,848,0);
     if a.gl_restart >= 0 { x64_bind(a,a.gl_restart); }
     let command = if thread >= 0"""),
             ('if command >= 0 { x64_ret(a); x64_bind(a,command); }',
              'if command >= 0 { x64_ret(a); x64_bind(a,command); }\n    gl_dispatch(a,m,func_lbls,trap_lbl,exit_lbl);'),
             ('x64_add_ri(a, true, R14, 1024);      // globals at R14',
              'x64_add_ri(a, true, R14, 1024);      // globals at R14\n    x64_mov_mi32(a,true,R15,1016,0);\n    gl_probe_fma(a);'),
-            ('&& mod_name == "env" && process_import(name) { return true; }',
-             '&& ((mod_name == "env" && process_import(name)) || gl_binding(m, imp).len != 0) { return true; }'),
+            (f'&& mod_name == "env" && {known} {{ return true; }}',
+             f'&& ((mod_name == "env" && {known}) || gl_binding(m, imp).len != 0) {{ return true; }}'),
             ('if wdec::mod_slice(m, imp.module_span) == "env" && process_import(wdec::mod_slice(m, imp.name_span)) {',
              'if (wdec::mod_slice(m, imp.module_span) == "env" && process_import(wdec::mod_slice(m, imp.name_span))) || gl_binding(m, imp).len != 0 {'),
             ('if wdec::mod_slice(m, imp.module_span) != "env" || wdec::mod_slice(m, imp.name_span) != name { continue; }',
              'if gl_binding(m, imp) != name && (name == "gl_expire" || name == "gl_pin_cpu" || name == "gl_fma64" || name == "gl_fma32" || wdec::mod_slice(m, imp.module_span) != "env" || wdec::mod_slice(m, imp.name_span) != name) { continue; }'),
     ]
-    cg_text = (aot / "x64_codegen.goose").read_text()
-    if "if a.implicit_guards || a.implicit_guards64 { x64_install_guard_sigsegv(a, trap_lbl, guard_window); }" in cg_text:
-        cg_edits.append(
-            ('if a.implicit_guards || a.implicit_guards64 { x64_install_guard_sigsegv(a, trap_lbl, guard_window); }',
-             'if a.implicit_guards || a.implicit_guards64 {\n        let skip_sig = x64_new_label(a);\n        x64_mov_rm(a,true,RAX,R15,976);\n        x64_test_rr(a,true,RAX,RAX);\n        x64_jcc(a,CC_NE,skip_sig);\n        x64_install_guard_sigsegv(a, trap_lbl, guard_window);\n        x64_bind(a,skip_sig);\n    }'),
-        )
-    elif "implicit_guards" in cg_text:
-        cg_edits.append(
-            ('if a.implicit_guards { x64_install_guard_sigsegv(a, trap_lbl); }',
-             'if a.implicit_guards {\n        let skip_sig = x64_new_label(a);\n        x64_mov_rm(a,true,RAX,R15,976);\n        x64_test_rr(a,true,RAX,RAX);\n        x64_jcc(a,CC_NE,skip_sig);\n        x64_install_guard_sigsegv(a, trap_lbl);\n        x64_bind(a,skip_sig);\n    }'),
-        )
+    if "implicit_guards" in cg_src:
+        cg_edits.append((
+            'if a.implicit_guards || a.implicit_guards64 { x64_install_guard_sigsegv(a, trap_lbl, fault_window); }',
+             """if a.implicit_guards || a.implicit_guards64 {
+        let skip_sig = x64_new_label(a);
+        x64_mov_rm(a,true,RAX,R15,848);
+        x64_test_rr(a,true,RAX,RAX);
+        x64_jcc(a,CC_NE,skip_sig);
+        x64_install_guard_sigsegv(a, trap_lbl, fault_window);
+        x64_bind(a,skip_sig);
+    }"""))
     file_edits = {
         "standalone_imports.goose": [
-            ('if group == "env" && process_import(name) {',
-             'if (group == "env" && process_import(name)) || gl_binding(m, imp).len != 0 {'),
+            (f'if {group} {{', f'if ({group}) || gl_binding(m, imp).len != 0 {{'),
         ],
         "x64_asm.goose": [
             ('platform_call: i64 = -1,', 'platform_call: i64 = -1, gl_restart: i64 = -1, gl_fma64_idx: i64 = -1, gl_fma32_idx: i64 = -1, gl_shared_idx: i64 = -1, gl_socket_idx: i64 = -1, gl_rcopy_lbl: i64 = -1, gl_rcopy_emitted: bool = false, gl_sload_slow_lbl: i64 = -1, gl_sstore_slow_lbl: i64 = -1, gl_shared_slow_emitted: bool = false, gl_fma64_slow_lbl: i64 = -1, gl_fma32_slow_lbl: i64 = -1,'),
         ],
         "x64_codegen.goose": cg_edits,
     }
-    if has_vreg_v18_21:
+    if vreg:
         file_edits["x64_vreg.goose"] = [
-            ('    let cs = cold_stubs;',
-             '    let gl_ok, gl_next = gl_vreg_step(a, vs, m, ip, ins_end, offsets, func_lbls);\n    if gl_ok { return true, gl_next; }\n    let cs = cold_stubs;'),
+            ("    // Early-exit global-zero identity or void guard call",
+             """    let gl_ok, gl_next = gl_vreg_step(a, vs, m, ip, ins_end, offsets, ctx.func_lbls);
+    if gl_ok { return true, gl_next; }
+    // Early-exit global-zero identity or void guard call"""),
         ]
-        par_path = aot / "x64_parallel.goose"
-        if par_path.exists() and "let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, true);" in par_path.read_text():
-            file_edits["x64_parallel.goose"] = [
-                ("let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, true);",
-                 "let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, false);"),
-            ]
+        file_edits["x64_parallel.goose"] = [
+            ("let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, true);",
+             "let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, false);"),
+        ]
     for file, edits in file_edits.items():
         path = aot / file
         source = path.read_text()
