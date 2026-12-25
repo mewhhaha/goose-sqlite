@@ -4,7 +4,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-GOOSE = ROOT / "toolchain/goose-to-wasm-v2026.6-24-linux-x64/bin/goosew"
+GOOSE = ROOT / "toolchain/goose-to-wasm-v2026.6-25-linux-x64/bin/goosew"
 AOT = ROOT / "toolchain/wtime/wtime-aot"
 
 
