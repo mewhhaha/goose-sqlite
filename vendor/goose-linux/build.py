@@ -15,16 +15,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("BUILD_OUT", ROOT / "build")).resolve()
 OPT = os.getenv("GOOSE_OPT", "-O2")
-GOOSE = "goose-to-wasm-v2026.6-24-linux-x64"
-REV = "30abc73fe321485669e9d52b719ff0abbbf052c9"
+GOOSE = "goose-to-wasm-v2026.6-25-linux-x64"
+REV = "0790fcd48744f19351fd28f1293884c43b12aed1"
 ARCHIVES = [
-    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-24/{GOOSE}.tar.gz",
-     "f7b77b426273f05e1e5e1770f23d1cf6910ba47cdbbda015a4072328cbe762d3"),
-    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.49/"
-     "wtime-aot-v0.18.49-x86_64-unknown-linux-gnu.tar.gz",
-     "45331d3b59638376a4e8fbab36d19c5b4e5d96658571aa63c13a125261ff4747"),
+    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-25/{GOOSE}.tar.gz",
+     "ba5cd0b5590651c7c8708f4aad5e3de1ab466642d9e9b05a7cb65f87812c4d77"),
+    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.52/"
+     "wtime-aot-v0.18.52-x86_64-unknown-linux-gnu.tar.gz",
+     "6c2a5669b9160bdf1ce2d47b8738cf2a0e42525a3524289a272e729ba62fcd28"),
     (f"https://codeload.github.com/mewhhaha/wtime/tar.gz/{REV}",
-     "ad00bdc7cce6bdd9ded90f85d9f158fc097ff08f50e20a7e34901a0acd7115f6"),
+     "b9122dd4ae5a3b480c396f9f20739b9c1c82c6fc56cd47b2c49d5b4cb05a2501"),
 ]
 
 
@@ -211,9 +211,24 @@ def install_runner_bindings(wtime_root):
     if gl_ok { return true, gl_next; }
     // Early-exit global-zero identity or void guard call"""),
         ]
+        # wtime's SSA generator compiles functions with loops, and knows none
+        # of the inline host calls above. Leave it the functions without any.
+        cg_edits.append((
+            "        if program && !x64_optimize { ssa_leave_cold(m, leave); }",
+            """        if program && !x64_optimize { ssa_leave_cold(m, leave); }
+        for bi in m.bodies.len { if gl_calls_host(m, bi) { leave[bi] = true; } }"""))
+        file_edits["x64_ssa.goose"] = [
+            ("fn ssa_worth(m: const wdec::Module&, bi: i64) -> bool {",
+             """fn ssa_worth(m: const wdec::Module&, bi: i64) -> bool {
+    if gl_calls_host(m, bi) { return false; }"""),
+        ]
         file_edits["x64_parallel.goose"] = [
             ("let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, true);",
              "let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, false);"),
+            # Threads don't see the labels of the shared slow paths, so they
+            # leave out some inline host calls. Compile small programs, where
+            # threads save a few ms, on one.
+            ("return if x64 && !options.baseline && !options.small { 8192 } else { 16384 };", "return 65536;"),
         ]
     for file, edits in file_edits.items():
         path = aot / file

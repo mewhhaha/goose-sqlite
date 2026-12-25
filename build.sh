@@ -27,21 +27,21 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
     echo "This build script targets Linux x86-64." >&2
     exit 1
 fi
-pkg=goose-to-wasm-v2026.6-24-linux-x64
+pkg=goose-to-wasm-v2026.6-25-linux-x64
 if [[ -z "${GOOSEW:-}" ]]; then
     if [[ ! -x "toolchain/$pkg/bin/goosew" ]]; then
         if [[ -x "$HOME/.local/opt/$pkg/bin/goosew" ]]; then
             ln -sfn "$HOME/.local/opt/$pkg" "toolchain/$pkg"
         else
-            fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-24/$pkg.tar.gz" \
-                f7b77b426273f05e1e5e1770f23d1cf6910ba47cdbbda015a4072328cbe762d3 toolchain
+            fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-25/$pkg.tar.gz" \
+                ba5cd0b5590651c7c8708f4aad5e3de1ab466642d9e9b05a7cb65f87812c4d77 toolchain
         fi
     fi
     GOOSEW="toolchain/$pkg/bin/goosew"
 fi
-wtime_ver=v0.18.49
-wtime_archive_sha=45331d3b59638376a4e8fbab36d19c5b4e5d96658571aa63c13a125261ff4747
-wtime_bin_sha=1e6ac0618291df08b2aea598b66fed90938ed16aafa32809ecf41c3b90c2db5c
+wtime_ver=v0.18.52
+wtime_archive_sha=6c2a5669b9160bdf1ce2d47b8738cf2a0e42525a3524289a272e729ba62fcd28
+wtime_bin_sha=437de5d4bf5e242f4867be7e60ce6a4811c981e239966383329a0a7679400610
 if [[ -z "${WTIME_AOT:-}" ]]; then
     if [[ ! -x "toolchain/wtime/wtime-aot" ]] || ! echo "$wtime_bin_sha  toolchain/wtime/wtime-aot" | sha256sum --check --status; then
         rm -f toolchain/wtime/wtime-aot

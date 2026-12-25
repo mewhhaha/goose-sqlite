@@ -2244,6 +2244,15 @@ fn gl_vreg_net(
     return true;
 }
 
+// Whether a function calls the host itself, so that gl_vreg_step can matter.
+fn gl_calls_host(m: const wdec::Module&, bi: i64) -> bool {
+    let body = m.bodies[bi];
+    for ip in body.insns_start..body.insns_start + body.insns_len {
+        if m.insns[ip].opcode == 0x10 && m.insns[ip].a < m.imported_funcs { return true; }
+    }
+    return false;
+}
+
 fn gl_vreg_step(
     a: X64Asm&,
     vs: X64VState&,

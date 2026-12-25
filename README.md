@@ -121,7 +121,7 @@ cover scope, byte counts, profile differences and the earlier checkpoint.
 
 ## Try it
 
-On Linux x86-64, use Bash, curl, tar, sha256sum and a recent glibc (tested on Debian 13). The script fetches and verifies the pinned releases of [goosew v2026.6-24](https://github.com/mewhhaha/goose-to-wasm/releases/tag/v2026.6-24) and [wtime-aot v0.18.49](https://github.com/mewhhaha/wtime/releases/tag/v0.18.49). Set `GOOSEW` and `WTIME_AOT` to local executables to skip downloads. Stock `sqlite3` and Python 3 are for fixture generation and verification.
+On Linux x86-64, use Bash, curl, tar, sha256sum and a recent glibc (tested on Debian 13). The script fetches and verifies the pinned releases of [goosew v2026.6-25](https://github.com/mewhhaha/goose-to-wasm/releases/tag/v2026.6-25) and [wtime-aot v0.18.52](https://github.com/mewhhaha/wtime/releases/tag/v0.18.52). Set `GOOSEW` and `WTIME_AOT` to local executables to skip downloads. Stock `sqlite3` and Python 3 are for fixture generation and verification.
 
 ```sh
 ./build.sh
