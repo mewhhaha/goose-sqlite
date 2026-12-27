@@ -13,7 +13,7 @@ fn gl_probe_fma(a: X64Asm&) {
     x64_push(a, R8);
     x64_push(a, R9);
     x64_push(a, R10);
-    x64_mov_mi32(a, true, R15, 1008, 0);
+    x64_mov_mi32(a, true, R15, GL_FEATURES, 0);
     x64_xor_rr(a, false, RAX, RAX);
     a.code.append([0x0f, 0xa2]); // cpuid leaf 0
     x64_mov_rr(a, false, R8, RAX); // max leaf
@@ -46,7 +46,7 @@ fn gl_probe_fma(a: X64Asm&) {
     x64_jcc(a, CC_E, no_avx2);
     x64_alu_ri(a, false, 1, R10, 2); // bit 1: AVX2
     x64_bind(a, no_avx2);
-    x64_mov_mr(a, true, R15, 1008, R10);
+    x64_mov_mr(a, true, R15, GL_FEATURES, R10);
     x64_bind(a, done);
     x64_pop(a, R10);
     x64_pop(a, R9);
@@ -62,7 +62,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         let slow = x64_new_label(a);
         let nan_lbl = x64_new_label(a);
         let done = x64_new_label(a);
-        x64_mov_rm(a, false, RAX, R15, 1008);
+        x64_mov_rm(a, false, RAX, R15, GL_FEATURES);
         x64_test_ri(a, false, RAX, 1);
         x64_jcc(a, CC_E, slow);
         let pfx: u8 = if is_f64 { 0xf2 } else { 0xf3 };
@@ -136,7 +136,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_cmp_ri(a, true, RAX, 3);
         x64_jcc(a, CC_A, slow);
         // Lookup reg = [R15 + 1016]
-        x64_mov_rm(a, true, RDI, R15, 1016);
+        x64_mov_rm(a, true, RDI, R15, GL_REGISTRY);
         x64_test_rr(a, true, RDI, RDI);
         x64_jcc(a, CC_E, ret_ebadf);
         // Validate token > 0 and (token & 127) != 0
@@ -158,7 +158,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         // Refill 1-slot active-region cache at [reg+8..31] so parallel-compiled
         // callers hitting gl_shared on a second mapping warm the inline fast path.
         let fs_cache_done = x64_new_label(a);
-        x64_mov_rm(a, true, R10, R15, 1016);
+        x64_mov_rm(a, true, R10, R15, GL_REGISTRY);
         x64_mov_mi32(a, true, R10, 24, 0);
         x64_mov_mr(a, true, R10, 16, R8);
         x64_mov_mr(a, true, R10, 8, RCX);
@@ -214,7 +214,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
                 let s_einval = x64_new_label(a);
                 let s_eacces = x64_new_label(a);
                 let s_cache_done = x64_new_label(a);
-                x64_mov_rm(a, true, RDI, R15, 1016);
+                x64_mov_rm(a, true, RDI, R15, GL_REGISTRY);
                 x64_test_rr(a, true, RDI, RDI);
                 x64_jcc(a, CC_E, s_ebadf);
                 x64_test_rr(a, true, RDX, RDX);
@@ -231,7 +231,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
                 x64_test_rr(a, true, RDX, RDX);
                 x64_jcc(a, CC_E, s_ebadf);
                 // Refill 1-slot active-region cache in reg slot 0 ([reg+8]=tok, [reg+16]=base, [reg+24]=rlen, [reg+28]=wlen).
-                x64_mov_rm(a, true, RAX, R15, 1016); // reg base
+                x64_mov_rm(a, true, RAX, R15, GL_REGISTRY); // reg base
                 x64_mov_mi32(a, true, RAX, 24, 0);
                 x64_mov_mr(a, true, RAX, 16, RDX);   // base
                 x64_mov_rm(a, true, RDX, RDI, 0);    // token
@@ -317,7 +317,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_jcc(a, CC_A, rcopy_push);
         x64_test_rr(a, true, RCX, RCX);
         x64_jcc(a, CC_E, rcopy_push);
-        x64_mov_rm(a, true, R11, R15, 1016); // reg table
+        x64_mov_rm(a, true, R11, R15, GL_REGISTRY); // reg table
         x64_test_rr(a, true, R11, R11);
         x64_jcc(a, CC_E, rcopy_push_r0);
         x64_alu_rm(a, true, 0x3B, RDX, R11, 8); // cmp token, [reg+8]
@@ -421,7 +421,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_mov_rr(a, true, R8, RAX);        // R8 = ptr
 
         // Fast 1-slot cache check in [reg+8..31].
-        x64_mov_rm(a, true, RSI, R15, 1016); // reg table
+        x64_mov_rm(a, true, RSI, R15, GL_REGISTRY); // reg table
         x64_test_rr(a, true, RSI, RSI);
         x64_jcc(a, CC_E, ret_ebadf);
         x64_alu_rm(a, true, 0x3B, RDX, RSI, 8);
@@ -461,7 +461,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_jcc(a, CC_E, ret_ebadf);
 
         // Populate 1-slot cache at [reg+8..31]: RAX=token, RDX=base, [RSI+16]=length, [RSI+24]=writable.
-        x64_mov_rm(a, true, RAX, R15, 1016); // reg base
+        x64_mov_rm(a, true, RAX, R15, GL_REGISTRY); // reg base
         x64_mov_mi32(a, true, RAX, 24, 0);
         x64_mov_mr(a, true, RAX, 16, RDX);   // base
         x64_mov_rm(a, true, RDX, RSI, 0);    // token
@@ -521,7 +521,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         let copy_avx2_done = x64_new_label(a);
         x64_cmp_ri(a, true, RCX, 128);
         x64_jcc(a, CC_B, copy_64);
-        x64_mov_rm(a, false, RAX, R15, 1008);
+        x64_mov_rm(a, false, RAX, R15, GL_FEATURES);
         x64_test_ri(a, false, RAX, 2);
         x64_jcc(a, CC_E, copy_64);
         // Copy initial 32 bytes unaligned, then advance to 32-byte aligned RDI.
@@ -996,7 +996,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         // [0xaedf2ac5, 0x4aabcae2]]. Uses only YMM0..YMM7 and 64 B stack scratch.
         x64_cmp_ri(a, true, RCX, 4096);
         x64_jcc(a, CC_B, scalar_le);
-        x64_mov_rm(a, false, RAX, R15, 1008);
+        x64_mov_rm(a, false, RAX, R15, GL_FEATURES);
         x64_test_ri(a, false, RAX, 2);
         x64_jcc(a, CC_E, scalar_le);
 
@@ -1148,7 +1148,7 @@ fn gl_fast_call(a: X64Asm&, name: const u8[:], fail: i64) {
         x64_jcc(a, CC_E, ret_one);
 
         // CPUID-gated AVX2 128B/iter + 64B tail (bit 1 of ctx[1008]).
-        x64_mov_rm(a, false, RAX, R15, 1008);
+        x64_mov_rm(a, false, RAX, R15, GL_FEATURES);
         x64_test_ri(a, false, RAX, 2);
         x64_jcc(a, CC_E, cmp32);
         x64_cmp_ri(a, true, RCX, 128);
@@ -1317,7 +1317,7 @@ fn gl_vreg_fma(
     let nan_lbl = x64_new_label(a);
     let done = x64_new_label(a);
 
-    x64_mov_rm(a, false, tmp, R15, 1008);
+    x64_mov_rm(a, false, tmp, R15, GL_FEATURES);
     x64_test_ri(a, false, tmp, 1);
     x64_jcc(a, CC_E, slow);
     // vfmadd231s[d|s] dst_x, rx, ry  =>  dst_x = rx * ry + dst_x
@@ -1594,7 +1594,7 @@ fn gl_vreg_shared(
     let slow = x64_new_label(a);
     let done = x64_new_label(a);
 
-    x64_mov_rm(a, true, RDI, R15, 1016);
+    x64_mov_rm(a, true, RDI, R15, GL_REGISTRY);
     x64_test_rr(a, true, RDI, RDI);
     x64_jcc(a, CC_E, slow);
     x64_alu_rm(a, true, 0x3B, RDX, RDI, 8);
@@ -1721,7 +1721,7 @@ fn gl_vreg_region_copy(
         let done = x64_new_label(a);
         // RAX=ptr, RCX=size (const sz), RDX=token, RDI=offset, R11=write (const is_wr).
         // Use RCX for reg table base on fast path; restore RCX=sz and R11=is_wr on slow fallback.
-        x64_mov_rm(a, true, RCX, R15, 1016);
+        x64_mov_rm(a, true, RCX, R15, GL_REGISTRY);
         x64_test_rr(a, true, RCX, RCX);
         x64_jcc(a, CC_E, slow);
         x64_alu_rm(a, true, 0x3B, RDX, RCX, 8);
@@ -1822,7 +1822,7 @@ fn gl_vreg_region_copy(
         x64_sub_ri(a, true, R11, 64);
         x64_cmp_ri(a, true, R11, 64);
         x64_jcc(a, CC_A, slow);
-        x64_mov_rm(a, true, R11, R15, 1016);
+        x64_mov_rm(a, true, R11, R15, GL_REGISTRY);
         x64_test_rr(a, true, R11, R11);
         x64_jcc(a, CC_E, slow);
         x64_alu_rm(a, true, 0x3B, RDX, R11, 8);

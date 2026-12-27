@@ -27,14 +27,14 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
     echo "This build script targets Linux x86-64." >&2
     exit 1
 fi
-pkg=goose-to-wasm-v2026.6-34-linux-x64
+pkg=goose-to-wasm-v2026.6-35-linux-x64
 if [[ -z "${GOOSEW:-}" ]]; then
     if [[ ! -x "toolchain/$pkg/bin/goosew" ]]; then
         if [[ -x "$HOME/.local/opt/$pkg/bin/goosew" ]]; then
             ln -sfn "$HOME/.local/opt/$pkg" "toolchain/$pkg"
         else
-            fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-34/$pkg.tar.gz" \
-                9abc61139cf2efe3eeb2a1800fade9225e68623037ec4792c837dda31b7f15a9 toolchain
+            fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-35/$pkg.tar.gz" \
+                3031d5fd6b13976c18bf4c27ea1fca973a9f5c173fd15617305a548939081695 toolchain
         fi
     fi
     GOOSEW="toolchain/$pkg/bin/goosew"

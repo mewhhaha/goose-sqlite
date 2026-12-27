@@ -15,11 +15,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("BUILD_OUT", ROOT / "build")).resolve()
 OPT = os.getenv("GOOSE_OPT", "-O2")
-GOOSE = "goose-to-wasm-v2026.6-34-linux-x64"
+GOOSE = "goose-to-wasm-v2026.6-35-linux-x64"
 REV = "c118bd549944847a07dacbefd1b75d8fac87faef"
 ARCHIVES = [
-    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-34/{GOOSE}.tar.gz",
-     "9abc61139cf2efe3eeb2a1800fade9225e68623037ec4792c837dda31b7f15a9"),
+    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-35/{GOOSE}.tar.gz",
+     "3031d5fd6b13976c18bf4c27ea1fca973a9f5c173fd15617305a548939081695"),
     ("https://github.com/mewhhaha/wtime/releases/download/v0.18.59/"
      "wtime-aot-v0.18.59-x86_64-unknown-linux-gnu.tar.gz",
      "c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec"),
@@ -48,11 +48,133 @@ def unpack(stage):
             archive.extractall(stage, members=members, filter="data")
 
 
+# The runner is also vendored as build.py + support/. Keep the legacy
+# adapter here so that no new imports are needed by those consumers.
+CONTEXT_PINS = {
+    "687cd332047bcd3d7ae39fbf139927fd82901d8d042c3f52465434fe09412bc4": "c118bd54",
+    "2a4ef79ee26c5a71ffa27cb00d72f7c3cd306a5c4d8956434ed63e43d28d3065": "b7bbde58",
+    "1504acb9c53b804a5bec06d5fa18b5547010a09dbf39c41b0317a7f7ce039681": "layout-v1",
+}
+LAYOUT_SHA = "ab1c95fbf28a80f6bdf4894a58fec437ac223a223a055098f6cc0abf335a6017"
+# A single owner for each word, including padding. HTTPS shares the
+# feature bitmask, extending bits 0..1 with 2..5 after gl_probe_fma.
+PRIVATE_CONTEXT = (
+    ("GL_STATE", 840, 8), ("GL_STARTUP_PTR", 848, 8),
+    ("GL_WORKER_LEN", 856, 8), ("GL_WORKER_INDEX", 864, 8),
+    ("GL_HTTPS_VDSO", 872, 8), ("GL_HTTPS_SCRATCH", 880, 8),
+    ("GL_RESERVED", 888, 16),
+    ("GL_FEATURES", 1008, 8), ("GL_REGISTRY", 1016, 8),
+)
+ENV_LIMIT = (840 - 392) // 8
+
+
+def context_digest(aot):
+    # Include new files and indirect/raw emitters. Changing the archive pin
+    # alone must never silently bless new context users. Review before repinning.
+    digest = hashlib.sha256()
+    for path in sorted(aot.rglob("*.goose")):
+        digest.update(path.relative_to(aot).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def private_constants(fields):
+    # The two pre-contract revisions have no allocator. Reserve every
+    # non-extension byte conservatively, including FILE_BUFFER on both.
+    free = set(range(392 + ENV_LIMIT * 8, 904)) | set(range(1008, 1024))
+    names = set()
+    declarations = []
+    for name, start, size in fields:
+        if (not re.fullmatch("GL_[A-Z0-9_]+", name) or name in names
+                or type(start) is not int or type(size) is not int
+                or size <= 0 or start < 0 or start + size > 1024
+                or start % 8 or size % 8):
+            raise SystemExit(f"invalid private context field {name}: {start}, {size}")
+        names.add(name)
+        for byte in range(start, start + size):
+            if byte not in free:
+                raise SystemExit(f"private context overlap at byte {byte} for {name}")
+            free.remove(byte)
+        declarations.append(f"const {name}: i32 = {start};\n")
+    if free:
+        raise SystemExit(f"unclaimed private context byte {min(free)}")
+    return "".join(declarations)
+
+
+def check_context_uses(owner, source):
+    """Private snippets use one simple instruction per line involving R15.
+    Reject unknown forms instead of guessing at arithmetic or register aliases.
+    This convention is for the small extension surface, not arbitrary wtime.
+    """
+    offsets = {name: str(start) for name, start, _ in PRIVATE_CONTEXT}
+    # Each entry specifies an allowed displacement and operand width in bytes.
+    allowed = {
+        "fast": {("GL_FEATURES", 4), ("GL_FEATURES", 8), ("GL_REGISTRY", 8)},
+        "scheduler": {("GL_STATE", 8), ("GL_STARTUP_PTR", 8), ("GL_WORKER_LEN", 4),
+                      ("GL_WORKER_LEN+4", 4), ("GL_WORKER_INDEX", 8)},
+        "https": {(offsets["GL_HTTPS_VDSO"], 8), (offsets["GL_HTTPS_SCRATCH"], 8),
+                  (offsets["GL_FEATURES"], 8), (offsets["GL_FEATURES"], 4),
+                  ("DIR_COUNT", 8), ("DIR_FDS", 8)},
+        "other": set(),
+    }[owner]
+    frame = {
+        "x64_push(a,R15);", "x64_pop(a,R15);",
+        "x64_mov_rm(a,true,R12,R15,SAVED_BASE);", "x64_mov_rm(a,true,R13,R15,SAVED_SIZE);",
+        "x64_mov_rm(a,true,R14,R15,SAVED_GLOBALS);", "x64_mov_rm(a,true,R15,R15,SAVED_CTX);",
+        "x64_mov_mr(a,true,R15,SAVED_SIZE,R13);", "x64_mov_rr(a,true,R14,R15);",
+        "x64_mov_rr(a,true,R12,R15);",
+    }
+    for line_no, line in enumerate(source.splitlines(), 1):
+        code = "".join(line.partition("//")[0].split())
+        if "R15" not in code or (owner == "scheduler" and code in frame):
+            continue
+        op, _, args = code.partition("(")
+        parts = args.removesuffix(");").split(",")
+        if (code.endswith(");") and op in ("x64_mov_rm", "x64_mov_mr", "x64_mov_mi32")
+                and len(parts) == 5 and parts[0] == "a" and parts[1] in ("true", "false")):
+            base = 3 if op == "x64_mov_rm" else 2
+            width = 8 if parts[1] == "true" else 4
+            slot = parts[base + 1]
+            if op != "x64_mov_rm" and (owner == "scheduler" or width != 8
+                    or slot in ("DIR_COUNT", "DIR_FDS", "GL_REGISTRY")):
+                raise SystemExit(f"unreviewed {owner} context access at line {line_no}: {line.strip()}")
+            if (parts[base] == "R15" and code.count("R15") == 1
+                    and (slot, width) in allowed):
+                continue
+        raise SystemExit(f"unreviewed {owner} context access at line {line_no}: {line.strip()}")
+
+
+def reserve_context(aot):
+    digest = context_digest(aot)
+    profile = CONTEXT_PINS.get(digest)
+    if not profile:
+        raise SystemExit(f"unreviewed wtime context layout (src/aot digest {digest})")
+    constants = private_constants(PRIVATE_CONTEXT)
+    asm = (aot / "x64_asm.goose").read_text()
+    host = (aot / "x64_host.goose").read_text()
+    if profile == "layout-v1":
+        script = aot.parents[1] / "scripts/x64_context.py"
+        source = script.read_bytes()
+        if hashlib.sha256(source).hexdigest() != LAYOUT_SHA:
+            raise SystemExit("unreviewed wtime context generator")
+        module = {"__name__": "wtime_context"}
+        exec(compile(source, str(script), "exec"), module)
+        module["check"](aot)
+        render = module["render"]
+        return asm.replace(render(), render(ENV_LIMIT, PRIVATE_CONTEXT)), host, "CTX_BYTES"
+    grants = "    x64_cmp_ri(a, true, R10, 64);\n    x64_jcc(a, CC_AE, invalid);"
+    if host.count(grants) != 1:
+        raise SystemExit("unexpected private grant bound")
+    host = host.replace(grants, grants.replace("R10, 64", f"R10, {ENV_LIMIT}"))
+    return asm + "\n" + constants, host, "1024"
+
+
 def install_runner_bindings(wtime_root):
     """Extend a disposable, verified wtime source tree before building its linker."""
     aot = wtime_root / "src/aot"
     backend = aot / "x64_process.goose"
-    text = process = backend.read_text()
+    asm, host, prefix = reserve_context(aot)
+    text = backend.read_text()
     for marker, addition in [
         ('name == "wt_ctl" ||', ' name == "gl_ignore_pipe" || name == "gl_adopt" || name == "gl_supply" || name == "gl_abandoned" || name == "gl_receive" || name == "gl_reap_adopted" || name == "gl_sndbuf" || name == "gl_ofd" || name == "gl_shared" || name == "gl_region_copy" || name == "gl_wal_checksum" || name == "gl_memeq" ||'),
         ('else if name == "sys_fcntl" { process_syscall(a, 72, 3, 0); }',
@@ -70,12 +192,12 @@ def install_runner_bindings(wtime_root):
     else if name == "sys_gl_map" { process_syscall(a, 9, 6, 0); }
     else if name == "gl_runtime" {
         x64_mov_rm(a,true,RAX,R15,SAVED_CTX);
-        x64_add_ri(a,true,RAX,840);
+        x64_add_ri(a,true,RAX,GL_STATE);
         host_return(a,0,true);
     }
     else if name == "gl_slot" {
         x64_mov_rm(a,true,RAX,R15,SAVED_CTX);
-        x64_add_ri(a,true,RAX,1016);
+        x64_add_ri(a,true,RAX,GL_REGISTRY);
         host_return(a,0,true);
     }"""),
     ]:
@@ -94,7 +216,7 @@ def install_runner_bindings(wtime_root):
         x64_test_rr(a,true,RAX,RAX);
         x64_jcc(a,CC_NE,parent);
         x64_mov_rr(a,true,RSP,R15);
-        x64_mov_mi32(a,true,R15,1016,0);
+        x64_mov_mi32(a,true,R15,GL_REGISTRY,0);
         x64_jmp(a,a.gl_restart);
         x64_bind(a,parent);
     }""")
@@ -115,30 +237,16 @@ def install_runner_bindings(wtime_root):
     fast_x64 = (ROOT / "support/fast_x64.goose").read_text()
     if not vreg:
         fast_x64 = fast_x64[:fast_x64.index("fn gl_vreg_fma(")]
-    backend.write_text(text + (ROOT / "support/fma_x64.goose").read_text()
-                       + (ROOT / "support/affinity.goose").read_text()
-                       + (ROOT / "support/scheduler_x64.goose").read_text()
-                       + fast_x64)
-    # The pinned x64 launcher's context is 1024 bytes, and wtime uses nearly
-    # all of it. Take room for eight words from its table of 64 --allow-env
-    # grants: 840..871 for workers, 872 for the HTTPS vDSO and 880 for HTTPS
-    # file_equal. wtime v0.18.59 took 1000. 1008 (CPUID flags) and 1016 (private
-    # mapping metadata, active cache at reg+8..31) are still free. Assert the
-    # layout on each build.
-    host_path = aot / "x64_host.goose"
-    host = host_path.read_text()
-    tables = (aot / "x64_tables.goose").read_text()
-    asm_src = (aot / "x64_asm.goose").read_text()
+    other = ((ROOT / "support/fma_x64.goose").read_text()
+             + (ROOT / "support/affinity.goose").read_text())
+    scheduler = (ROOT / "support/scheduler_x64.goose").read_text()
+    check_context_uses("other", other)
+    check_context_uses("scheduler", scheduler)
+    check_context_uses("fast", fast_x64)
+    backend.write_text(text + other + scheduler + fast_x64)
+    (aot / "x64_host.goose").write_text(host)
+    (aot / "x64_asm.goose").write_text(asm)
     cg_src = (aot / "x64_codegen.goose").read_text()
-    grants = "    x64_cmp_ri(a, true, R10, 64);\n    x64_jcc(a, CC_AE, invalid);"
-    if "ENV_KEYS: i32 = 392;" not in host or "ENVP: i32 = 904;" not in host or host.count(grants) != 1 \
-        or any(re.search(rf"= {s};|R15, ?{s}\b", source)
-               for s in (*range(840, 904, 8), 1008, 1016)
-               for source in (host, tables, asm_src, cg_src, process)):
-        raise SystemExit("unexpected private context layout")
-    host_path.write_text(host.replace(grants, grants.replace("R10, 64", "R10, 56")))
-    if "HW_CAPS_SLOT" in asm_src and "HW_CAPS_SLOT: i32 = 48;" not in asm_src:
-        raise SystemExit("unexpected HW_CAPS_SLOT layout")
     # The bindings need R13 (memory length) and R14 (globals). wtime may only
     # give these registers to locals in modules without a support library.
     nosup = cg_src.partition("let can_free_r14_nosup =")[2].partition(";")[0]
@@ -149,6 +257,7 @@ def install_runner_bindings(wtime_root):
     known = "(process_import(name) || host_import(name))" if hosted else "process_import(name)"
     group = 'group == "env" && !hosted && process_import(name)' if hosted else 'group == "env" && process_import(name)'
     # Match the same signature at admission, support selection and binding.
+    globals_init = f"x64_add_ri(a, true, R14, {prefix});      // globals at R14"
     cg_edits = [
             ('let entry_lbl = x64_new_label(a);', """let entry_lbl = x64_new_label(a);
     if !cdylib {
@@ -170,14 +279,13 @@ def install_runner_bindings(wtime_root):
              'if process && (name == "gl_expire" || name == "gl_pin_cpu" || name == "gl_fma64" || name == "gl_fma32" || name == "gl_spawn" || name == "gl_wait" || name == "gl_qput" || name == "gl_qget" || name == "gl_qpoll" || name == "gl_qlimit" || ' + f'{process_test} ||'),
             ('process_primitive(a, wdec::mod_slice(lib, imp.name_span),',
              'if wdec::mod_slice(lib, imp.name_span) == "gl_packet" { gl_packet_call(a,m,functions,code.failure); continue; }\n            process_primitive(a, wdec::mod_slice(lib, imp.name_span),'),
-            ('let command = if thread >= 0', """x64_mov_mi32(a,true,R15,840,0);
-    x64_mov_mi32(a,true,R15,848,0);
+            ('let command = if thread >= 0', """x64_mov_mi32(a,true,R15,GL_STATE,0);
+    x64_mov_mi32(a,true,R15,GL_STARTUP_PTR,0);
     if a.gl_restart >= 0 { x64_bind(a,a.gl_restart); }
     let command = if thread >= 0"""),
             ('if command >= 0 { x64_ret(a); x64_bind(a,command); }',
              'if command >= 0 { x64_ret(a); x64_bind(a,command); }\n    gl_dispatch(a,m,func_lbls,trap_lbl,exit_lbl);'),
-            ('x64_add_ri(a, true, R14, 1024);      // globals at R14',
-             'x64_add_ri(a, true, R14, 1024);      // globals at R14\n    x64_mov_mi32(a,true,R15,1016,0);\n    gl_probe_fma(a);'),
+            (globals_init, globals_init + '\n    x64_mov_mi32(a,true,R15,GL_REGISTRY,0);\n    gl_probe_fma(a);'),
             (f'&& mod_name == "env" && {known} {{ return true; }}',
              f'&& ((mod_name == "env" && {known}) || gl_binding(m, imp).len != 0) {{ return true; }}'),
             ('if wdec::mod_slice(m, imp.module_span) == "env" && process_import(wdec::mod_slice(m, imp.name_span)) {',
@@ -190,7 +298,7 @@ def install_runner_bindings(wtime_root):
             'if a.implicit_guards || a.implicit_guards64 { x64_install_guard_sigsegv(a, trap_lbl, fault_window); }',
              """if a.implicit_guards || a.implicit_guards64 {
         let skip_sig = x64_new_label(a);
-        x64_mov_rm(a,true,RAX,R15,848);
+        x64_mov_rm(a,true,RAX,R15,GL_STARTUP_PTR);
         x64_test_rr(a,true,RAX,RAX);
         x64_jcc(a,CC_NE,skip_sig);
         x64_install_guard_sigsegv(a, trap_lbl, fault_window);
