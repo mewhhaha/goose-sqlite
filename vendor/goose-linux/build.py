@@ -15,16 +15,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("BUILD_OUT", ROOT / "build")).resolve()
 OPT = os.getenv("GOOSE_OPT", "-O2")
-GOOSE = "goose-to-wasm-v2026.6-33-linux-x64"
-REV = "f634d3899ebb3f01a8995cbdf0bf3c5bf0453c65"
+GOOSE = "goose-to-wasm-v2026.6-34-linux-x64"
+REV = "c118bd549944847a07dacbefd1b75d8fac87faef"
 ARCHIVES = [
-    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-33/{GOOSE}.tar.gz",
-     "8bcda537278794b9d133512889b7272eed0ae649f2f3053108d88e77cc606919"),
-    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.58/"
-     "wtime-aot-v0.18.58-x86_64-unknown-linux-gnu.tar.gz",
-     "71a7e16b3b56f48be626870247d0a4ecaf9cfe71d38976313beba6fc23e976ac"),
+    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-34/{GOOSE}.tar.gz",
+     "9abc61139cf2efe3eeb2a1800fade9225e68623037ec4792c837dda31b7f15a9"),
+    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.59/"
+     "wtime-aot-v0.18.59-x86_64-unknown-linux-gnu.tar.gz",
+     "c3d6761af1bf893e35b3472561c90de052fa955bb7d544d31615cef5c7e2bdec"),
     (f"https://codeload.github.com/mewhhaha/wtime/tar.gz/{REV}",
-     "29f44a827cf2f30e1cb89acf80dedef27a130da432f592dc0364b917c110ca3f"),
+     "d986024da6a819fd40d0b739bce0b68a7a0254eb2a68a8fe23dbdec14786f4de"),
 ]
 
 
@@ -121,9 +121,10 @@ def install_runner_bindings(wtime_root):
                        + fast_x64)
     # The pinned x64 launcher's context is 1024 bytes, and wtime uses nearly
     # all of it. Take room for eight words from its table of 64 --allow-env
-    # grants: 840..871 for workers and 872 for the HTTPS vDSO. 1000 (HTTPS
-    # file_equal), 1008 (CPUID flags) and 1016 (private mapping metadata,
-    # active cache at reg+8..31) are still free. Assert the layout on each build.
+    # grants: 840..871 for workers, 872 for the HTTPS vDSO and 880 for HTTPS
+    # file_equal. wtime v0.18.59 took 1000. 1008 (CPUID flags) and 1016 (private
+    # mapping metadata, active cache at reg+8..31) are still free. Assert the
+    # layout on each build.
     host_path = aot / "x64_host.goose"
     host = host_path.read_text()
     tables = (aot / "x64_tables.goose").read_text()
@@ -132,7 +133,7 @@ def install_runner_bindings(wtime_root):
     grants = "    x64_cmp_ri(a, true, R10, 64);\n    x64_jcc(a, CC_AE, invalid);"
     if "ENV_KEYS: i32 = 392;" not in host or "ENVP: i32 = 904;" not in host or host.count(grants) != 1 \
         or any(re.search(rf"= {s};|R15, ?{s}\b", source)
-               for s in (*range(840, 904, 8), 1000, 1008, 1016)
+               for s in (*range(840, 904, 8), 1008, 1016)
                for source in (host, tables, asm_src, cg_src, process)):
         raise SystemExit("unexpected private context layout")
     host_path.write_text(host.replace(grants, grants.replace("R10, 64", "R10, 56")))
