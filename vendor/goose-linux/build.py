@@ -15,16 +15,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("BUILD_OUT", ROOT / "build")).resolve()
 OPT = os.getenv("GOOSE_OPT", "-O2")
-GOOSE = "goose-to-wasm-v2026.6-25-linux-x64"
-REV = "0790fcd48744f19351fd28f1293884c43b12aed1"
+GOOSE = "goose-to-wasm-v2026.6-33-linux-x64"
+REV = "f634d3899ebb3f01a8995cbdf0bf3c5bf0453c65"
 ARCHIVES = [
-    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-25/{GOOSE}.tar.gz",
-     "ba5cd0b5590651c7c8708f4aad5e3de1ab466642d9e9b05a7cb65f87812c4d77"),
-    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.52/"
-     "wtime-aot-v0.18.52-x86_64-unknown-linux-gnu.tar.gz",
-     "6c2a5669b9160bdf1ce2d47b8738cf2a0e42525a3524289a272e729ba62fcd28"),
+    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-33/{GOOSE}.tar.gz",
+     "8bcda537278794b9d133512889b7272eed0ae649f2f3053108d88e77cc606919"),
+    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.58/"
+     "wtime-aot-v0.18.58-x86_64-unknown-linux-gnu.tar.gz",
+     "71a7e16b3b56f48be626870247d0a4ecaf9cfe71d38976313beba6fc23e976ac"),
     (f"https://codeload.github.com/mewhhaha/wtime/tar.gz/{REV}",
-     "b9122dd4ae5a3b480c396f9f20739b9c1c82c6fc56cd47b2c49d5b4cb05a2501"),
+     "29f44a827cf2f30e1cb89acf80dedef27a130da432f592dc0364b917c110ca3f"),
 ]
 
 
@@ -217,14 +217,11 @@ def install_runner_bindings(wtime_root):
             "        if program && !x64_optimize { ssa_leave_cold(m, leave); }",
             """        if program && !x64_optimize { ssa_leave_cold(m, leave); }
         for bi in m.bodies.len { if gl_calls_host(m, bi) { leave[bi] = true; } }"""))
-        file_edits["x64_ssa.goose"] = [
-            ("fn ssa_worth(m: const wdec::Module&, bi: i64) -> bool {",
-             """fn ssa_worth(m: const wdec::Module&, bi: i64) -> bool {
-    if gl_calls_host(m, bi) { return false; }"""),
-        ]
         file_edits["x64_parallel.goose"] = [
-            ("let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, true);",
-             "let ed_mod = wdec::decode_module_opt(raw, feats, lims, m, false);"),
+            # The bindings look at import names, which are in the module's bytes.
+            ("    let ed = wdec::decode_module_opt(raw, feats, lims, m, true);",
+             "    let ed = wdec::decode_module_opt(raw, feats, lims, m, true);\n    m.bytes.append(raw);"),
+            ("let lean = use_ssa && (if deep", "let lean = use_ssa && !gl_calls_host(m, bi) && (if deep"),
             # Threads don't see the labels of the shared slow paths, so they
             # leave out some inline host calls. Compile small programs, where
             # threads save a few ms, on one.

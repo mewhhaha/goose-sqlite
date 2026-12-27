@@ -273,9 +273,10 @@ export fn gl_qget(key: i64, timed: i64, ms: i64, meta: i64) -> i64 {
         let seen = buffer_get(q+40);
         gl_unlock(q);
         // Short spin before parking on futex eliminates kernel syscalls on
-        // responsive ping-pong IPC while remaining bounded.
+        // responsive ping-pong IPC while remaining bounded. A few microseconds:
+        // with 512 rounds half of the answers from another thread came too late.
         var spun = false;
-        for s in 512 {
+        for s in 2048 {
             if buffer_get(q+32) > 0 { spun = true; break; }
         }
         if spun { continue; }
