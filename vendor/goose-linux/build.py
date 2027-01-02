@@ -15,16 +15,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("BUILD_OUT", ROOT / "build")).resolve()
 OPT = os.getenv("GOOSE_OPT", "-O2")
-GOOSE = "goose-to-wasm-v2026.6-37-linux-x64"
-REV = "1b8ec286c2f3dde52de5f1695e09805a59910c2b"
+GOOSE = "goose-to-wasm-v2026.6-39-linux-x64"
+REV = "571fafc56d1f989544cdb5d97ee055a5479cf814"
 ARCHIVES = [
-    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-37/{GOOSE}.tar.gz",
-     "20c57ea9def5ac68da7521bdf53628f5366e8768d2f73b4cd551da5e12e79f41"),
-    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.61/"
-     "wtime-aot-v0.18.61-x86_64-unknown-linux-gnu.tar.gz",
-     "c4983f7d27e3e46e32c82a49d00dee771cc86b3a91c55205e881f4ebd6b85ae9"),
+    (f"https://github.com/mewhhaha/goose-to-wasm/releases/download/v2026.6-39/{GOOSE}.tar.gz",
+     "643527c1bb8d3341c37cb0888b392337433d6478f106ddb5172ba13db691d7e6"),
+    ("https://github.com/mewhhaha/wtime/releases/download/v0.18.64/"
+     "wtime-aot-v0.18.64-x86_64-unknown-linux-gnu.tar.gz",
+     "f6e4558d54bc3c5685dcefefd57b246b3f464a2d158b866e3129b80c4e23aa08"),
     (f"https://codeload.github.com/mewhhaha/wtime/tar.gz/{REV}",
-     "28342e6df63a6588f062a93d9f36fd058343aabafded8a03b809b05b80b9eb9b"),
+     "d87efc77b2ff2f59f2899738f4dac3c0e3376e8eaa939a8afd339c08d6d02adc"),
 ]
 
 
@@ -57,6 +57,7 @@ CONTEXT_PINS = {
     "a5d26189cabd4aa47f1b9df34eaaa66f1f99931e452e14992d2d3feae98b5625": "layout-v1",
     "1504acb9c53b804a5bec06d5fa18b5547010a09dbf39c41b0317a7f7ce039681": "layout-v1",
     "039b7c84ced54a520ff62840114c6a32e947dfdffb8f20f71af9f7d15fc1a5b4": "layout-v1",  # v0.18.61
+    "9065ceab63e6eec8424972f6597d9b4c31aa179f6602e4068759acb78bc013ad": "layout-v1",  # v0.18.64
 }
 LAYOUT_SHAS = {
     "ab1c95fbf28a80f6bdf4894a58fec437ac223a223a055098f6cc0abf335a6017",
@@ -377,7 +378,7 @@ def install_runner_bindings(wtime_root):
             # The bindings look at import names, which are in the module's bytes.
             ("    let ed = wdec::decode_module_opt(raw, feats, lims, m, true);",
              "    let ed = wdec::decode_module_opt(raw, feats, lims, m, true);\n    m.bytes.append(raw);"),
-            ("let lean = use_ssa && (if deep", "let lean = use_ssa && !gl_calls_host(m, bi) && (if deep"),
+            ("use_ssa && (if deep", "use_ssa && !gl_calls_host(m, bi) && (if deep"),
             # Threads don't see the labels of the shared slow paths, so they
             # leave out some inline host calls. Compile small programs, where
             # threads save a few ms, on one.
@@ -436,7 +437,7 @@ def build(stage, sources, native_runner=False, large_host=False, *, lower=None):
     for source in sources:
         wasm = OUT / (source.stem + ".wasm")
         elf = OUT / (source.stem + ".elf")
-        pages = "8388608" if native_runner else "1048576" if large_host else "65536"
+        pages = "8388608" if native_runner else "1048576" if large_host else "262144"
         # Host code passes raw memory 0 addresses, also of stack data. Since
         # v2026.6-16 goosew can otherwise put data stacks in other memories.
         flags = ["--target", "wasm-direct", "--wasm-memory64", "--wasm-fixed-regions", "--wasm-max-pages",
